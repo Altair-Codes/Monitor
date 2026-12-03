@@ -234,3 +234,50 @@ export const getTerminalWsUrl = (id: string): string => {
   }
   return `${baseWs}/api/servers/${id}/terminal/ws`
 }
+
+export interface UpdateInfo {
+  version: string
+  frontendVersion: string
+  commit: string
+  buildTime: string
+  os: string
+  arch: string
+  platform: string
+  hasWebOverride: boolean
+  manifestUrl: string
+  repo: string
+  dataDir: string
+  updateSupported: boolean
+}
+
+export interface UpdateAssetInfo {
+  url: string
+  sha256: string
+  size: number
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string
+  currentFrontendVersion: string
+  latestVersion: string
+  latestFrontendVersion: string
+  hasCoreUpdate: boolean
+  hasFrontendUpdate: boolean
+  releaseNotes: string
+  publishedAt: string
+  platform: string
+  coreAsset?: UpdateAssetInfo
+  frontendAsset?: UpdateAssetInfo
+}
+
+export interface UpdateApplyResult {
+  target: 'frontend' | 'core'
+  newVersion: string
+  restartRequired: boolean
+  message: string
+}
+
+export const getUpdateInfo = () => apiClient.get('/api/update/info')
+export const checkUpdate = () => apiClient.get('/api/update/check')
+export const applyUpdate = (target: 'frontend' | 'core') => apiClient.post('/api/update/apply', { target })
+export const rollbackFrontendUpdate = () => apiClient.post('/api/update/rollback-frontend')

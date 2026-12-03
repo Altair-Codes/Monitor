@@ -1,119 +1,135 @@
 <template>
-  <div class="mac-app-wrapper">
-    <!-- 顶格通栏 macOS 原生风格工具栏 (无缝贴合顶端，左上角 88px 预留系统交通灯) -->
-    <header class="mac-toolbar" @mousedown="handleHeaderMouseDown" @dblclick="handleHeaderDblClick">
+  <div class="apple-shell">
+    <!-- 顶部 macOS 原生通栏工具栏（左侧预留交通灯安全区） -->
+    <header class="apple-topbar" @mousedown="handleHeaderMouseDown" @dblclick="handleHeaderDblClick">
       <div class="toolbar-left">
-        <!-- 品牌标识 -->
         <div class="brand">
-          <span class="brand-icon">⚡</span>
+          <span class="brand-mark">
+            <AppIcon name="server" :size="16" />
+          </span>
           <span class="brand-text">Multi-Server Monitor</span>
         </div>
 
-        <!-- 本机 VPN 状态指示胶囊 -->
-        <div class="vpn-status-badge">
-          <span class="pulse-dot"></span>
-          <span class="badge-text">本机网络直通 (VPN / 内网直连)</span>
+        <div class="network-pill">
+          <span class="status-indicator ok"></span>
+          <span>本机网络直通 (VPN / 内网直连)</span>
         </div>
 
-        <!-- 主机数量统计胶囊 -->
-        <div class="host-count-badge">
+        <div class="count-pill tabular-nums">
           {{ serverStore.servers.length }} 台受控主机
         </div>
       </div>
 
-      <!-- 右侧单行紧凑对齐胶囊操作按钮 (绝不换行) -->
       <div class="toolbar-right">
-        <el-button type="primary" class="mac-capsule-btn primary-capsule" :icon="Plus" @click="handleAddServer">
+        <button
+          type="button"
+          class="version-pill tabular-nums"
+          title="检查版本更新与热更新中心"
+          @click="showUpdateModal = true"
+        >
+          <AppIcon name="update" :size="13" />
+          <span>v{{ appVersion }}</span>
+          <span v-if="hasAvailableUpdate" class="update-dot" title="发现新版本"></span>
+        </button>
+
+        <el-button type="primary" class="apple-btn primary-btn" :icon="Plus" @click="handleAddServer">
           添加服务器
         </el-button>
-        <el-button class="mac-capsule-btn" :icon="Upload" @click="handleImportExport">
+        <el-button class="apple-btn" :icon="Upload" @click="handleImportExport">
           导入 / 导出
         </el-button>
-        <el-button class="mac-capsule-btn" :icon="Document" @click="showAuditDrawer = true">
+        <el-button class="apple-btn" :icon="Document" @click="showAuditDrawer = true">
           审计日志
         </el-button>
-        <el-button class="mac-capsule-btn" :icon="Refresh" :loading="refreshing" @click="refreshAll">
+        <el-button class="apple-btn" :icon="Refresh" :loading="refreshing" @click="refreshAll">
           刷新
         </el-button>
       </div>
     </header>
 
-    <!-- 主工作区内容 -->
-    <main class="mac-content">
-      <!-- 尚无服务器时的优雅空状态卡片 -->
-      <div v-if="!loading && serverStore.servers.length === 0" class="mac-empty-container">
-        <div class="mac-empty-card">
-          <div class="empty-icon-circle">
-            <el-icon :size="48"><Platform /></el-icon>
+    <!-- 主工作区 -->
+    <main class="apple-content">
+      <!-- 空状态 -->
+      <div v-if="!loading && serverStore.servers.length === 0" class="empty-stage">
+        <div class="empty-card">
+          <div class="empty-icon-wrap">
+            <AppIcon name="server" :size="32" />
           </div>
-          <h2 class="empty-title">尚未接入受控服务器</h2>
+          <h1 class="empty-title">尚未接入受控服务器</h1>
           <p class="empty-desc">
-            免装任何 Agent 探针，直接通过标准 SSH 协议即可实时监控 CPU、内存、存储、Docker 容器与镜像、以及备份目录。
+            免装任何 Agent 探针，直接通过标准 SSH 协议实时采集 CPU、内存、存储、Docker 容器与镜像，以及备份目录状态。
           </p>
           <div class="empty-actions">
-            <el-button type="primary" size="large" class="mac-capsule-btn primary-capsule" :icon="Plus" @click="handleAddServer">
-              立即添加第一台服务器
+            <el-button type="primary" size="large" class="apple-btn primary-btn" :icon="Plus" @click="handleAddServer">
+              添加第一台服务器
             </el-button>
-            <el-button size="large" class="mac-capsule-btn" :icon="Upload" @click="handleImportExport">
+            <el-button size="large" class="apple-btn" :icon="Upload" @click="handleImportExport">
               导入已有配置
             </el-button>
           </div>
-          <div class="empty-tip-card">
-            <div class="tip-title">💡 内网 VPN 直连说明</div>
-            <div class="tip-desc">
-              本系统完全运行在您本机网络上。只要您已连接对应内网 VPN，直接输入目标内网 IP（例如 <code>192.168.1.100</code>）及 SSH 账号密码或私钥即可快速连通。
+          <div class="empty-note">
+            <AppIcon name="info" :size="16" class="note-icon" />
+            <div>
+              <div class="note-title">内网 VPN 直连说明</div>
+              <div class="note-desc">
+                本系统完全运行在您本机网络栈上。只要已连接目标内网 VPN，输入内网 IP（例如 <code>192.168.1.100</code>）与 SSH 凭据即可直连。
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 有服务器时的多卡片列表网格 -->
+      <!-- 主机网格 -->
       <div v-else v-loading="loading" class="server-grid">
-        <div
+        <article
           v-for="s in serverStore.servers"
           :key="s.id"
           class="server-card"
           @click="goToDetail(s.id)"
         >
-          <!-- 卡片头部：状态灯、服务器名、IP端口胶囊 -->
+          <!-- 头部：状态点 + 名称 + 地址 -->
           <div class="card-header">
-            <div class="header-left">
+            <div class="header-left min-w-0-safe">
               <span
                 class="status-dot"
                 :class="{
-                  'online': serverStatus[s.id]?.online,
-                  'offline': serverStatus[s.id] && !serverStatus[s.id]?.online,
-                  'checking': !serverStatus[s.id]
+                  online: serverStatus[s.id]?.online,
+                  offline: serverStatus[s.id] && !serverStatus[s.id]?.online,
+                  checking: !serverStatus[s.id]
                 }"
               />
-              <span class="server-name" :title="s.name">{{ s.name }}</span>
+              <h2 class="server-name" :title="s.name">{{ s.name }}</h2>
             </div>
-            <div class="header-right">
-              <span class="host-pill">{{ s.host }}:{{ s.port }}</span>
-            </div>
+            <span class="host-pill tabular-nums">{{ s.host }}:{{ s.port }}</span>
           </div>
 
-          <!-- 副标题：用户、操作系统、延迟 -->
+          <!-- 副信息 -->
           <div class="server-meta-row">
-            <span class="meta-tag"><i class="meta-icon">👤</i> {{ s.user }}</span>
+            <span class="meta-tag">
+              <AppIcon name="user" :size="13" />
+              {{ s.user }}
+            </span>
             <span v-if="serverStatus[s.id]?.metrics?.os" class="meta-tag os-tag">
               {{ serverStatus[s.id]?.metrics?.os }}
             </span>
-            <span v-if="serverStatus[s.id]?.latency" class="meta-tag latency-tag">
-              ⚡ {{ serverStatus[s.id]?.latency }}
+            <span v-if="serverStatus[s.id]?.latency" class="meta-tag latency-tag tabular-nums">
+              <AppIcon name="activity" :size="12" />
+              {{ serverStatus[s.id]?.latency }}
             </span>
             <span v-else-if="serverStatus[s.id]?.online === false" class="meta-tag offline-tag">
               连接离线
             </span>
           </div>
 
-          <!-- 资源概览进度条 (CPU、内存、磁盘) -->
-          <div class="metrics-block">
-            <!-- CPU 占用 -->
+          <!-- 去嵌套的轻量指标区块 -->
+          <div class="metrics-section">
             <div class="metric-item">
               <div class="metric-header">
                 <span class="metric-name">CPU 占用</span>
-                <span class="metric-val" :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0) }">
+                <span
+                  class="metric-val tabular-nums"
+                  :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0) }"
+                >
                   {{ (serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0).toFixed(1) }}%
                 </span>
               </div>
@@ -128,11 +144,13 @@
               </div>
             </div>
 
-            <!-- 内存使用 -->
             <div class="metric-item">
               <div class="metric-header">
                 <span class="metric-name">内存使用</span>
-                <span class="metric-val" :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0) }">
+                <span
+                  class="metric-val tabular-nums"
+                  :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0) }"
+                >
                   {{ (serverStatus[s.id]?.metrics?.memory?.usagePercent || 0).toFixed(1) }}%
                   <span v-if="serverStatus[s.id]?.metrics?.memory" class="sub-size">
                     ({{ formatBytes(serverStatus[s.id]?.metrics?.memory?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.memory?.totalBytes || 0) }})
@@ -150,11 +168,13 @@
               </div>
             </div>
 
-            <!-- 根磁盘 / -->
             <div v-if="serverStatus[s.id]?.metrics?.disks?.length" class="metric-item">
               <div class="metric-header">
                 <span class="metric-name">根磁盘 /</span>
-                <span class="metric-val" :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0) }">
+                <span
+                  class="metric-val tabular-nums"
+                  :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0) }"
+                >
                   {{ (serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
                   <span class="sub-size">
                     ({{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.totalBytes || 0) }})
@@ -173,19 +193,20 @@
             </div>
           </div>
 
-          <!-- 卡片底部：Docker 容器状态胶囊与运维操作 -->
+          <!-- 底部操作 -->
           <div class="card-footer" @click.stop>
             <div class="footer-badges">
               <span
                 v-if="serverStatus[s.id]?.metrics?.dockerTotal !== undefined"
-                class="docker-capsule"
+                class="docker-capsule tabular-nums"
                 :class="serverStatus[s.id]?.metrics?.dockerRun > 0 ? 'docker-active' : 'docker-idle'"
               >
+                <AppIcon name="container" :size="13" />
                 <template v-if="(serverStatus[s.id]?.metrics?.dockerImages ?? 0) > 0">
-                  🐳 容器 {{ serverStatus[s.id]?.metrics?.dockerRun }}/{{ serverStatus[s.id]?.metrics?.dockerTotal }} · 镜像 {{ serverStatus[s.id]?.metrics?.dockerImages }}
+                  容器 {{ serverStatus[s.id]?.metrics?.dockerRun }}/{{ serverStatus[s.id]?.metrics?.dockerTotal }} · 镜像 {{ serverStatus[s.id]?.metrics?.dockerImages }}
                 </template>
                 <template v-else>
-                  🐳 Docker: {{ serverStatus[s.id]?.metrics?.dockerRun }} / {{ serverStatus[s.id]?.metrics?.dockerTotal }}
+                  Docker {{ serverStatus[s.id]?.metrics?.dockerRun }} / {{ serverStatus[s.id]?.metrics?.dockerTotal }}
                 </template>
               </span>
               <span v-else class="docker-capsule docker-none">
@@ -198,16 +219,17 @@
                 type="primary"
                 plain
                 size="small"
-                class="card-action-btn"
+                class="apple-btn"
                 @click.stop="goToDetail(s.id)"
               >
                 进入控制台
               </el-button>
               <el-button
                 size="small"
-                class="card-icon-btn"
+                class="icon-btn"
                 :icon="Edit"
                 circle
+                aria-label="编辑服务器配置"
                 title="编辑配置"
                 @click.stop="handleEditServer(s)"
               />
@@ -215,15 +237,16 @@
                 size="small"
                 type="danger"
                 plain
-                class="card-icon-btn"
+                class="icon-btn"
                 :icon="Delete"
                 circle
+                aria-label="删除服务器"
                 title="删除服务器"
                 @click.stop="handleDeleteServer(s)"
               />
             </div>
           </div>
-        </div>
+        </article>
       </div>
     </main>
 
@@ -239,7 +262,7 @@
       <el-alert
         title="本地配置安全隔离"
         type="info"
-        description="您可以将配置导出为标准的 JSON 文件保存在本地。配置保存在您的本地中，绝不上云。"
+        description="您可以将配置导出为标准的 JSON 文件保存在本地。敏感配置仅保存在您的本机，绝不上云。"
         :closable="false"
         style="margin-bottom: 14px;"
       />
@@ -251,14 +274,17 @@
       />
       <template #footer>
         <span class="dialog-footer">
-          <el-button class="mac-capsule-btn" @click="downloadJsonFile">下载 JSON 文件</el-button>
-          <el-button type="primary" class="mac-capsule-btn primary-capsule" @click="handleDoImport">确认导入</el-button>
+          <el-button class="apple-btn" @click="downloadJsonFile">下载 JSON 文件</el-button>
+          <el-button type="primary" class="apple-btn primary-btn" @click="handleDoImport">确认导入</el-button>
         </span>
       </template>
     </el-dialog>
 
     <!-- 操作审计日志抽屉 -->
     <AuditDrawer v-model="showAuditDrawer" />
+
+    <!-- 版本与热更新中心 -->
+    <UpdateModal v-model="showUpdateModal" @updated="silentCheckUpdate" />
   </div>
 </template>
 
@@ -266,11 +292,13 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Upload, Document, Refresh, Edit, Delete, Platform } from '@element-plus/icons-vue'
+import { Plus, Upload, Document, Refresh, Edit, Delete } from '@element-plus/icons-vue'
 import { useServerStore } from '../store/server'
-import { getMetrics, deleteServer, importServers, ServerItem } from '../api'
+import { getMetrics, deleteServer, importServers, checkHealth, checkUpdate, ServerItem } from '../api'
 import ServerConfig from './ServerConfig.vue'
 import AuditDrawer from '../components/AuditDrawer.vue'
+import AppIcon from '../components/AppIcon.vue'
+import UpdateModal from '../components/UpdateModal.vue'
 
 const router = useRouter()
 const serverStore = useServerStore()
@@ -282,8 +310,11 @@ const editingServer = ref<ServerItem | null>(null)
 const showImportExportModal = ref(false)
 const importExportText = ref('')
 const showAuditDrawer = ref(false)
+const showUpdateModal = ref(false)
+const appVersion = ref('1.0.0')
+const hasAvailableUpdate = ref(false)
 
-const serverStatus = ref<Record<string, { online: boolean, latency?: string, metrics?: any }>>({})
+const serverStatus = ref<Record<string, { online: boolean; latency?: string; metrics?: any }>>({})
 let pollTimer: any = null
 let isRefreshingMetrics = false
 let isUnmounted = false
@@ -297,15 +328,15 @@ const formatBytes = (bytes: number) => {
 }
 
 const getProgressColor = (val: number) => {
-  if (val > 85) return '#f43f5e'
-  if (val > 70) return '#f59e0b'
-  return '#10b981'
+  if (val > 85) return '#cf222e'
+  if (val > 70) return '#b45309'
+  return '#1f883d'
 }
 
 const getMetricTextColor = (val: number) => {
-  if (val > 85) return '#e11d48'
-  if (val > 70) return '#d97706'
-  return '#059669'
+  if (val > 85) return 'var(--status-danger)'
+  if (val > 70) return 'var(--status-warn)'
+  return 'var(--status-ok)'
 }
 
 const handleHeaderMouseDown = (e: MouseEvent) => {
@@ -313,7 +344,7 @@ const handleHeaderMouseDown = (e: MouseEvent) => {
     return
   }
   if ((window as any).webkit?.messageHandlers?.windowDragHandler) {
-    (window as any).webkit.messageHandlers.windowDragHandler.postMessage('drag')
+    ;(window as any).webkit.messageHandlers.windowDragHandler.postMessage('drag')
   }
 }
 
@@ -322,7 +353,7 @@ const handleHeaderDblClick = (e: MouseEvent) => {
     return
   }
   if ((window as any).webkit?.messageHandlers?.windowZoomHandler) {
-    (window as any).webkit.messageHandlers.windowZoomHandler.postMessage('zoom')
+    ;(window as any).webkit.messageHandlers.windowZoomHandler.postMessage('zoom')
   }
 }
 
@@ -369,6 +400,21 @@ const refreshMetrics = async () => {
     )
   } finally {
     isRefreshingMetrics = false
+  }
+}
+
+const silentCheckUpdate = async () => {
+  try {
+    const h: any = await checkHealth()
+    if (h?.version) {
+      appVersion.value = h.frontendVersion || h.version
+    }
+    const u: any = await checkUpdate()
+    if (!isUnmounted && u?.data) {
+      hasAvailableUpdate.value = Boolean(u.data.hasCoreUpdate || u.data.hasFrontendUpdate)
+    }
+  } catch (_) {
+    // 离线或无 Releases 时静默跳过
   }
 }
 
@@ -429,7 +475,7 @@ const downloadJsonFile = () => {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `monitor-servers-${new Date().toISOString().slice(0,10)}.json`
+  a.download = `monitor-servers-${new Date().toISOString().slice(0, 10)}.json`
   a.click()
   URL.revokeObjectURL(url)
 }
@@ -452,6 +498,7 @@ const handleDoImport = async () => {
 
 onMounted(() => {
   loadData()
+  silentCheckUpdate()
   pollTimer = setInterval(refreshMetrics, 8000)
 })
 
@@ -462,15 +509,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.mac-app-wrapper {
+.apple-shell {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background-color: #f8fafc;
+  background-color: var(--bg-canvas);
 }
 
-/* 顶格通栏 macOS 工具栏，无缝贴合顶端，88px 间距给系统红黄绿交通灯留位 */
-.mac-toolbar {
+.apple-topbar {
   height: 52px;
   min-height: 52px;
   position: sticky;
@@ -479,227 +525,249 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(25px) saturate(180%);
-  -webkit-backdrop-filter: blur(25px) saturate(180%);
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  background: var(--bg-toolbar);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid var(--border-hairline);
   padding: 0 24px 0 88px;
   user-select: none;
-  cursor: default;
+  gap: 12px;
 }
 
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
-.brand-icon {
-  font-size: 18px;
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--accent-primary);
+  color: var(--accent-on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .brand-text {
-  font-weight: 700;
-  font-size: 15px;
-  color: #0f172a;
-  letter-spacing: -0.3px;
+  font-weight: 600;
+  font-size: 14.5px;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
-.vpn-status-badge {
+.network-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: rgba(16, 185, 129, 0.1);
-  color: #059669;
-  border: 1px solid rgba(16, 185, 129, 0.25);
-  padding: 4px 12px;
-  border-radius: 20px;
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
-.pulse-dot {
+.status-indicator {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #10b981;
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.8);
-  animation: pulse-ring 2s infinite;
+  background: var(--status-ok);
 }
 
-@keyframes pulse-ring {
-  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
-  70% { transform: scale(1.05); box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
-  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
-}
-
-.host-count-badge {
+.count-pill {
   display: inline-flex;
   align-items: center;
-  background: rgba(0, 0, 0, 0.04);
-  color: #475569;
+  background: var(--bg-hover);
+  color: var(--ink-secondary);
   padding: 4px 10px;
-  border-radius: 20px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   font-weight: 500;
-  border: 1px solid rgba(0, 0, 0, 0.06);
+  white-space: nowrap;
 }
 
 .toolbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
-/* 现代 macOS 胶囊按钮 */
-.mac-capsule-btn {
-  border-radius: 20px !important;
+.version-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
   font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.version-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+}
+
+.apple-btn {
   height: 32px;
-  padding: 0 14px;
+  padding: 0 13px;
   font-size: 13px;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  background: rgba(255, 255, 255, 0.95);
-  color: #1e293b;
 }
 
-.mac-capsule-btn:hover {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
-  transform: translateY(-1px);
+.primary-btn {
+  background: var(--accent-primary) !important;
+  border-color: var(--accent-primary) !important;
+  color: var(--accent-on-primary) !important;
 }
 
-.primary-capsule {
-  background: #0071e3 !important;
-  border-color: #0071e3 !important;
-  color: #ffffff !important;
-  box-shadow: 0 2px 6px rgba(0, 113, 227, 0.25);
+.primary-btn:hover {
+  background: var(--accent-primary-hover) !important;
+  border-color: var(--accent-primary-hover) !important;
 }
 
-.primary-capsule:hover {
-  background: #0077ed !important;
-  border-color: #0077ed !important;
-  box-shadow: 0 4px 10px rgba(0, 113, 227, 0.35);
-}
-
-/* 主工作区 */
-.mac-content {
+.apple-content {
   flex: 1;
-  padding: 24px 32px;
-  max-width: 1560px;
+  padding: 24px 28px;
+  max-width: 1520px;
   width: 100%;
   margin: 0 auto;
 }
 
-/* 优雅空状态卡片 */
-.mac-empty-container {
+/* 空状态 */
+.empty-stage {
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: 60px 0;
+  padding: 56px 0;
 }
 
-.mac-empty-card {
-  background: #ffffff;
-  border-radius: 20px;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.04);
-  max-width: 620px;
+.empty-card {
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+  max-width: 580px;
   width: 100%;
-  padding: 44px 36px;
+  padding: 40px 32px;
   text-align: center;
 }
 
-.empty-icon-circle {
-  width: 88px;
-  height: 88px;
-  border-radius: 24px;
-  background: linear-gradient(135deg, #e0f2fe, #bae6fd);
-  color: #0284c7;
+.empty-icon-wrap {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 0 auto 20px;
+  margin: 0 auto 18px;
 }
 
 .empty-title {
-  font-size: 21px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-bottom: 12px;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-bottom: 10px;
 }
 
 .empty-desc {
-  font-size: 14px;
-  color: #64748b;
-  line-height: 1.6;
-  margin-bottom: 28px;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+  line-height: 1.65;
+  margin-bottom: 24px;
 }
 
 .empty-actions {
   display: flex;
   justify-content: center;
-  gap: 12px;
-  margin-bottom: 28px;
+  gap: 10px;
+  margin-bottom: 24px;
 }
 
-.empty-tip-card {
-  background: #f8fafc;
-  border: 1px dashed #cbd5e1;
-  border-radius: 12px;
-  padding: 16px 20px;
+.empty-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
   text-align: left;
   font-size: 13px;
 }
 
-.tip-title {
+.note-icon {
+  color: var(--accent-primary);
+  margin-top: 2px;
+}
+
+.note-title {
   font-weight: 600;
-  color: #334155;
-  margin-bottom: 4px;
+  color: var(--ink-primary);
+  margin-bottom: 3px;
 }
 
-.tip-desc {
-  color: #64748b;
-  line-height: 1.5;
+.note-desc {
+  color: var(--ink-secondary);
+  line-height: 1.55;
 }
 
-/* 多卡片列表网格 */
+/* 服务器卡片网格 */
 .server-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(368px, 1fr));
+  gap: 16px;
 }
 
 .server-card {
-  background: #ffffff;
-  border-radius: 16px;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.03);
-  padding: 20px;
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+  padding: 18px;
   cursor: pointer;
-  transition: all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
   display: flex;
   flex-direction: column;
 }
 
 .server-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.08);
-  border-color: #cbd5e1;
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hover);
+  border-color: var(--border-strong);
 }
 
 .card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   margin-bottom: 8px;
 }
 
@@ -707,97 +775,90 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex: 1;
 }
 
 .status-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: #94a3b8;
+  background: var(--ink-muted);
 }
 
 .status-dot.online {
-  background: #10b981;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+  background: var(--status-ok);
 }
 
 .status-dot.offline {
-  background: #ef4444;
+  background: var(--status-danger);
 }
 
 .status-dot.checking {
-  background: #f59e0b;
+  background: var(--status-warn);
 }
 
 .server-name {
-  font-size: 16px;
-  font-weight: 700;
-  color: #1e293b;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .host-pill {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
-  background: #f1f5f9;
-  color: #475569;
-  padding: 3px 8px;
-  border-radius: 12px;
-  border: 1px solid #e2e8f0;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
 }
 
 .server-meta-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   flex-wrap: wrap;
 }
 
 .meta-tag {
   font-size: 12px;
-  color: #64748b;
+  color: var(--ink-secondary);
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.meta-icon {
-  font-style: normal;
-}
-
 .os-tag {
-  background: #f1f5f9;
+  background: var(--bg-subtle);
   padding: 2px 8px;
-  border-radius: 6px;
-  color: #334155;
+  border-radius: var(--radius-sm);
   font-weight: 500;
 }
 
 .latency-tag {
-  color: #059669;
+  color: var(--status-ok);
   font-weight: 500;
 }
 
 .offline-tag {
-  color: #ef4444;
+  color: var(--status-danger);
   font-weight: 500;
 }
 
-/* 指标块 */
-.metrics-block {
-  background: #f8fafc;
-  border-radius: 12px;
+/* 去嵌套的轻底色指标分区 */
+.metrics-section {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-bottom: 16px;
-  border: 1px solid #f1f5f9;
+  gap: 11px;
+  margin-bottom: 14px;
 }
 
 .metric-header {
@@ -809,72 +870,67 @@ onBeforeUnmount(() => {
 }
 
 .metric-name {
-  color: #64748b;
+  color: var(--ink-secondary);
   font-weight: 500;
 }
 
 .metric-val {
-  font-weight: 700;
-  font-size: 13px;
+  font-weight: 600;
+  font-size: 12.5px;
 }
 
 .sub-size {
   font-weight: 400;
-  color: #94a3b8;
-  font-size: 11px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
 }
 
 .progress-track {
-  height: 6px;
-  border-radius: 3px;
-  background: #e2e8f0;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.08);
   overflow: hidden;
 }
 
 .progress-bar {
   height: 100%;
-  border-radius: 3px;
+  border-radius: 999px;
   transition: width 0.3s ease, background-color 0.3s ease;
 }
 
-/* 卡片底部 */
 .card-footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-top: auto;
   padding-top: 12px;
-  border-top: 1px solid #f1f5f9;
-}
-
-.footer-badges {
-  display: flex;
-  align-items: center;
+  border-top: 1px solid var(--border-hairline);
+  gap: 8px;
 }
 
 .docker-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   padding: 3px 10px;
-  border-radius: 14px;
+  border-radius: var(--radius-pill);
   font-weight: 500;
 }
 
 .docker-active {
-  background: #ecfdf5;
-  color: #059669;
-  border: 1px solid #a7f3d0;
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
 }
 
 .docker-idle {
-  background: #f1f5f9;
-  color: #64748b;
-  border: 1px solid #e2e8f0;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
 }
 
 .docker-none {
-  background: #f8fafc;
-  color: #94a3b8;
-  border: 1px solid #e2e8f0;
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
 }
 
 .footer-actions {
@@ -883,13 +939,24 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.card-action-btn {
-  border-radius: 16px !important;
-  font-weight: 500;
-  font-size: 12px;
+.icon-btn {
+  border-radius: 50% !important;
 }
 
-.card-icon-btn {
-  border-radius: 50% !important;
+@media (max-width: 960px) {
+  .apple-topbar {
+    padding: 8px 16px;
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .network-pill {
+    display: none;
+  }
+  .apple-content {
+    padding: 16px;
+  }
+  .server-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

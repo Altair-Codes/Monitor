@@ -18,9 +18,9 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
   padding: 0;
 }
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  background-color: #f1f5f9;
-  color: #0f172a;
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
   -webkit-font-smoothing: antialiased;
 }
 .app-layout {

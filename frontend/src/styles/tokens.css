@@ -1,0 +1,106 @@
+:root {
+  color-scheme: light;
+
+  /* 60% 基础表面 - Apple Sequoia 浅色工作台 */
+  --bg-canvas: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-sidebar: #f2f2f7;
+  --bg-subtle: #eef0f4;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-toolbar: rgba(255, 255, 255, 0.86);
+
+  /* 30% 结构与文字（WCAG AA >= 4.5:1） */
+  --ink-primary: #1d1d1f;
+  --ink-secondary: #48484a;
+  --ink-muted: #6e6e73;
+  --border-hairline: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+
+  /* 10% 主强调与语义色 */
+  --accent-primary: #0071e3;
+  --accent-primary-hover: #0062c4;
+  --accent-primary-soft: rgba(0, 113, 227, 0.1);
+  --accent-on-primary: #ffffff;
+  --focus-ring: #0071e3;
+
+  --status-ok: #1f883d;
+  --status-ok-bg: rgba(31, 136, 61, 0.1);
+  --status-ok-border: rgba(31, 136, 61, 0.22);
+
+  --status-warn: #b45309;
+  --status-warn-bg: rgba(180, 83, 9, 0.1);
+  --status-warn-border: rgba(180, 83, 9, 0.22);
+
+  --status-danger: #cf222e;
+  --status-danger-bg: rgba(207, 34, 46, 0.09);
+  --status-danger-border: rgba(207, 34, 46, 0.22);
+
+  /* 排版与几何尺度 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.02);
+  --shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.06);
+
+  /* Element Plus 主色覆盖 */
+  --el-color-primary: #0071e3;
+  --el-color-primary-light-3: #3892eb;
+  --el-color-primary-light-5: #6bb0f1;
+  --el-color-primary-light-7: #9ecdf7;
+  --el-color-primary-light-8: #bfe0fa;
+  --el-color-primary-light-9: #e8f3ff;
+  --el-color-primary-dark-2: #005bb5;
+  --el-border-radius-base: 8px;
+}
+
+::selection {
+  background-color: rgba(0, 113, 227, 0.18);
+  color: var(--ink-primary);
+}
+
+input,
+textarea {
+  caret-color: var(--accent-primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.min-w-0-safe {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 精致细腻滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+/* 全局通用 Apple 工作台按钮与输入框轻量化覆盖 */
+.apple-btn {
+  border-radius: 8px !important;
+  font-weight: 500 !important;
+  transition: all 0.16s ease !important;
+}
