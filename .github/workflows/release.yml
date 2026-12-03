@@ -1,0 +1,252 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-frontend:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          RAW_TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW_TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package frontend-dist.tar.gz
+        run: |
+          mkdir -p artifacts
+          tar -czf artifacts/frontend-dist.tar.gz -C frontend/dist .
+
+      - name: Upload frontend artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-artifacts
+          path: |
+            artifacts/frontend-dist.tar.gz
+            frontend/dist/
+
+  build-macos:
+    needs: build-frontend
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-artifacts
+          path: /tmp/frontend-artifacts
+
+      - name: Sync embedded frontend
+        run: |
+          rm -rf backend/cmd/server/dist/assets
+          cp -r /tmp/frontend-artifacts/dist/. backend/cmd/server/dist/
+
+      - name: Build macOS core binaries (arm64 & amd64)
+        working-directory: backend
+        run: |
+          VERSION="${{ needs.build-frontend.outputs.version }}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X monitor-server/internal/version.Version=${VERSION} -X monitor-server/internal/version.Commit=${COMMIT} -X monitor-server/internal/version.BuildTime=${BUILD_TIME}"
+          mkdir -p ../artifacts
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$LDFLAGS" -o ../artifacts/monitor-core-darwin-arm64 ./cmd/server
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="$LDFLAGS" -o ../artifacts/monitor-core-darwin-amd64 ./cmd/server
+
+      - name: Package universal Monitor-macos.dmg
+        run: |
+          mkdir -p desktop/build/bin
+          lipo -create -output desktop/build/bin/monitor-core-universal \
+            artifacts/monitor-core-darwin-arm64 \
+            artifacts/monitor-core-darwin-amd64
+          swiftc -O -framework AppKit -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor
+          APP_DIR="desktop/build/Monitor.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          cp desktop/Info.plist "${APP_DIR}/Contents/Info.plist"
+          echo -n "APPL????" > "${APP_DIR}/Contents/PkgInfo"
+          cp desktop/assets/AppIcon.icns "${APP_DIR}/Contents/Resources/AppIcon.icns"
+          cp desktop/build/bin/Monitor "${APP_DIR}/Contents/MacOS/Monitor"
+          cp desktop/build/bin/monitor-core-universal "${APP_DIR}/Contents/MacOS/monitor-core"
+          chmod +x "${APP_DIR}/Contents/MacOS/Monitor" "${APP_DIR}/Contents/MacOS/monitor-core"
+          mkdir -p desktop/build/dmg_stage
+          cp -R "$APP_DIR" desktop/build/dmg_stage/
+          ln -s /Applications desktop/build/dmg_stage/Applications
+          hdiutil create -volname "MultiServerMonitor" -srcfolder desktop/build/dmg_stage -ov -format UDZO artifacts/Monitor-macos.dmg
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: |
+            artifacts/monitor-core-darwin-arm64
+            artifacts/monitor-core-darwin-amd64
+            artifacts/Monitor-macos.dmg
+
+  build-windows:
+    needs: build-frontend
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: |
+            backend/go.sum
+            desktop/windows/go.sum
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-artifacts
+          path: frontend-artifacts
+
+      - name: Sync embedded frontend
+        shell: pwsh
+        run: |
+          if (Test-Path backend/cmd/server/dist/assets) { Remove-Item -Recurse -Force backend/cmd/server/dist/assets }
+          Copy-Item -Recurse -Force frontend-artifacts/dist/* backend/cmd/server/dist/
+
+      - name: Build Windows binaries (monitor-core.exe & Monitor.exe)
+        shell: pwsh
+        run: |
+          $VERSION = "${{ needs.build-frontend.outputs.version }}"
+          $COMMIT = (git rev-parse --short HEAD)
+          $BUILD_TIME = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $LDFLAGS = "-s -w -X monitor-server/internal/version.Version=$VERSION -X monitor-server/internal/version.Commit=$COMMIT -X monitor-server/internal/version.BuildTime=$BUILD_TIME"
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          New-Item -ItemType Directory -Force -Path win-pkg | Out-Null
+
+          Push-Location backend
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -ldflags="$LDFLAGS" -o ../artifacts/monitor-core-windows-amd64.exe ./cmd/server
+          Pop-Location
+
+          Push-Location desktop/windows
+          go build -ldflags="-H=windowsgui -s -w" -o ../../win-pkg/Monitor.exe .
+          Pop-Location
+
+          Copy-Item artifacts/monitor-core-windows-amd64.exe win-pkg/monitor-core.exe
+          Compress-Archive -Path win-pkg/* -DestinationPath artifacts/Monitor-windows-amd64.zip -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            artifacts/monitor-core-windows-amd64.exe
+            artifacts/Monitor-windows-amd64.zip
+
+  publish:
+    needs: [build-frontend, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Prepare release files and manifest.json
+        run: |
+          mkdir -p dist-release
+          cp release-assets/frontend-artifacts/frontend-dist.tar.gz dist-release/
+          cp release-assets/macos-artifacts/monitor-core-darwin-arm64 dist-release/
+          cp release-assets/macos-artifacts/monitor-core-darwin-amd64 dist-release/
+          cp release-assets/macos-artifacts/Monitor-macos.dmg dist-release/
+          cp release-assets/windows-artifacts/monitor-core-windows-amd64.exe dist-release/
+          cp release-assets/windows-artifacts/Monitor-windows-amd64.zip dist-release/
+
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export TAG VERSION BASE_URL PUBLISHED_AT
+
+          python3 -c '
+          import hashlib, json, os
+          from pathlib import Path
+
+          base_url = os.environ["BASE_URL"]
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          published_at = os.environ["PUBLISHED_AT"]
+          dist = Path("dist-release")
+          mapping = {
+              "frontend": "frontend-dist.tar.gz",
+              "darwin-arm64": "monitor-core-darwin-arm64",
+              "darwin-amd64": "monitor-core-darwin-amd64",
+              "windows-amd64": "monitor-core-windows-amd64.exe",
+          }
+          assets = {}
+          for key, filename in mapping.items():
+              data = (dist / filename).read_bytes()
+              assets[key] = {
+                  "url": f"{base_url}/{filename}",
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "size": len(data),
+              }
+          manifest = {
+              "version": version,
+              "frontendVersion": version,
+              "releaseNotes": f"Multi-Server Monitor {tag} 自动构建发布（包含 macOS / Windows 桌面端与双轨热更新包）",
+              "publishedAt": published_at,
+              "assets": assets,
+          }
+          (dist / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
+          '
+
+          ls -lh dist-release
+          cat dist-release/manifest.json
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Multi-Server Monitor ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: dist-release/*

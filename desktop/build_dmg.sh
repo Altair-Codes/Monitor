@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$DIR"
+
+CLEAN_WORKSPACE=false
+for arg in "$@"; do
+  if [ "$arg" = "--clean" ]; then
+    CLEAN_WORKSPACE=true
+  fi
+done
+
+VERSION="${VERSION:-1.0.0}"
+COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
+BUILD_TIME="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
 echo "=========================================================="
 echo " 1. 编译前端产物并嵌入 Go 内存核心..."
@@ -12,13 +23,15 @@ npm run build
 cd "$DIR"
 
 rm -rf backend/cmd/server/dist
-cp -r frontend/dist backend/cmd/server/dist
+mkdir -p backend/cmd/server/dist
+cp -r frontend/dist/. backend/cmd/server/dist/
 
 echo "=========================================================="
-echo " 2. 编译自包含的 Go 核心引擎 (monitor-core)..."
+echo " 2. 编译自包含的 Go 核心引擎 (monitor-core v${VERSION})..."
 echo "=========================================================="
 cd backend
-go build -ldflags="-s -w" -o monitor-core ./cmd/server
+LDFLAGS="-s -w -X monitor-server/internal/version.Version=${VERSION} -X monitor-server/internal/version.Commit=${COMMIT} -X monitor-server/internal/version.BuildTime=${BUILD_TIME}"
+go build -ldflags="$LDFLAGS" -o monitor-core ./cmd/server
 cd "$DIR"
 
 echo "=========================================================="
@@ -44,28 +57,38 @@ cp backend/monitor-core "${APP_DIR}/Contents/MacOS/monitor-core"
 chmod +x "${APP_DIR}/Contents/MacOS/Monitor"
 chmod +x "${APP_DIR}/Contents/MacOS/monitor-core"
 
-echo "=========================================================="
-echo " 5. 制作 macOS DMG 安装镜像 (Monitor.dmg)..."
-echo "=========================================================="
-DMG_STAGE="desktop/build/dmg_stage"
-rm -rf "$DMG_STAGE"
-mkdir -p "$DMG_STAGE"
-cp -R "$APP_DIR" "$DMG_STAGE/"
-ln -s /Applications "$DMG_STAGE/Applications"
+if [ "$CLEAN_WORKSPACE" = false ]; then
+  echo "=========================================================="
+  echo " 5. 制作 macOS DMG 安装镜像 (Monitor.dmg)..."
+  echo "=========================================================="
+  DMG_STAGE="desktop/build/dmg_stage"
+  rm -rf "$DMG_STAGE"
+  mkdir -p "$DMG_STAGE"
+  cp -R "$APP_DIR" "$DMG_STAGE/"
+  ln -s /Applications "$DMG_STAGE/Applications"
 
-DMG_OUTPUT="$DIR/Monitor.dmg"
-rm -f "$DMG_OUTPUT"
-hdiutil create -volname "MultiServerMonitor" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUTPUT"
+  DMG_OUTPUT="$DIR/Monitor.dmg"
+  rm -f "$DMG_OUTPUT"
+  hdiutil create -volname "MultiServerMonitor" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUTPUT"
+fi
 
 echo "=========================================================="
-echo " 6. 安装副本至 /Applications (可选直接启动)..."
+echo " 6. 安装副本至 /Applications/Monitor.app..."
 echo "=========================================================="
 rm -rf "/Applications/${APP_NAME}" 2>/dev/null || true
 cp -R "$APP_DIR" /Applications/
 
+if [ "$CLEAN_WORKSPACE" = true ]; then
+  echo "=========================================================="
+  echo " 7. 清理工作区临时编译与打包产物..."
+  echo "=========================================================="
+  rm -rf desktop/build Monitor.dmg backend/monitor-core frontend/dist backend/cmd/server/dist/assets
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git checkout -- backend/cmd/server/dist/index.html 2>/dev/null || true
+  fi
+fi
+
 echo "=========================================================="
-echo " 🎉 编译打包完成！"
-echo " 1. DMG 安装镜像: $DMG_OUTPUT"
-echo " 2. 原生 App 路径: /Applications/${APP_NAME}"
-echo "    可直接双击打开运行，或在终端执行: open -a Monitor"
+echo " 编译与安装完成！"
+echo " 原生 App 路径: /Applications/${APP_NAME}"
 echo "=========================================================="
