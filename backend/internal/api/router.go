@@ -251,18 +251,58 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			})
 		})
 
-		// 批量导入
+		// 批量导入（兼容纯数组与带 mode 的结构化导入）
 		api.POST("/servers/import", func(c *gin.Context) {
+			rawBody, err := c.GetRawData()
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "读取导入请求体失败"})
+				return
+			}
+
+			mode := "merge"
 			var list []config.ServerConfig
-			if err := c.ShouldBindJSON(&list); err != nil {
+			trimmed := strings.TrimSpace(string(rawBody))
+			if strings.HasPrefix(trimmed, "[") {
+				if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+			} else {
+				var payload struct {
+					Mode    string                `json:"mode"`
+					Servers []config.ServerConfig `json:"servers"`
+				}
+				if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(payload.Mode) != "" {
+					mode = payload.Mode
+				}
+				list = payload.Servers
+			}
+
+			start := time.Now()
+			res, err := app.Config.ImportWithOptions(list, mode)
+			status := "success"
+			errStr := ""
+			outSummary := ""
+			if err != nil {
+				status = "failed"
+				errStr = err.Error()
+			} else if res != nil {
+				outSummary = fmt.Sprintf("mode=%s added=%d updated=%d total=%d", res.Mode, res.Added, res.Updated, res.Total)
+			}
+			app.Audit.Record("global", "全局配置中心", "import_servers", fmt.Sprintf("%d 台主机 (%s)", len(list), mode), "Web-User", status, time.Since(start), outSummary, errStr)
+
+			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
-			if err := app.Config.Import(list); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("成功导入 %d 台服务器配置", len(list))})
+			c.JSON(http.StatusOK, gin.H{
+				"message": fmt.Sprintf("导入完成：新增 %d 台、更新 %d 台（当前共 %d 台）", res.Added, res.Updated, res.Total),
+				"data":    res,
+			})
 		})
 
 		// 3. 基础指标采集 (CPU, 内存, 磁盘, 负载)

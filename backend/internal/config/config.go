@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -23,6 +25,7 @@ type ServerConfig struct {
 	Passphrase    string    `json:"passphrase,omitempty"`
 	BackupPaths   []string  `json:"backupPaths"`
 	BackupCommand string    `json:"backupCommand,omitempty"`
+	Group         string    `json:"group,omitempty"`
 	Tags          []string  `json:"tags,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
@@ -40,9 +43,17 @@ type SafeServerConfig struct {
 	HasKey        bool      `json:"hasKey"`
 	BackupPaths   []string  `json:"backupPaths"`
 	BackupCommand string    `json:"backupCommand,omitempty"`
+	Group         string    `json:"group,omitempty"`
 	Tags          []string  `json:"tags,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+type ImportResult struct {
+	Mode    string `json:"mode"`
+	Added   int    `json:"added"`
+	Updated int    `json:"updated"`
+	Total   int    `json:"total"`
 }
 
 func (s *ServerConfig) ToSafe() SafeServerConfig {
@@ -57,10 +68,61 @@ func (s *ServerConfig) ToSafe() SafeServerConfig {
 		HasKey:        s.PrivateKey != "",
 		BackupPaths:   s.BackupPaths,
 		BackupCommand: s.BackupCommand,
+		Group:         s.Group,
 		Tags:          s.Tags,
 		CreatedAt:     s.CreatedAt,
 		UpdatedAt:     s.UpdatedAt,
 	}
+}
+
+func normalizeServerConfig(s ServerConfig) ServerConfig {
+	s.Name = strings.TrimSpace(s.Name)
+	s.Host = strings.TrimSpace(s.Host)
+	s.User = strings.TrimSpace(s.User)
+	s.Group = strings.TrimSpace(s.Group)
+	s.BackupCommand = strings.TrimSpace(s.BackupCommand)
+	if s.Port <= 0 {
+		s.Port = 22
+	}
+	if s.User == "" {
+		s.User = "root"
+	}
+	if s.AuthType == "" {
+		if s.PrivateKey != "" {
+			s.AuthType = "key"
+		} else {
+			s.AuthType = "password"
+		}
+	}
+	if len(s.Tags) > 0 {
+		cleanTags := make([]string, 0, len(s.Tags))
+		seen := make(map[string]struct{}, len(s.Tags))
+		for _, raw := range s.Tags {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				continue
+			}
+			if _, ok := seen[t]; ok {
+				continue
+			}
+			seen[t] = struct{}{}
+			cleanTags = append(cleanTags, t)
+		}
+		s.Tags = cleanTags
+	}
+	return s
+}
+
+func effectiveSortGroup(s ServerConfig) string {
+	if g := strings.TrimSpace(s.Group); g != "" {
+		return g
+	}
+	if len(s.Tags) > 0 {
+		if t := strings.TrimSpace(s.Tags[0]); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // ConfigManager 线程安全的服务器配置管理器
@@ -118,11 +180,31 @@ func (cm *ConfigManager) Load() error {
 	return nil
 }
 
-func (cm *ConfigManager) saveUnlocked() error {
-	var list []ServerConfig
+func (cm *ConfigManager) sortedListUnlocked() []ServerConfig {
+	list := make([]ServerConfig, 0, len(cm.servers))
 	for _, s := range cm.servers {
 		list = append(list, s)
 	}
+	sort.Slice(list, func(i, j int) bool {
+		gi := effectiveSortGroup(list[i])
+		gj := effectiveSortGroup(list[j])
+		if (gi == "") != (gj == "") {
+			// 有分组的服务器排在前面，"未分组"统一殿后
+			return gi != ""
+		}
+		if gi != gj {
+			return gi < gj
+		}
+		if list[i].Name != list[j].Name {
+			return list[i].Name < list[j].Name
+		}
+		return list[i].ID < list[j].ID
+	})
+	return list
+}
+
+func (cm *ConfigManager) saveUnlocked() error {
+	list := cm.sortedListUnlocked()
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
@@ -140,8 +222,9 @@ func (cm *ConfigManager) GetAll(safe bool) []interface{} {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 
-	result := make([]interface{}, 0, len(cm.servers))
-	for _, s := range cm.servers {
+	ordered := cm.sortedListUnlocked()
+	result := make([]interface{}, 0, len(ordered))
+	for _, s := range ordered {
 		if safe {
 			result = append(result, s.ToSafe())
 		} else {
@@ -162,9 +245,11 @@ func (cm *ConfigManager) Upsert(s ServerConfig) error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
+	s = normalizeServerConfig(s)
+	now := time.Now()
 	if s.ID == "" {
-		s.ID = fmt.Sprintf("srv-%d", time.Now().UnixNano())
-		s.CreatedAt = time.Now()
+		s.ID = fmt.Sprintf("srv-%d", now.UnixNano())
+		s.CreatedAt = now
 	} else if old, ok := cm.servers[s.ID]; ok {
 		s.CreatedAt = old.CreatedAt
 		// 保留已有密码/私钥（前端如果未更改传空，则沿用旧凭据）
@@ -174,18 +259,14 @@ func (cm *ConfigManager) Upsert(s ServerConfig) error {
 		if s.PrivateKey == "" && old.PrivateKey != "" {
 			s.PrivateKey = old.PrivateKey
 		}
+		if s.Passphrase == "" && old.Passphrase != "" {
+			s.Passphrase = old.Passphrase
+		}
 	} else {
-		s.CreatedAt = time.Now()
+		s.CreatedAt = now
 	}
 
-	if s.Port <= 0 {
-		s.Port = 22
-	}
-	if s.User == "" {
-		s.User = "root"
-	}
-	s.UpdatedAt = time.Now()
-
+	s.UpdatedAt = now
 	cm.servers[s.ID] = s
 	return cm.saveUnlocked()
 }
@@ -201,22 +282,92 @@ func (cm *ConfigManager) Delete(id string) error {
 	return cm.saveUnlocked()
 }
 
-func (cm *ConfigManager) Import(list []ServerConfig) error {
+func (cm *ConfigManager) ImportWithOptions(list []ServerConfig, mode string) (*ImportResult, error) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
-	for _, s := range list {
-		if s.ID == "" {
-			s.ID = fmt.Sprintf("srv-%d", time.Now().UnixNano())
-		}
-		if s.Port <= 0 {
-			s.Port = 22
-		}
-		if s.User == "" {
-			s.User = "root"
-		}
-		s.UpdatedAt = time.Now()
-		cm.servers[s.ID] = s
+	cleanMode := strings.ToLower(strings.TrimSpace(mode))
+	if cleanMode == "" {
+		cleanMode = "merge"
 	}
-	return cm.saveUnlocked()
+	if cleanMode != "merge" && cleanMode != "replace" {
+		return nil, fmt.Errorf("不支持的导入模式: %s（仅支持 merge 或 replace）", mode)
+	}
+
+	existing := cm.servers
+	nextMap := make(map[string]ServerConfig, len(existing)+len(list))
+	if cleanMode == "merge" {
+		for id, srv := range existing {
+			nextMap[id] = srv
+		}
+	}
+
+	// 建立 Host+Port+User+Name -> ID 辅助索引，方便脱敏模板或无 ID 导入时自动合并已有主机
+	findMatchedID := func(candidate ServerConfig) string {
+		if candidate.ID != "" {
+			if _, ok := existing[candidate.ID]; ok {
+				return candidate.ID
+			}
+		}
+		for id, old := range existing {
+			if old.Host == candidate.Host && old.Port == candidate.Port && old.User == candidate.User && old.Name == candidate.Name {
+				return id
+			}
+		}
+		return ""
+	}
+
+	added := 0
+	updated := 0
+	for idx, raw := range list {
+		s := normalizeServerConfig(raw)
+		now := time.Now().Add(time.Duration(idx) * time.Nanosecond)
+		matchedID := findMatchedID(s)
+		if matchedID != "" {
+			old := existing[matchedID]
+			s.ID = matchedID
+			if !old.CreatedAt.IsZero() {
+				s.CreatedAt = old.CreatedAt
+			} else {
+				s.CreatedAt = now
+			}
+			// 若导入文件为脱敏配置（未带密码/私钥），自动沿用本机已存凭据
+			if s.Password == "" && old.Password != "" {
+				s.Password = old.Password
+			}
+			if s.PrivateKey == "" && old.PrivateKey != "" {
+				s.PrivateKey = old.PrivateKey
+			}
+			if s.Passphrase == "" && old.Passphrase != "" {
+				s.Passphrase = old.Passphrase
+			}
+			updated++
+		} else {
+			if s.ID == "" {
+				s.ID = fmt.Sprintf("srv-%d", now.UnixNano())
+			}
+			if s.CreatedAt.IsZero() {
+				s.CreatedAt = now
+			}
+			added++
+		}
+		s.UpdatedAt = now
+		nextMap[s.ID] = s
+	}
+
+	cm.servers = nextMap
+	if err := cm.saveUnlocked(); err != nil {
+		return nil, err
+	}
+	return &ImportResult{
+		Mode:    cleanMode,
+		Added:   added,
+		Updated: updated,
+		Total:   len(nextMap),
+	}, nil
+}
+
+func (cm *ConfigManager) Import(list []ServerConfig) error {
+	_, err := cm.ImportWithOptions(list, "merge")
+	return err
 }
