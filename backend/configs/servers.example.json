@@ -1,0 +1,19 @@
+[
+  {
+    "id": "srv-example-01",
+    "name": "示例业务服务器",
+    "host": "192.168.1.100",
+    "port": 22,
+    "user": "root",
+    "authType": "password",
+    "password": "",
+    "backupPaths": [
+      "/data/backup",
+      "/var/backups"
+    ],
+    "backupCommand": "/opt/scripts/backup.sh",
+    "tags": [
+      "production"
+    ]
+  }
+]

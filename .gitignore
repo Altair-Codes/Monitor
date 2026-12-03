@@ -1,0 +1,31 @@
+# 敏感配置（本地服务器账号密码/私钥，严禁提交）
+backend/configs/servers.json
+*.local.json
+
+# 编译与打包产物
+desktop/build/
+dist-windows/
+Monitor.dmg
+*.dmg
+*.app/
+*.exe
+*.tar.gz
+*.zip
+backend/monitor-core
+backend/monitor-server
+backend/monitor-server-*
+desktop/windows/Monitor.exe
+
+# 前端构建与依赖
+frontend/node_modules/
+frontend/dist/
+backend/dist/
+backend/cmd/server/dist/assets/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+.idea/
+.vscode/

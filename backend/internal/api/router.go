@@ -1,0 +1,651 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"monitor-server/internal/audit"
+	"monitor-server/internal/backup"
+	"monitor-server/internal/collector"
+	"monitor-server/internal/config"
+	"monitor-server/internal/detector"
+	"monitor-server/internal/docker"
+	"monitor-server/internal/sshpool"
+	"monitor-server/internal/terminal"
+)
+
+type ServerApp struct {
+	Mode      string // "bridge", "server", "standalone"
+	Config    *config.ConfigManager
+	Pool      *sshpool.Pool
+	Collector *collector.Collector
+	Docker    *docker.DockerManager
+	Backup    *backup.BackupManager
+	Audit     *audit.AuditManager
+	Terminal  *terminal.TerminalHandler
+	Detector  *detector.Detector
+}
+
+func NewServerApp(mode string, cfgMgr *config.ConfigManager) *ServerApp {
+	pool := sshpool.NewPool()
+	return &ServerApp{
+		Mode:      mode,
+		Config:    cfgMgr,
+		Pool:      pool,
+		Collector: collector.NewCollector(pool),
+		Docker:    docker.NewDockerManager(pool),
+		Backup:    backup.NewBackupManager(pool),
+		Audit:     audit.NewAuditManager(300),
+		Terminal:  terminal.NewTerminalHandler(pool),
+		Detector:  detector.NewDetector(pool),
+	}
+}
+
+// CorsMiddleware 允许浏览器跨域访问本地 Bridge 网关 (包含 Chrome Private Network Access PNA 规范支持)
+func CorsMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE, UPDATE")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, X-Server-Config, Access-Control-Request-Private-Network")
+		c.Writer.Header().Set("Access-Control-Allow-Private-Network", "true")
+		c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Length")
+		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
+
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}
+
+// resolveServer 解析请求对应的服务器配置
+// 优先使用请求体或 Header 中传入的临时完整配置（纯浏览器缓存模式），若无则从本地 servers.json 读取
+func (app *ServerApp) resolveServer(c *gin.Context, id string) (config.ServerConfig, error) {
+	// 检查 Header 是否附带凭据
+	if customHeader := c.GetHeader("X-Server-Config"); customHeader != "" {
+		var customCfg config.ServerConfig
+		if err := json.Unmarshal([]byte(customHeader), &customCfg); err == nil && customCfg.Host != "" {
+			return customCfg, nil
+		}
+	}
+
+	cfg, ok := app.Config.Get(id)
+	if !ok {
+		return config.ServerConfig{}, fmt.Errorf("服务器 [%s] 不存在", id)
+	}
+	return cfg, nil
+}
+
+func SetupRouter(app *ServerApp) *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(CorsMiddleware())
+
+	api := r.Group("/api")
+	{
+		// 1. 健康检查与探活（供前端检测本地 Bridge 是否已拉起）
+		api.GET("/health", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{
+				"status":  "ok",
+				"mode":    app.Mode,
+				"version": "1.0.0",
+				"time":    time.Now().Format("2006-01-02 15:04:05"),
+			})
+		})
+
+		// 2. 服务器列表与配置
+		api.GET("/servers", func(c *gin.Context) {
+			safeQuery := c.DefaultQuery("safe", "true")
+			safe := safeQuery == "true"
+			c.JSON(http.StatusOK, gin.H{"data": app.Config.GetAll(safe)})
+		})
+
+		api.GET("/servers/:id", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, ok := app.Config.Get(id)
+			if !ok {
+				c.JSON(http.StatusNotFound, gin.H{"error": "服务器不存在"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": cfg.ToSafe()})
+		})
+
+		api.POST("/servers", func(c *gin.Context) {
+			var s config.ServerConfig
+			if err := c.ShouldBindJSON(&s); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if err := app.Config.Upsert(s); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"message": "保存成功"})
+		})
+
+		api.DELETE("/servers/:id", func(c *gin.Context) {
+			id := c.Param("id")
+			if err := app.Config.Delete(id); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"message": "删除成功"})
+		})
+
+		// 测试 SSH 连通性
+		api.POST("/servers/test", func(c *gin.Context) {
+			var s config.ServerConfig
+			if err := c.ShouldBindJSON(&s); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			// 若只传了 ID，自动补全本地凭据
+			if s.Host == "" && s.ID != "" {
+				if saved, ok := app.Config.Get(s.ID); ok {
+					s = saved
+				}
+			}
+
+			duration, err := app.Pool.TestConnection(s)
+			if err != nil {
+				c.JSON(http.StatusOK, gin.H{
+					"success": false,
+					"error":   err.Error(),
+				})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"success": true,
+				"latency": fmt.Sprintf("%dms", duration.Milliseconds()),
+			})
+		})
+
+		// 批量导入
+		api.POST("/servers/import", func(c *gin.Context) {
+			var list []config.ServerConfig
+			if err := c.ShouldBindJSON(&list); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if err := app.Config.Import(list); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("成功导入 %d 台服务器配置", len(list))})
+		})
+
+		// 3. 基础指标采集 (CPU, 内存, 磁盘, 负载)
+		api.GET("/servers/:id/metrics", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+
+			metrics, err := app.Collector.Collect(cfg)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": metrics})
+		})
+
+		// 中间件与数据库智能雷达嗅探
+		api.GET("/servers/:id/middlewares", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+
+			list, err := app.Detector.Detect(cfg)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": list})
+		})
+
+		// Nginx 配置拓扑与文件树
+		api.GET("/servers/:id/nginx/configs", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := app.Detector.GetNginxConfigs(cfg)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": res})
+		})
+
+		// Nginx 单个配置文件内容读取
+		api.GET("/servers/:id/nginx/config-content", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			path := c.Query("path")
+			if path == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "path 参数不能为空"})
+				return
+			}
+			res, err := app.Detector.GetNginxConfigContent(cfg, path)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": res})
+		})
+
+		// 宿主机服务日志文件列表 (Nginx, MySQL 等)
+		api.GET("/servers/:id/service-logs/list", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			serviceType := c.DefaultQuery("type", "nginx")
+			list, err := app.Detector.ListServiceLogs(cfg, serviceType)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": list})
+		})
+
+		// 宿主机服务日志 WebSocket 实时流式读取 (tail -f)
+		api.GET("/servers/:id/service-logs/ws", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			path := c.Query("path")
+			if path == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "path 参数不能为空"})
+				return
+			}
+			tail, _ := strconv.Atoi(c.DefaultQuery("tail", "200"))
+			app.Detector.StreamHostLogs(c, cfg, path, tail)
+		})
+
+		// 4. Docker 容器管理
+		dockerGroup := api.Group("/servers/:id/docker")
+		{
+			// 检查 Docker 安装情况
+			dockerGroup.GET("/check", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				installed, ver, err := app.Docker.CheckDockerInstalled(cfg)
+				c.JSON(http.StatusOK, gin.H{
+					"installed": installed,
+					"version":   ver,
+					"error":     errString(err),
+				})
+			})
+
+			// 容器列表 (支持无 Docker 主机优雅静默降级)
+			dockerGroup.GET("/containers", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				withStats := c.DefaultQuery("stats", "true") == "true"
+				list, err := app.Docker.ListContainers(cfg, withStats)
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusOK, gin.H{
+							"data":      []docker.ContainerInfo{},
+							"installed": false,
+						})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{
+					"data":      list,
+					"installed": true,
+				})
+			})
+
+			// 启动容器
+			dockerGroup.POST("/containers/start", func(c *gin.Context) {
+				handleContainerAction(app, c, "start", func(cfg config.ServerConfig, id string) (string, error) {
+					return app.Docker.StartContainer(cfg, id)
+				})
+			})
+
+			// 停止容器
+			dockerGroup.POST("/containers/stop", func(c *gin.Context) {
+				handleContainerAction(app, c, "stop", func(cfg config.ServerConfig, id string) (string, error) {
+					return app.Docker.StopContainer(cfg, id)
+				})
+			})
+
+			// 重启容器
+			dockerGroup.POST("/containers/restart", func(c *gin.Context) {
+				handleContainerAction(app, c, "restart", func(cfg config.ServerConfig, id string) (string, error) {
+					return app.Docker.RestartContainer(cfg, id)
+				})
+			})
+
+			// 删除容器
+			dockerGroup.POST("/containers/remove", func(c *gin.Context) {
+				var req struct {
+					ContainerID string `json:"containerId"`
+					Force       bool   `json:"force"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.RemoveContainer(cfg, req.ContainerID, req.Force)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "remove_container", req.ContainerID, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "删除容器成功", "output": out})
+			})
+
+			// 容器日志 (静态快照)
+			dockerGroup.GET("/containers/:cid/logs", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "200"))
+				logs, err := app.Docker.GetContainerLogs(cfg, cid, tail)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": logs})
+			})
+
+			// 容器日志 (WebSocket 实时流式传输)
+			dockerGroup.GET("/containers/:cid/logs/ws", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "200"))
+				app.Docker.StreamLogs(c, cfg, cid, tail)
+			})
+
+			// 镜像列表
+			dockerGroup.GET("/images", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				list, err := app.Docker.ListImages(cfg)
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusOK, gin.H{
+							"data":      []docker.ImageInfo{},
+							"installed": false,
+						})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{
+					"data":      list,
+					"installed": true,
+				})
+			})
+
+			// 删除镜像
+			dockerGroup.POST("/images/remove", func(c *gin.Context) {
+				var req struct {
+					ImageID string `json:"imageId"`
+					Force   bool   `json:"force"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.RemoveImage(cfg, req.ImageID, req.Force)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "remove_image", req.ImageID, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "删除镜像成功", "output": out})
+			})
+
+			// 清理镜像
+			dockerGroup.POST("/images/prune", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				start := time.Now()
+				out, err := app.Docker.PruneImages(cfg)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "prune_images", "all", "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "清理镜像成功", "output": out})
+			})
+
+			// 镜像导出备份
+			dockerGroup.POST("/images/save", func(c *gin.Context) {
+				var req struct {
+					ImageTag   string `json:"imageTag"`
+					TargetPath string `json:"targetPath"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.SaveImageBackup(cfg, req.ImageTag, req.TargetPath)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "save_image", req.ImageTag, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "镜像备份导出成功", "output": out})
+			})
+		}
+
+		// 5. 备份文件扫描与管理
+		backupGroup := api.Group("/servers/:id/backups")
+		{
+			backupGroup.GET("", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				var paths []string
+				if p := c.Query("paths"); p != "" {
+					paths = parseCommaList(p)
+				}
+				report, err := app.Backup.ScanBackups(cfg, paths)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": report})
+			})
+
+			backupGroup.POST("/execute", func(c *gin.Context) {
+				var req struct {
+					Command string `json:"command"`
+				}
+				_ = c.ShouldBindJSON(&req)
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Backup.ExecuteBackupTask(cfg, req.Command)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "backup_task", req.Command, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "备份任务执行完毕", "output": out})
+			})
+		}
+
+		// 6. Web SSH 终端 (WebSocket)
+		api.GET("/servers/:id/terminal/ws", func(c *gin.Context) {
+			cfg, err := app.resolveServer(c, c.Param("id"))
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			app.Terminal.HandleTerminal(c, cfg)
+		})
+
+		// 7. 操作审计日志
+		api.GET("/audit", func(c *gin.Context) {
+			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+			c.JSON(http.StatusOK, gin.H{"data": app.Audit.List(limit)})
+		})
+	}
+
+	return r
+}
+
+func handleContainerAction(app *ServerApp, c *gin.Context, actionName string, fn func(config.ServerConfig, string) (string, error)) {
+	var req struct {
+		ContainerID string `json:"containerId"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	cfg, err := app.resolveServer(c, c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	start := time.Now()
+	out, err := fn(cfg, req.ContainerID)
+	status := "success"
+	errStr := ""
+	if err != nil {
+		status = "failed"
+		errStr = err.Error()
+	}
+	app.Audit.Record(cfg.ID, cfg.Name, actionName, req.ContainerID, "Web-User", status, time.Since(start), out, errStr)
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("容器操作 [%s] 执行成功", actionName), "output": out})
+}
+
+func parseCommaList(s string) []string {
+	parts := strings.Split(s, ",")
+	var res []string
+	for _, item := range parts {
+		trimmed := strings.TrimSpace(item)
+		if trimmed != "" {
+			res = append(res, trimmed)
+		}
+	}
+	return res
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
