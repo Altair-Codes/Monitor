@@ -6,11 +6,23 @@
         <el-button class="apple-btn" :icon="ArrowLeft" @click="goBack">返回大盘</el-button>
         <span class="divider">/</span>
         <span class="server-title">{{ currentServer?.name || '服务器详情' }}</span>
-        <span class="host-pill tabular-nums">{{ currentServer?.host }}:{{ currentServer?.port }}</span>
+        <span v-if="currentServer?.group" class="os-pill">{{ currentServer.group }}</span>
+        <span class="host-pill tabular-nums">{{ settingsStore.maskHost(currentServer?.host, currentServer?.port) }}</span>
         <span v-if="metrics" class="os-pill">{{ metrics.os }}</span>
       </div>
 
       <div class="topbar-right">
+        <button
+          type="button"
+          class="privacy-pill"
+          :class="{ active: settingsStore.hideSensitive }"
+          :title="settingsStore.hideSensitive ? '已开启全局隐藏敏感信息（点击恢复明文显示）' : '开启全局隐藏敏感信息（隐藏 IP / 仓库 / 路径 / 子网）'"
+          @click="settingsStore.toggleHideSensitive()"
+        >
+          <AppIcon :name="settingsStore.hideSensitive ? 'eye-off' : 'eye'" :size="13" />
+          <span>{{ settingsStore.hideSensitive ? '已隐藏敏感信息' : '隐藏敏感信息' }}</span>
+        </button>
+
         <button
           type="button"
           class="version-pill tabular-nums"
@@ -341,10 +353,13 @@
 
                 <!-- 扁平轻底色元数据块 -->
                 <div class="c-meta-section">
-                  <div class="meta-row" :title="`${c.image}（点击前往镜像仓库查看）`">
+                  <div
+                    class="meta-row"
+                    :title="settingsStore.hideSensitive ? '已开启隐私保护（点击前往镜像仓库查看）' : `${c.image}（点击前往镜像仓库查看）`"
+                  >
                     <span class="meta-lbl">镜像</span>
                     <span class="meta-val image-val image-link" @click="jumpToContainerImage(c.image)">
-                      {{ c.image }}
+                      {{ settingsStore.maskImage(c.image) }}
                     </span>
                   </div>
                   <div
@@ -365,7 +380,7 @@
                   </div>
                   <div class="meta-row">
                     <span class="meta-lbl">端口</span>
-                    <span class="meta-val mono-val">{{ c.ports || '-' }}</span>
+                    <span class="meta-val mono-val">{{ settingsStore.maskPorts(c.ports) }}</span>
                   </div>
                   <div class="meta-row">
                     <span class="meta-lbl">时效</span>
@@ -479,7 +494,7 @@
                 <el-table-column prop="image" label="镜像" min-width="220" show-overflow-tooltip>
                   <template #default="{ row }">
                     <div class="table-image-cell">
-                      <span class="image-link mono-val" @click="jumpToContainerImage(row.image)">{{ row.image }}</span>
+                      <span class="image-link mono-val" @click="jumpToContainerImage(row.image)">{{ settingsStore.maskImage(row.image) }}</span>
                       <span
                         v-if="getContainerImageSummary(row).repoImageCount > 0"
                         class="table-image-badge tabular-nums"
@@ -509,7 +524,7 @@
                 </el-table-column>
                 <el-table-column prop="ports" label="端口映射" min-width="155" show-overflow-tooltip>
                   <template #default="{ row }">
-                    <span class="mono-val">{{ row.ports || '-' }}</span>
+                    <span class="mono-val">{{ settingsStore.maskPorts(row.ports) }}</span>
                   </template>
                 </el-table-column>
                 <el-table-column prop="runningFor" label="运行时间" width="120" show-overflow-tooltip>
@@ -640,7 +655,7 @@
             >
               <el-table-column prop="repository" label="镜像仓库" min-width="230" show-overflow-tooltip>
                 <template #default="{ row }">
-                  <span class="mono-val">{{ row.repository }}</span>
+                  <span class="mono-val">{{ settingsStore.maskRepo(row.repository) }}</span>
                 </template>
               </el-table-column>
               <el-table-column prop="tag" label="标签 (Tag)" min-width="190" show-overflow-tooltip>
@@ -851,8 +866,8 @@
                 </div>
 
                 <div v-if="stack.workingDir || stack.configFiles" class="compose-paths mono-val">
-                  <span v-if="stack.workingDir">目录: {{ stack.workingDir }}</span>
-                  <span v-if="stack.configFiles">配置: {{ stack.configFiles }}</span>
+                  <span v-if="stack.workingDir">目录: {{ settingsStore.maskPath(stack.workingDir) }}</span>
+                  <span v-if="stack.configFiles">配置: {{ settingsStore.maskPath(stack.configFiles) }}</span>
                 </div>
 
                 <el-table :data="stack.services" size="small" stripe style="width: 100%; margin-top: 10px;">
@@ -868,7 +883,7 @@
                   </el-table-column>
                   <el-table-column prop="image" label="镜像" min-width="210" show-overflow-tooltip>
                     <template #default="{ row }">
-                      <span class="image-link mono-val" @click="jumpToContainerImage(row.image)">{{ row.image }}</span>
+                      <span class="image-link mono-val" @click="jumpToContainerImage(row.image)">{{ settingsStore.maskImage(row.image) }}</span>
                     </template>
                   </el-table-column>
                   <el-table-column prop="state" label="状态" width="96">
@@ -969,7 +984,7 @@
                 </el-table-column>
                 <el-table-column prop="mountpoint" label="宿主机挂载路径" min-width="280" show-overflow-tooltip>
                   <template #default="{ row }">
-                    <span class="mono-val">{{ row.mountpoint || '-' }}</span>
+                    <span class="mono-val">{{ settingsStore.maskPath(row.mountpoint) }}</span>
                   </template>
                 </el-table-column>
                 <el-table-column label="关联容器" min-width="190">
@@ -1054,8 +1069,8 @@
                 <el-table-column label="子网 / 网关" min-width="200">
                   <template #default="{ row }">
                     <div v-if="row.subnet || row.gateway" class="mono-val tabular-nums">
-                      <div>{{ row.subnet || '-' }}</div>
-                      <div v-if="row.gateway" style="font-size: 11px; color: var(--ink-muted);">GW: {{ row.gateway }}</div>
+                      <div>{{ settingsStore.maskNetworkAddr(row.subnet) }}</div>
+                      <div v-if="row.gateway" style="font-size: 11px; color: var(--ink-muted);">GW: {{ settingsStore.maskNetworkAddr(row.gateway) }}</div>
                     </div>
                     <span v-else class="font-muted">-</span>
                   </template>
@@ -1188,7 +1203,7 @@
                     class="mw-val port-copy-btn tabular-nums"
                     @click="copyText(`${currentServer?.host}:${mw.port}`)"
                   >
-                    <span class="port-number">{{ mw.ports }}</span>
+                    <span class="port-number">{{ settingsStore.maskPorts(mw.ports) }}</span>
                     <el-tag
                       size="small"
                       :type="mw.isPublic ? 'primary' : 'warning'"
@@ -1206,7 +1221,7 @@
                 </div>
                 <div v-if="mw.deployMode === 'docker' && mw.image" class="mw-info-row">
                   <span class="mw-label">镜像仓库</span>
-                  <span class="mw-val font-mono font-muted" :title="mw.image">{{ mw.image }}</span>
+                  <span class="mw-val font-mono font-muted" :title="settingsStore.hideSensitive ? '' : mw.image">{{ settingsStore.maskImage(mw.image) }}</span>
                 </div>
                 <div v-if="mw.deployMode === 'host' && mw.pid" class="mw-info-row">
                   <span class="mw-label">进程 / PID</span>
@@ -1270,7 +1285,7 @@
             <div class="backup-stat-card">
               <div class="stat-card-title">监控备份目录</div>
               <div class="v-paths">
-                <span v-for="p in backupReport.pathsScanned" :key="p" class="pill-gray mono-val">{{ p }}</span>
+                <span v-for="p in backupReport.pathsScanned" :key="p" class="pill-gray mono-val">{{ settingsStore.maskPath(p) }}</span>
               </div>
             </div>
 
@@ -1317,7 +1332,11 @@
                   <span class="mono-val" style="font-weight: 600;">{{ row.name }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="directory" label="所在目录" min-width="180" show-overflow-tooltip />
+              <el-table-column prop="directory" label="所在目录" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span class="mono-val">{{ settingsStore.maskPath(row.directory) }}</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="sizeHuman" label="大小" width="110">
                 <template #default="{ row }">
                   <span class="tabular-nums">{{ row.sizeHuman }}</span>
@@ -1399,7 +1418,7 @@
               <el-option
                 v-for="c in rollbackCandidateContainers"
                 :key="c.id"
-                :label="`${c.names}（当前: ${c.image}）`"
+                :label="`${c.names}（当前: ${settingsStore.maskImage(c.image)}）`"
                 :value="c.id"
               />
             </el-select>
@@ -1408,7 +1427,7 @@
           <el-form-item label="还原镜像">
             <div class="rollback-target-card">
               <div class="mono-val" style="font-weight: 600;">
-                {{ getImageTargetRef(rollbackImage) }}
+                {{ settingsStore.maskImage(getImageTargetRef(rollbackImage)) }}
               </div>
               <div class="rollback-meta tabular-nums">
                 ID: {{ rollbackImage.id }} · 构建于 {{ formatDockerRelativeTime(rollbackImage.createdSince) }}
@@ -1484,7 +1503,7 @@
       v-model="showNginxDrawer"
       :server-id="serverId"
       :server-name="currentServer?.name"
-      :server-host="currentServer?.host"
+      :server-host="settingsStore.maskHost(currentServer?.host)"
     />
 
     <!-- 镜像导出备份弹窗 -->
@@ -1616,6 +1635,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, Refresh, VideoPlay, CopyDocument } from '@element-plus/icons-vue'
 import { useServerStore } from '../store/server'
+import { useSettingsStore } from '../store/settings'
 import {
   getMetrics,
   getContainers,
@@ -1686,6 +1706,7 @@ const handleHeaderDblClick = (e: MouseEvent) => {
 const route = useRoute()
 const router = useRouter()
 const serverStore = useServerStore()
+const settingsStore = useSettingsStore()
 
 const serverId = computed(() => route.params.id as string)
 const currentServer = computed(() => serverStore.servers.find(s => s.id === serverId.value))
@@ -3109,6 +3130,34 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.privacy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.privacy-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.privacy-pill.active {
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+  color: var(--status-warn);
+  font-weight: 600;
 }
 
 .version-pill {

@@ -126,9 +126,11 @@
             clearable
             style="flex: 1;"
           />
-          <el-button size="small" class="apple-btn" @click="showSecrets = !showSecrets">
-            <AppIcon :name="showSecrets ? 'eye-off' : 'eye'" :size="14" />
-            <span style="margin-left: 5px;">{{ showSecrets ? '隐藏敏感值' : '显示敏感值' }}</span>
+          <el-button size="small" class="apple-btn" :disabled="settingsStore.hideSensitive" @click="showSecrets = !showSecrets">
+            <AppIcon :name="showSecrets && !settingsStore.hideSensitive ? 'eye-off' : 'eye'" :size="14" />
+            <span style="margin-left: 5px;">
+              {{ settingsStore.hideSensitive ? '全局隐私模式已锁定隐藏' : (showSecrets ? '隐藏敏感值' : '显示敏感值') }}
+            </span>
           </el-button>
         </div>
 
@@ -140,8 +142,8 @@
           </el-table-column>
           <el-table-column label="变量值 (VALUE)" min-width="260">
             <template #default="{ row }">
-              <span class="mono-val break-all" :class="{ 'secret-masked': row.sensitive && !showSecrets }">
-                {{ row.sensitive && !showSecrets ? row.maskedValue : row.value }}
+              <span class="mono-val break-all" :class="{ 'secret-masked': row.sensitive && (!showSecrets || settingsStore.hideSensitive) }">
+                {{ row.sensitive && (!showSecrets || settingsStore.hideSensitive) ? row.maskedValue : row.value }}
               </span>
             </template>
           </el-table-column>
@@ -160,7 +162,7 @@
             </el-table-column>
             <el-table-column prop="hostIp" label="宿主机绑定 IP" width="160">
               <template #default="{ row }">
-                <span class="mono-val">{{ row.hostIp }}</span>
+                <span class="mono-val">{{ settingsStore.hideSensitive ? settingsStore.maskNetworkAddr(row.hostIp) : row.hostIp }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="hostPort" label="宿主机端口" min-width="140">
@@ -182,17 +184,17 @@
             </el-table-column>
             <el-table-column prop="ipAddress" label="容器 IP" width="140">
               <template #default="{ row }">
-                <span class="mono-val tabular-nums">{{ row.ipAddress || '-' }}</span>
+                <span class="mono-val tabular-nums">{{ row.ipAddress ? settingsStore.maskNetworkAddr(row.ipAddress) : '-' }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="gateway" label="网关" width="130">
               <template #default="{ row }">
-                <span class="mono-val tabular-nums">{{ row.gateway || '-' }}</span>
+                <span class="mono-val tabular-nums">{{ row.gateway ? settingsStore.maskNetworkAddr(row.gateway) : '-' }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="macAddress" label="MAC 地址" min-width="150">
               <template #default="{ row }">
-                <span class="mono-val tabular-nums">{{ row.macAddress || '-' }}</span>
+                <span class="mono-val tabular-nums">{{ row.macAddress ? (settingsStore.hideSensitive ? '••:••:••:••:••:••' : row.macAddress) : '-' }}</span>
               </template>
             </el-table-column>
           </el-table>
@@ -210,7 +212,7 @@
           </el-table-column>
           <el-table-column prop="source" label="宿主机路径 / 卷名" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">
-              <span class="mono-val">{{ row.name ? `${row.name} (${row.source})` : row.source }}</span>
+              <span class="mono-val">{{ row.name ? `${row.name} (${settingsStore.maskPath(row.source)})` : settingsStore.maskPath(row.source) }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="destination" label="容器内路径" min-width="180" show-overflow-tooltip>
@@ -233,7 +235,10 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { inspectContainer, ContainerInspectDetail } from '../api'
+import { useSettingsStore } from '../store/settings'
 import AppIcon from './AppIcon.vue'
+
+const settingsStore = useSettingsStore()
 
 const props = defineProps<{
   modelValue: boolean

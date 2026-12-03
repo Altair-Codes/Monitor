@@ -2,7 +2,7 @@
   <div class="terminal-container">
     <div class="terminal-toolbar">
       <div class="left">
-        <span class="term-title">Web SSH 终端: {{ serverName }} ({{ serverHost }})</span>
+        <span class="term-title">Web SSH 终端: {{ serverName }} ({{ settingsStore.maskHost(serverHost) }})</span>
         <el-tag size="small" :type="connected ? 'success' : 'danger'" effect="dark">
           {{ connected ? '已连接 (走本机网络)' : '连接已断开' }}
         </el-tag>
@@ -22,6 +22,9 @@ import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
 import { getTerminalWsUrl } from '../api'
+import { useSettingsStore } from '../store/settings'
+
+const settingsStore = useSettingsStore()
 
 const props = defineProps<{
   serverId: string

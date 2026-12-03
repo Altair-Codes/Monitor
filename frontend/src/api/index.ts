@@ -14,6 +14,7 @@ export interface ServerItem {
   hasKey?: boolean
   backupPaths: string[]
   backupCommand?: string
+  group?: string
   tags?: string[]
   createdAt?: string
   updatedAt?: string
@@ -128,7 +129,12 @@ export const getServer = (id: string) => apiClient.get(`/api/servers/${id}`)
 export const saveServer = (data: Partial<ServerItem>) => apiClient.post('/api/servers', data)
 export const deleteServer = (id: string) => apiClient.delete(`/api/servers/${id}`)
 export const testConnection = (data: Partial<ServerItem>) => apiClient.post('/api/servers/test', data)
-export const importServers = (data: ServerItem[]) => apiClient.post('/api/servers/import', data)
+export interface ImportServersPayload {
+  mode: 'merge' | 'replace'
+  servers: Partial<ServerItem>[]
+}
+
+export const importServers = (data: Partial<ServerItem>[] | ImportServersPayload) => apiClient.post('/api/servers/import', data)
 
 export const getMetrics = (id: string) => apiClient.get(`/api/servers/${id}/metrics`)
 export const checkDocker = (id: string) => apiClient.get(`/api/servers/${id}/docker/check`)

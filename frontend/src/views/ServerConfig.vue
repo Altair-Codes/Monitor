@@ -8,13 +8,54 @@
   >
     <el-form ref="formRef" :model="formData" :rules="rules" label-width="110px" size="default">
       <el-form-item label="服务器名称" prop="name">
-        <el-input v-model="formData.name" placeholder="例如: 生产数据库服务器 / 内部开发测试机" />
+        <el-input v-model="formData.name" placeholder="例如: 物管-主应用节点 / 团餐-数据库节点" />
+      </el-form-item>
+
+      <el-form-item label="归属分组">
+        <el-select
+          v-model="formData.group"
+          filterable
+          allow-create
+          default-first-option
+          clearable
+          placeholder="选择或直接输入分组名（如：物管、团餐），同组主机自动归类"
+          style="width: 100%;"
+        >
+          <el-option
+            v-for="g in groupSuggestions"
+            :key="g"
+            :label="g"
+            :value="g"
+          />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item label="自定义标签">
+        <el-select
+          v-model="formData.tags"
+          multiple
+          filterable
+          allow-create
+          default-first-option
+          clearable
+          placeholder="可选添加业务或角色标签（如：核心、数据库、Nginx）"
+          style="width: 100%;"
+        >
+          <el-option
+            v-for="t in tagSuggestions"
+            :key="t"
+            :label="t"
+            :value="t"
+          />
+        </el-select>
       </el-form-item>
 
       <el-form-item label="主机与端口" required>
         <div style="display: flex; gap: 12px; width: 100%;">
           <el-input
             v-model="formData.host"
+            :type="settingsStore.hideSensitive ? 'password' : 'text'"
+            :show-password="settingsStore.hideSensitive"
             placeholder="主机 IP/域名，例如: 192.168.1.100 (可直接粘贴带端口)"
             style="flex: 1;"
             clearable
@@ -126,6 +167,7 @@ import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ServerItem, saveServer, testConnection } from '../api'
 import { useServerStore } from '../store/server'
+import { useSettingsStore } from '../store/settings'
 
 const handleHostInput = (val: string) => {
   if (!val) return
@@ -166,11 +208,30 @@ const emit = defineEmits<{
 }>()
 
 const serverStore = useServerStore()
+const settingsStore = useSettingsStore()
 const formRef = ref()
 const saving = ref(false)
 const testing = ref(false)
 const newPath = ref('')
 const testResult = ref<{ success: boolean, latency?: string, error?: string } | null>(null)
+
+const groupSuggestions = computed(() => {
+  const set = new Set<string>(['物管', '团餐', '生产环境', '测试环境', '基础设施'])
+  for (const s of serverStore.servers) {
+    if (s.group?.trim()) set.add(s.group.trim())
+  }
+  return Array.from(set)
+})
+
+const tagSuggestions = computed(() => {
+  const set = new Set<string>(['核心', '数据库', '应用', '中间件', '网关'])
+  for (const s of serverStore.servers) {
+    for (const t of s.tags || []) {
+      if (t.trim()) set.add(t.trim())
+    }
+  }
+  return Array.from(set)
+})
 
 const dialogVisible = computed({
   get: () => props.modelValue,
@@ -190,7 +251,9 @@ const formData = ref<Partial<ServerItem>>({
   privateKey: '',
   passphrase: '',
   backupPaths: ['/data/backup', '/var/backups'],
-  backupCommand: ''
+  backupCommand: '',
+  group: '',
+  tags: []
 })
 
 const rules = {
@@ -207,7 +270,9 @@ watch(() => props.modelValue, (val) => {
     if (props.editData) {
       formData.value = {
         ...props.editData,
-        backupPaths: props.editData.backupPaths ? [...props.editData.backupPaths] : ['/data/backup']
+        backupPaths: props.editData.backupPaths ? [...props.editData.backupPaths] : ['/data/backup'],
+        group: props.editData.group || '',
+        tags: props.editData.tags ? [...props.editData.tags] : []
       }
     } else {
       formData.value = {
@@ -220,7 +285,9 @@ watch(() => props.modelValue, (val) => {
         privateKey: '',
         passphrase: '',
         backupPaths: ['/data/backup', '/var/backups'],
-        backupCommand: ''
+        backupCommand: '',
+        group: '',
+        tags: []
       }
     }
   }
