@@ -24,7 +24,7 @@ echo "=========================================================="
 echo " 2. 交叉编译 Windows Core (monitor-core.exe)..."
 echo "=========================================================="
 cd "$DIR/backend"
-LDFLAGS="-s -w -X monitor-server/internal/version.Version=${VERSION} -X monitor-server/internal/version.Commit=${COMMIT} -X monitor-server/internal/version.BuildTime=${BUILD_TIME}"
+LDFLAGS="-H=windowsgui -s -w -X monitor-server/internal/version.Version=${VERSION} -X monitor-server/internal/version.Commit=${COMMIT} -X monitor-server/internal/version.BuildTime=${BUILD_TIME}"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" -o "$OUT_DIR/monitor-core.exe" ./cmd/server
 
 echo "=========================================================="

@@ -163,7 +163,10 @@ func (r *coreRunner) start() error {
 		"-config="+configPath,
 		"-data-dir="+r.dataDir,
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW，彻底避免弹出控制台黑窗
+	}
 
 	if r.logFile != nil {
 		_ = r.logFile.Close()

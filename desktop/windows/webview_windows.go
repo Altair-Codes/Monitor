@@ -13,9 +13,11 @@ import (
 )
 
 func openDesktopWindow(url string, onReady func(), onBeforeQuit func()) error {
+	webviewDataPath := filepath.Join(resolveDataDir(), "webview2")
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,
+		DataPath:  webviewDataPath,
 		WindowOptions: webview2.WindowOptions{
 			Title:  "Multi-Server Monitor",
 			Width:  1240,

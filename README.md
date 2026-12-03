@@ -32,7 +32,9 @@
 - 本机开发环境建议**仅保留 `/Applications/Monitor.app`** 作为运行入口，仓库工作区不保留打包产物。
 
 ### Windows
-- 从 [Releases](https://github.com/Altair-Codes/Monitor/releases) 下载 `Monitor-windows-amd64.zip`，解压后双击 `Monitor.exe` 即可无黑框启动（优先调用系统原生 WebView2 渲染，缺失运行时自动兼容切换至独立 Edge 应用窗口）。
+- **安装版（推荐）**：从 [Releases](https://github.com/Altair-Codes/Monitor/releases) 下载 **`Monitor-Setup-windows-amd64.exe`**，双击按图形安装向导完成安装（自动创建桌面快捷方式，调用原生 WebView2 渲染，全程无黑窗口）。
+- **绿色便携版**：亦可下载 `Monitor-windows-amd64.zip`，解压后双击 `Monitor.exe` 即可打开桌面控制台。
+- 注：`monitor-core-windows-amd64.bin` / `frontend-dist.tar.gz` / `manifest.json` 仅供软件内自动热更新拉取使用，无需手动下载。
 
 ---
 

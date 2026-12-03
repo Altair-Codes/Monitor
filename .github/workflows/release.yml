@@ -147,13 +147,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path backend/cmd/server/dist | Out-Null
           tar -xzf frontend-artifacts/frontend-dist.tar.gz -C backend/cmd/server/dist
 
-      - name: Build Windows binaries (monitor-core.exe & Monitor.exe)
+      - name: Build Windows binaries, icon resources, and installer
         shell: pwsh
         run: |
           $VERSION = "${{ needs.build-frontend.outputs.version }}"
           $COMMIT = (git rev-parse --short HEAD)
           $BUILD_TIME = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $LDFLAGS = "-s -w -X monitor-server/internal/version.Version=$VERSION -X monitor-server/internal/version.Commit=$COMMIT -X monitor-server/internal/version.BuildTime=$BUILD_TIME"
+          $LDFLAGS = "-H=windowsgui -s -w -X monitor-server/internal/version.Version=$VERSION -X monitor-server/internal/version.Commit=$COMMIT -X monitor-server/internal/version.BuildTime=$BUILD_TIME"
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
           New-Item -ItemType Directory -Force -Path win-pkg | Out-Null
 
@@ -161,23 +161,57 @@ jobs:
           $env:CGO_ENABLED = "0"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go build -ldflags="$LDFLAGS" -o ../artifacts/monitor-core-windows-amd64.exe ./cmd/server
+          go build -ldflags="$LDFLAGS" -o ../artifacts/monitor-core-windows-amd64.bin ./cmd/server
           Pop-Location
+
+          go install github.com/akavel/rsrc@latest
+          $RSRC_EXE = Join-Path (go env GOPATH) "bin\rsrc.exe"
+          & $RSRC_EXE -ico desktop/assets/AppIcon.ico -arch amd64 -o desktop/windows/rsrc_windows_amd64.syso
 
           Push-Location desktop/windows
           go build -ldflags="-H=windowsgui -s -w" -o ../../win-pkg/Monitor.exe .
+          Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_amd64.syso
           Pop-Location
 
-          Copy-Item artifacts/monitor-core-windows-amd64.exe win-pkg/monitor-core.exe
+          Copy-Item artifacts/monitor-core-windows-amd64.bin win-pkg/monitor-core.exe
+          Copy-Item desktop/assets/AppIcon.ico win-pkg/AppIcon.ico
           Compress-Archive -Path win-pkg/* -DestinationPath artifacts/Monitor-windows-amd64.zip -Force
+
+          $ISCC = $null
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          foreach ($c in $candidates) {
+            if (Test-Path $c) { $ISCC = $c; break }
+          }
+          if (-not $ISCC) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $ISCC = $cmd.Source }
+          }
+          if (-not $ISCC) {
+            choco install innosetup -y --no-progress
+            foreach ($c in $candidates) {
+              if (Test-Path $c) { $ISCC = $c; break }
+            }
+          }
+          if (-not $ISCC) {
+            throw "未找到 Inno Setup 编译器 (ISCC.exe)"
+          }
+
+          & $ISCC "/DMyAppVersion=$VERSION" "desktop\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup 编译安装向导失败，退出码: $LASTEXITCODE"
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-artifacts
           path: |
-            artifacts/monitor-core-windows-amd64.exe
+            artifacts/monitor-core-windows-amd64.bin
             artifacts/Monitor-windows-amd64.zip
+            artifacts/Monitor-Setup-windows-amd64.exe
 
   publish:
     needs: [build-frontend, build-macos, build-windows]
@@ -198,8 +232,9 @@ jobs:
           cp release-assets/macos-artifacts/monitor-core-darwin-arm64 dist-release/
           cp release-assets/macos-artifacts/monitor-core-darwin-amd64 dist-release/
           cp release-assets/macos-artifacts/Monitor-macos.dmg dist-release/
-          cp release-assets/windows-artifacts/monitor-core-windows-amd64.exe dist-release/
+          cp release-assets/windows-artifacts/monitor-core-windows-amd64.bin dist-release/
           cp release-assets/windows-artifacts/Monitor-windows-amd64.zip dist-release/
+          cp release-assets/windows-artifacts/Monitor-Setup-windows-amd64.exe dist-release/
 
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
@@ -220,7 +255,7 @@ jobs:
               "frontend": "frontend-dist.tar.gz",
               "darwin-arm64": "monitor-core-darwin-arm64",
               "darwin-amd64": "monitor-core-darwin-amd64",
-              "windows-amd64": "monitor-core-windows-amd64.exe",
+              "windows-amd64": "monitor-core-windows-amd64.bin",
           }
           assets = {}
           for key, filename in mapping.items():
@@ -233,7 +268,7 @@ jobs:
           manifest = {
               "version": version,
               "frontendVersion": version,
-              "releaseNotes": f"Multi-Server Monitor {tag} 自动构建发布（包含 macOS / Windows 桌面端与双轨热更新包）",
+              "releaseNotes": f"Multi-Server Monitor {tag} 自动构建发布（包含 macOS DMG、Windows 图形安装向导与双轨热更新包）",
               "publishedAt": published_at,
               "assets": assets,
           }
@@ -248,5 +283,11 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: Multi-Server Monitor ${{ github.event.inputs.tag || github.ref_name }}
+          body: |
+            ### 下载说明
+            - **macOS (Apple Silicon / Intel 通用版)**：下载 `Monitor-macos.dmg`，拖入「应用程序」即可使用。
+            - **Windows (x64 图形安装向导 · 推荐)**：下载 **`Monitor-Setup-windows-amd64.exe`**，双击按向导完成安装，自动创建桌面快捷方式且全程无黑窗口。
+            - **Windows (x64 绿色便携版)**：下载 `Monitor-windows-amd64.zip`，解压后双击其中的 `Monitor.exe` 即可打开原生图形界面。
+            - **以下为应用内热更新专用内部文件（无需手动下载）**：`frontend-dist.tar.gz`、`manifest.json`、`monitor-core-*`。
           generate_release_notes: true
           files: dist-release/*
