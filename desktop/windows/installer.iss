@@ -67,6 +67,7 @@ var
 begin
   Exec('taskkill.exe', '/F /IM Monitor.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM monitor-core.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM monitor-core-windows-amd64.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(300);
   Result := '';
 end;

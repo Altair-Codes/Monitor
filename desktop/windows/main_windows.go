@@ -6,22 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+
 	"github.com/jchv/go-webview2"
 )
 
 const (
 	windowTitleMain          = "Multi-Server Monitor"
-	targetPort               = 28800
+	defaultPort              = 28800
 	exitCodeRestartForUpdate = 42
 )
 
@@ -30,6 +34,7 @@ type coreRunner struct {
 	cmd               *exec.Cmd
 	logFile           *os.File
 	dataDir           string
+	port              int
 	terminating       bool
 	restartTimestamps []time.Time
 	onCoreUpdated     func()
@@ -160,9 +165,13 @@ func (r *coreRunner) start() error {
 	}
 
 	configPath := filepath.Join(r.dataDir, "servers.json")
+	listenPort := r.port
+	if listenPort <= 0 {
+		listenPort = defaultPort
+	}
 	cmd := exec.Command(coreExe,
 		"-mode=standalone",
-		fmt.Sprintf("-port=%d", targetPort),
+		fmt.Sprintf("-port=%d", listenPort),
 		"-config="+configPath,
 		"-data-dir="+r.dataDir,
 	)
@@ -186,7 +195,7 @@ func (r *coreRunner) start() error {
 		return err
 	}
 	r.cmd = cmd
-	log.Printf("monitor-core.exe 已启动 (PID: %d, Port: %d)", cmd.Process.Pid, targetPort)
+	log.Printf("monitor-core.exe 已启动 (PID: %d, Port: %d)", cmd.Process.Pid, listenPort)
 	r.mu.Unlock()
 
 	go r.watchProcess(cmd)
@@ -215,13 +224,17 @@ func (r *coreRunner) watchProcess(cmd *exec.Cmd) {
 
 	if exitCode == exitCodeRestartForUpdate {
 		onUpdated := r.onCoreUpdated
+		listenPort := r.port
+		if listenPort <= 0 {
+			listenPort = defaultPort
+		}
 		r.mu.Unlock()
 		log.Println("检测到核心热更新重启信号 (exit 42)，正在无感拉起新版本...")
 		if startErr := r.start(); startErr != nil {
 			log.Printf("热更新拉起失败: %v", startErr)
 		} else if onUpdated != nil {
 			go func() {
-				waitForBackendHealth(targetPort, 6*time.Second)
+				waitForBackendHealth(listenPort, 6*time.Second)
 				onUpdated()
 			}()
 		}
@@ -269,9 +282,23 @@ func (r *coreRunner) stop() {
 	}
 }
 
-func waitForBackendHealth(port int, timeout time.Duration) {
+func pickAvailablePort(preferred int) int {
+	for p := preferred; p <= preferred+20; p++ {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err == nil {
+			_ = ln.Close()
+			return p
+		}
+	}
+	return preferred
+}
+
+func waitForBackendHealth(port int, timeout time.Duration) bool {
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/api/health", port)
-	client := &http.Client{Timeout: 500 * time.Millisecond}
+	client := &http.Client{
+		Timeout:   500 * time.Millisecond,
+		Transport: &http.Transport{Proxy: nil},
+	}
 	deadline := time.Now().Add(timeout)
 
 	for time.Now().Before(deadline) {
@@ -283,11 +310,49 @@ func waitForBackendHealth(port int, timeout time.Duration) {
 			_ = json.NewDecoder(resp.Body).Decode(&payload)
 			_ = resp.Body.Close()
 			if payload.Status == "ok" {
-				return
+				return true
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	return false
+}
+
+func readLogTail(logPath string, maxBytes int) string {
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		return "暂无核心服务日志"
+	}
+	if len(data) > maxBytes {
+		data = data[len(data)-maxBytes:]
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func buildStartupErrorHTML(port int, logTail string) string {
+	escapedLog := html.EscapeString(logTail)
+	return fmt.Sprintf(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin:0; padding:36px; background:#f5f5f7; color:#1d1d1f; font-family:"Microsoft YaHei UI","Segoe UI",sans-serif; }
+  .card { max-width:740px; margin:24px auto; background:#ffffff; border:1px solid rgba(0,0,0,0.08); border-radius:14px; padding:26px 28px; box-shadow:0 4px 18px rgba(0,0,0,0.05); }
+  h2 { margin:0 0 10px; font-size:18px; color:#cf222e; }
+  p { margin:0 0 14px; font-size:13.5px; color:#48484a; line-height:1.6; }
+  pre { background:#1d1d1f; color:#f5f5f7; padding:12px 14px; border-radius:8px; font-size:12px; line-height:1.5; max-height:280px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+  button { margin-top:14px; padding:8px 16px; border:none; border-radius:8px; background:#0071e3; color:#fff; font-size:13px; font-weight:600; cursor:pointer; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>本地核心引擎启动超时或异常（端口 %d）</h2>
+    <p>可能原因：此前误打开的旧版后台进程占用了资源，或本机安全软件拦截了 monitor-core.exe。您可点击下方重试连接，或完全退出后重新启动。</p>
+    <pre>%s</pre>
+    <button onclick="location.href='http://127.0.0.1:%d/'">重试连接工作台</button>
+  </div>
+</body>
+</html>`, port, escapedLog, port)
 }
 
 func main() {
@@ -306,12 +371,15 @@ func main() {
 		defer lf.Close()
 	}
 
+	listenPort := pickAvailablePort(defaultPort)
+	targetURL := fmt.Sprintf("http://127.0.0.1:%d", listenPort)
+
 	var activeWebViewMu sync.Mutex
 	var activeWebView webview2.WebView
-	targetURL := fmt.Sprintf("http://127.0.0.1:%d", targetPort)
 
 	runner := &coreRunner{
 		dataDir: dataDir,
+		port:    listenPort,
 		onCoreUpdated: func() {
 			activeWebViewMu.Lock()
 			wv := activeWebView
@@ -338,15 +406,29 @@ func main() {
 		os.Exit(0)
 	}()
 
-	err := openDesktopWindow(targetURL, func(wv webview2.WebView) {
+	// 主线程短暂等待核心就绪（通常 <150ms），避免窗口消息循环前 Dispatch 竞态
+	initialReady := waitForBackendHealth(listenPort, 2500*time.Millisecond)
+
+	err := openDesktopWindow(targetURL, initialReady, listenPort, func(wv webview2.WebView) {
 		activeWebViewMu.Lock()
 		activeWebView = wv
 		activeWebViewMu.Unlock()
 
-		waitForBackendHealth(targetPort, 8*time.Second)
-		wv.Dispatch(func() {
-			wv.Navigate(targetURL)
-		})
+		if initialReady {
+			return
+		}
+		// 延迟 200ms 确保已进入 w.Run() 消息循环后再 Dispatch，避免 WM_APP 丢失
+		time.Sleep(200 * time.Millisecond)
+		if waitForBackendHealth(listenPort, 10*time.Second) {
+			wv.Dispatch(func() {
+				wv.Navigate(targetURL)
+			})
+		} else {
+			errHTML := buildStartupErrorHTML(listenPort, readLogTail(filepath.Join(dataDir, "monitor-core.log"), 3072))
+			wv.Dispatch(func() {
+				wv.SetHtml(errHTML)
+			})
+		}
 	}, func() {
 		activeWebViewMu.Lock()
 		activeWebView = nil

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -25,6 +26,53 @@ import (
 
 //go:embed all:dist
 var embeddedDist embed.FS
+
+func init() {
+	// 显式锁定常见前端资源 MIME 类型，防止部分 Windows 主机注册表 HKCR\.js 值为 text/plain 导致 WebView2 拒绝加载 ES Module 而白屏
+	_ = mime.AddExtensionType(".js", "application/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".mjs", "application/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".css", "text/css; charset=utf-8")
+	_ = mime.AddExtensionType(".svg", "image/svg+xml")
+}
+
+func resolveWebContentType(ext string, data []byte) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff":
+		return "font/woff"
+	case ".woff2":
+		return "font/woff2"
+	case ".ttf":
+		return "font/ttf"
+	case ".eot":
+		return "application/vnd.ms-fontobject"
+	case ".map":
+		return "application/json; charset=utf-8"
+	}
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	return http.DetectContentType(data)
+}
 
 func main() {
 	mode := flag.String("mode", "standalone", "运行模式: standalone(本地一体化全功能), bridge(纯本地网关中继), server(仅远程Web控制台)")
@@ -112,18 +160,22 @@ func mountSPA(r *gin.Engine, updaterMgr *updater.Manager) {
 
 	// 动态静态资产路由：优先命中热更新目录 <data-dir>/web-dist/assets，缺失时回退 embed.FS
 	r.GET("/assets/*filepath", func(c *gin.Context) {
-		rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+c.Param("filepath"))), "/")
+		rel := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(c.Param("filepath"))), "/")
 		if rel == "" || rel == "." || strings.Contains(rel, "..") {
 			c.Status(http.StatusBadRequest)
 			return
 		}
 
+		ext := path.Ext(rel)
 		if updaterMgr != nil && updaterMgr.HasWebDistOverride() {
 			localAsset := filepath.Join(updaterMgr.WebDistDir(), "assets", filepath.FromSlash(rel))
 			if info, statErr := os.Stat(localAsset); statErr == nil && !info.IsDir() {
-				c.Header("Cache-Control", "public, max-age=31536000, immutable")
-				c.File(localAsset)
-				return
+				if data, readErr := os.ReadFile(localAsset); readErr == nil {
+					contentType := resolveWebContentType(ext, data)
+					c.Header("Cache-Control", "public, max-age=31536000, immutable")
+					c.Data(http.StatusOK, contentType, data)
+					return
+				}
 			}
 		}
 
@@ -132,10 +184,7 @@ func mountSPA(r *gin.Engine, updaterMgr *updater.Manager) {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		contentType := mime.TypeByExtension(filepath.Ext(rel))
-		if contentType == "" {
-			contentType = http.DetectContentType(data)
-		}
+		contentType := resolveWebContentType(ext, data)
 		c.Header("Cache-Control", "public, max-age=31536000, immutable")
 		c.Data(http.StatusOK, contentType, data)
 	})

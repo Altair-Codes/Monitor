@@ -120,7 +120,7 @@ document.addEventListener('contextmenu', function (e) {
 });
 `
 
-func openDesktopWindow(url string, onReady func(webview2.WebView), onBeforeQuit func()) error {
+func openDesktopWindow(url string, initialReady bool, port int, onReady func(webview2.WebView), onBeforeQuit func()) error {
 	webviewDataPath := filepath.Join(resolveDataDir(), "webview2")
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
@@ -134,7 +134,7 @@ func openDesktopWindow(url string, onReady func(webview2.WebView), onBeforeQuit 
 		},
 	})
 	if w == nil {
-		return launchEdgeAppFallback(url, nil, onBeforeQuit)
+		return launchEdgeAppFallback(url, port, nil, onBeforeQuit)
 	}
 	defer w.Destroy()
 
@@ -143,7 +143,11 @@ func openDesktopWindow(url string, onReady func(webview2.WebView), onBeforeQuit 
 	w.SetSize(1280, 820, webview2.HintNone)
 	w.SetSize(980, 640, webview2.HintMin)
 	w.Init(windowsDesktopInitScript)
-	w.SetHtml(desktopSplashHTML)
+	if initialReady {
+		w.Navigate(url)
+	} else {
+		w.SetHtml(desktopSplashHTML)
+	}
 
 	if onReady != nil {
 		go onReady(w)
@@ -156,7 +160,7 @@ func openDesktopWindow(url string, onReady func(webview2.WebView), onBeforeQuit 
 	return nil
 }
 
-func launchEdgeAppFallback(url string, onReady func(), onBeforeQuit func()) error {
+func launchEdgeAppFallback(url string, port int, onReady func(), onBeforeQuit func()) error {
 	edgePaths := []string{
 		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
 		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
@@ -177,7 +181,7 @@ func launchEdgeAppFallback(url string, onReady func(), onBeforeQuit func()) erro
 		return fmt.Errorf("未检测到 WebView2 Runtime 或 Microsoft Edge，请手动打开浏览器访问: %s", url)
 	}
 
-	waitForBackendHealth(targetPort, 8*time.Second)
+	waitForBackendHealth(port, 8*time.Second)
 
 	userDataDir := filepath.Join(resolveDataDir(), "edge-profile")
 	cmd := exec.Command(edgeExe,
