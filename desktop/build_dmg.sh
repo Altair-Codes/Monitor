@@ -38,7 +38,7 @@ echo "=========================================================="
 echo " 3. 编译 Swift 原生 macOS 桌面外壳 (Monitor)..."
 echo "=========================================================="
 mkdir -p desktop/build/bin
-swiftc -O -framework AppKit -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor
+swiftc -O -framework AppKit -framework CFNetwork -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor
 
 echo "=========================================================="
 echo " 4. 组装 macOS 原生应用包 (Monitor.app)..."

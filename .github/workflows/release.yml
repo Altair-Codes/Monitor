@@ -52,9 +52,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: frontend-artifacts
-          path: |
-            artifacts/frontend-dist.tar.gz
-            frontend/dist/
+          path: artifacts/frontend-dist.tar.gz
 
   build-macos:
     needs: build-frontend
@@ -77,8 +75,9 @@ jobs:
 
       - name: Sync embedded frontend
         run: |
-          rm -rf backend/cmd/server/dist/assets
-          cp -r /tmp/frontend-artifacts/dist/. backend/cmd/server/dist/
+          rm -rf backend/cmd/server/dist
+          mkdir -p backend/cmd/server/dist
+          tar -xzf /tmp/frontend-artifacts/frontend-dist.tar.gz -C backend/cmd/server/dist
 
       - name: Build macOS core binaries (arm64 & amd64)
         working-directory: backend
@@ -97,7 +96,7 @@ jobs:
           lipo -create -output desktop/build/bin/monitor-core-universal \
             artifacts/monitor-core-darwin-arm64 \
             artifacts/monitor-core-darwin-amd64
-          swiftc -O -framework AppKit -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor
+          swiftc -O -framework AppKit -framework CFNetwork -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor
           APP_DIR="desktop/build/Monitor.app"
           mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
           cp desktop/Info.plist "${APP_DIR}/Contents/Info.plist"
@@ -144,8 +143,9 @@ jobs:
       - name: Sync embedded frontend
         shell: pwsh
         run: |
-          if (Test-Path backend/cmd/server/dist/assets) { Remove-Item -Recurse -Force backend/cmd/server/dist/assets }
-          Copy-Item -Recurse -Force frontend-artifacts/dist/* backend/cmd/server/dist/
+          if (Test-Path backend/cmd/server/dist) { Remove-Item -Recurse -Force backend/cmd/server/dist }
+          New-Item -ItemType Directory -Force -Path backend/cmd/server/dist | Out-Null
+          tar -xzf frontend-artifacts/frontend-dist.tar.gz -C backend/cmd/server/dist
 
       - name: Build Windows binaries (monitor-core.exe & Monitor.exe)
         shell: pwsh

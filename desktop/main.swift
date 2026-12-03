@@ -1,4 +1,5 @@
 import AppKit
+import CFNetwork
 import WebKit
 
 class DraggableWKWebView: WKWebView {
@@ -181,6 +182,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             "-data-dir=\(appDir.path)",
             "-static=\(staticPath)"
         ]
+
+        // 继承 macOS 系统代理设置，确保 GUI App 启动的 Go 子进程能够直连 GitHub Releases 热更新
+        var env = ProcessInfo.processInfo.environment
+        if let proxySettings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
+            if let httpEnable = proxySettings[kCFNetworkProxiesHTTPEnable as String] as? Int, httpEnable == 1,
+               let host = proxySettings[kCFNetworkProxiesHTTPProxy as String] as? String,
+               let port = proxySettings[kCFNetworkProxiesHTTPPort as String] as? Int,
+               env["HTTP_PROXY"] == nil && env["http_proxy"] == nil {
+                env["HTTP_PROXY"] = "http://\(host):\(port)"
+            }
+            if let httpsEnable = proxySettings[kCFNetworkProxiesHTTPSEnable as String] as? Int, httpsEnable == 1,
+               let host = proxySettings[kCFNetworkProxiesHTTPSProxy as String] as? String,
+               let port = proxySettings[kCFNetworkProxiesHTTPSPort as String] as? Int,
+               env["HTTPS_PROXY"] == nil && env["https_proxy"] == nil {
+                env["HTTPS_PROXY"] = "http://\(host):\(port)"
+            }
+            if let socksEnable = proxySettings[kCFNetworkProxiesSOCKSEnable as String] as? Int, socksEnable == 1,
+               let host = proxySettings[kCFNetworkProxiesSOCKSProxy as String] as? String,
+               let port = proxySettings[kCFNetworkProxiesSOCKSPort as String] as? Int,
+               env["ALL_PROXY"] == nil && env["all_proxy"] == nil {
+                env["ALL_PROXY"] = "socks5://\(host):\(port)"
+            }
+            if env["NO_PROXY"] == nil && env["no_proxy"] == nil {
+                env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+            }
+        }
+        process.environment = env
 
         // 将后端输出重定向到日志文件，替代无人读取的 Pipe 阻塞并保留异常退出排查依据
         let logPath = appDir.appendingPathComponent("monitor-core.log").path

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -110,9 +112,84 @@ func NewManager(dataDir, execPath, manifestURL string, onRequestRestart func()) 
 		manifestURL: manifestURL,
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
+			Transport: &http.Transport{
+				Proxy:                 resolveSystemProxyFunc(),
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 20 * time.Second,
+			},
 		},
 		onRequestRestart: onRequestRestart,
 	}
+}
+
+var (
+	darwinProxyMu      sync.Mutex
+	darwinProxyCached  *url.URL
+	darwinProxyExpires time.Time
+)
+
+func resolveSystemProxyFunc() func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if envProxy, err := http.ProxyFromEnvironment(req); err == nil && envProxy != nil {
+			return envProxy, nil
+		}
+		if runtime.GOOS != "darwin" {
+			return nil, nil
+		}
+		host := strings.ToLower(req.URL.Hostname())
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			return nil, nil
+		}
+		return getDarwinSystemProxy(), nil
+	}
+}
+
+func getDarwinSystemProxy() *url.URL {
+	darwinProxyMu.Lock()
+	defer darwinProxyMu.Unlock()
+
+	if time.Now().Before(darwinProxyExpires) {
+		return darwinProxyCached
+	}
+	darwinProxyExpires = time.Now().Add(30 * time.Second)
+	darwinProxyCached = nil
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "scutil", "--proxy").Output()
+	if err != nil {
+		return nil
+	}
+	darwinProxyCached = parseScutilProxyOutput(string(out))
+	return darwinProxyCached
+}
+
+func parseScutilProxyOutput(out string) *url.URL {
+	kv := make(map[string]string)
+	for _, line := range strings.Split(out, "\n") {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		kv[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+	}
+
+	if kv["HTTPSEnable"] == "1" && kv["HTTPSProxy"] != "" && kv["HTTPSPort"] != "" {
+		if u, err := url.Parse(fmt.Sprintf("http://%s:%s", kv["HTTPSProxy"], kv["HTTPSPort"])); err == nil {
+			return u
+		}
+	}
+	if kv["HTTPEnable"] == "1" && kv["HTTPProxy"] != "" && kv["HTTPPort"] != "" {
+		if u, err := url.Parse(fmt.Sprintf("http://%s:%s", kv["HTTPProxy"], kv["HTTPPort"])); err == nil {
+			return u
+		}
+	}
+	if kv["SOCKSEnable"] == "1" && kv["SOCKSProxy"] != "" && kv["SOCKSPort"] != "" {
+		if u, err := url.Parse(fmt.Sprintf("socks5://%s:%s", kv["SOCKSProxy"], kv["SOCKSPort"])); err == nil {
+			return u
+		}
+	}
+	return nil
 }
 
 func (m *Manager) WebDistDir() string {
@@ -174,10 +251,16 @@ func (m *Manager) FetchManifest(ctx context.Context) (*Manifest, error) {
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Timeout") {
+			return nil, fmt.Errorf("连接 GitHub Releases 超时（请确认已开启代理或网络畅通）: %w", err)
+		}
 		return nil, fmt.Errorf("获取更新清单失败: %w", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errors.New("当前仓库尚未发布包含 manifest.json 的正式 Release，请等待发版流水线完成后再试")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("更新清单接口返回异常状态码: %d", resp.StatusCode)
 	}
