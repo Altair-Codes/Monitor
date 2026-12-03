@@ -18,6 +18,7 @@ import (
 	"monitor-server/internal/docker"
 	"monitor-server/internal/sshpool"
 	"monitor-server/internal/terminal"
+	"monitor-server/internal/updater"
 )
 
 type ServerApp struct {
@@ -30,9 +31,10 @@ type ServerApp struct {
 	Audit     *audit.AuditManager
 	Terminal  *terminal.TerminalHandler
 	Detector  *detector.Detector
+	Updater   *updater.Manager
 }
 
-func NewServerApp(mode string, cfgMgr *config.ConfigManager) *ServerApp {
+func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater.Manager) *ServerApp {
 	pool := sshpool.NewPool()
 	return &ServerApp{
 		Mode:      mode,
@@ -44,6 +46,7 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager) *ServerApp {
 		Audit:     audit.NewAuditManager(300),
 		Terminal:  terminal.NewTerminalHandler(pool),
 		Detector:  detector.NewDetector(pool),
+		Updater:   updaterMgr,
 	}
 }
 
@@ -93,13 +96,93 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 	{
 		// 1. 健康检查与探活（供前端检测本地 Bridge 是否已拉起）
 		api.GET("/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{
+			resp := gin.H{
 				"status":  "ok",
 				"mode":    app.Mode,
 				"version": "1.0.0",
 				"time":    time.Now().Format("2006-01-02 15:04:05"),
-			})
+			}
+			if app.Updater != nil {
+				info := app.Updater.GetInfo()
+				resp["version"] = info.Version
+				resp["frontendVersion"] = info.FrontendVersion
+				resp["os"] = info.OS
+				resp["arch"] = info.Arch
+				resp["platform"] = info.Platform
+				resp["hasWebOverride"] = info.HasWebOverride
+				resp["updateSupported"] = info.UpdateSupported
+			}
+			c.JSON(http.StatusOK, resp)
 		})
+
+		// 1.5 双轨热更新与版本检查
+		updateGroup := api.Group("/update")
+		{
+			updateGroup.GET("/info", func(c *gin.Context) {
+				if app.Updater == nil {
+					c.JSON(http.StatusServiceUnavailable, gin.H{"error": "热更新模块未启用"})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": app.Updater.GetInfo()})
+			})
+
+			updateGroup.GET("/check", func(c *gin.Context) {
+				if app.Updater == nil {
+					c.JSON(http.StatusServiceUnavailable, gin.H{"error": "热更新模块未启用"})
+					return
+				}
+				res, err := app.Updater.CheckUpdate(c.Request.Context())
+				if err != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
+			updateGroup.POST("/apply", func(c *gin.Context) {
+				if app.Updater == nil {
+					c.JSON(http.StatusServiceUnavailable, gin.H{"error": "热更新模块未启用"})
+					return
+				}
+				var req struct {
+					Target string `json:"target"` // "frontend" | "core"
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				switch req.Target {
+				case "frontend":
+					res, err := app.Updater.ApplyFrontendUpdate(c.Request.Context())
+					if err != nil {
+						c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusOK, gin.H{"data": res})
+				case "core":
+					res, err := app.Updater.ApplyCoreUpdate(c.Request.Context())
+					if err != nil {
+						c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusOK, gin.H{"data": res})
+				default:
+					c.JSON(http.StatusBadRequest, gin.H{"error": "无效的更新目标，仅支持 frontend 或 core"})
+				}
+			})
+
+			updateGroup.POST("/rollback-frontend", func(c *gin.Context) {
+				if app.Updater == nil {
+					c.JSON(http.StatusServiceUnavailable, gin.H{"error": "热更新模块未启用"})
+					return
+				}
+				if err := app.Updater.RollbackFrontend(); err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "已回退至出厂内置前端"})
+			})
+		}
 
 		// 2. 服务器列表与配置
 		api.GET("/servers", func(c *gin.Context) {

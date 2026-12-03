@@ -1,0 +1,524 @@
+package updater
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"monitor-server/internal/version"
+)
+
+// ExitCodeRestartForUpdate 通知桌面外壳进行二进制原子替换并立即热重启的约定退出码
+const ExitCodeRestartForUpdate = 42
+
+const DefaultManifestURL = "https://github.com/Altair-Codes/Monitor/releases/latest/download/manifest.json"
+
+type AssetInfo struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+type Manifest struct {
+	Version         string               `json:"version"`
+	FrontendVersion string               `json:"frontendVersion"`
+	ReleaseNotes    string               `json:"releaseNotes"`
+	PublishedAt     string               `json:"publishedAt"`
+	Assets          map[string]AssetInfo `json:"assets"`
+}
+
+type UpdateInfo struct {
+	Version          string `json:"version"`
+	FrontendVersion  string `json:"frontendVersion"`
+	Commit           string `json:"commit"`
+	BuildTime        string `json:"buildTime"`
+	OS               string `json:"os"`
+	Arch             string `json:"arch"`
+	Platform         string `json:"platform"`
+	HasWebOverride   bool   `json:"hasWebOverride"`
+	ManifestURL      string `json:"manifestUrl"`
+	Repo             string `json:"repo"`
+	DataDir          string `json:"dataDir"`
+	UpdateSupported  bool   `json:"updateSupported"`
+}
+
+type CheckResult struct {
+	CurrentVersion         string     `json:"currentVersion"`
+	CurrentFrontendVersion string     `json:"currentFrontendVersion"`
+	LatestVersion          string     `json:"latestVersion"`
+	LatestFrontendVersion  string     `json:"latestFrontendVersion"`
+	HasCoreUpdate          bool       `json:"hasCoreUpdate"`
+	HasFrontendUpdate      bool       `json:"hasFrontendUpdate"`
+	ReleaseNotes           string     `json:"releaseNotes"`
+	PublishedAt            string     `json:"publishedAt"`
+	Platform               string     `json:"platform"`
+	CoreAsset              *AssetInfo `json:"coreAsset,omitempty"`
+	FrontendAsset          *AssetInfo `json:"frontendAsset,omitempty"`
+}
+
+type ApplyResult struct {
+	Target          string `json:"target"`
+	NewVersion      string `json:"newVersion"`
+	RestartRequired bool   `json:"restartRequired"`
+	Message         string `json:"message"`
+}
+
+type frontendVersionMeta struct {
+	Version   string `json:"version"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type Manager struct {
+	mu               sync.Mutex
+	dataDir          string
+	execPath         string
+	manifestURL      string
+	httpClient       *http.Client
+	onRequestRestart func()
+}
+
+func NewManager(dataDir, execPath, manifestURL string, onRequestRestart func()) *Manager {
+	if strings.TrimSpace(manifestURL) == "" {
+		if envURL := strings.TrimSpace(os.Getenv("MONITOR_UPDATE_MANIFEST_URL")); envURL != "" {
+			manifestURL = envURL
+		} else {
+			manifestURL = DefaultManifestURL
+		}
+	}
+	if strings.TrimSpace(execPath) == "" {
+		if exe, err := os.Executable(); err == nil {
+			execPath = exe
+		}
+	}
+	return &Manager{
+		dataDir:     dataDir,
+		execPath:    execPath,
+		manifestURL: manifestURL,
+		httpClient: &http.Client{
+			Timeout: 60 * time.Second,
+		},
+		onRequestRestart: onRequestRestart,
+	}
+}
+
+func (m *Manager) WebDistDir() string {
+	if strings.TrimSpace(m.dataDir) == "" {
+		return ""
+	}
+	return filepath.Join(m.dataDir, "web-dist")
+}
+
+func (m *Manager) HasWebDistOverride() bool {
+	webDir := m.WebDistDir()
+	if webDir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(webDir, "index.html"))
+	return err == nil && !info.IsDir()
+}
+
+func (m *Manager) CurrentFrontendVersion() string {
+	webDir := m.WebDistDir()
+	if webDir != "" {
+		if data, err := os.ReadFile(filepath.Join(webDir, "version.json")); err == nil {
+			var meta frontendVersionMeta
+			if err := json.Unmarshal(data, &meta); err == nil && strings.TrimSpace(meta.Version) != "" {
+				return strings.TrimSpace(meta.Version)
+			}
+		}
+	}
+	return version.Version
+}
+
+func (m *Manager) GetInfo() UpdateInfo {
+	return UpdateInfo{
+		Version:         version.Version,
+		FrontendVersion: m.CurrentFrontendVersion(),
+		Commit:          version.Commit,
+		BuildTime:       version.BuildTime,
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Platform:        version.PlatformKey(),
+		HasWebOverride:  m.HasWebDistOverride(),
+		ManifestURL:     m.manifestURL,
+		Repo:            version.Repo,
+		DataDir:         m.dataDir,
+		UpdateSupported: m.dataDir != "",
+	}
+}
+
+func (m *Manager) FetchManifest(ctx context.Context) (*Manifest, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, m.manifestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "MultiServerMonitor/"+version.Version)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("获取更新清单失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("更新清单接口返回异常状态码: %d", resp.StatusCode)
+	}
+
+	var manifest Manifest
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&manifest); err != nil {
+		return nil, fmt.Errorf("解析更新清单失败: %w", err)
+	}
+	if strings.TrimSpace(manifest.Version) == "" {
+		return nil, errors.New("更新清单缺少 version 字段")
+	}
+	if strings.TrimSpace(manifest.FrontendVersion) == "" {
+		manifest.FrontendVersion = manifest.Version
+	}
+	return &manifest, nil
+}
+
+func (m *Manager) CheckUpdate(ctx context.Context) (*CheckResult, error) {
+	manifest, err := m.FetchManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	platform := version.PlatformKey()
+	currCore := version.Version
+	currFrontend := m.CurrentFrontendVersion()
+
+	res := &CheckResult{
+		CurrentVersion:         currCore,
+		CurrentFrontendVersion: currFrontend,
+		LatestVersion:          manifest.Version,
+		LatestFrontendVersion:  manifest.FrontendVersion,
+		ReleaseNotes:           manifest.ReleaseNotes,
+		PublishedAt:            manifest.PublishedAt,
+		Platform:               platform,
+	}
+
+	if asset, ok := manifest.Assets[platform]; ok && asset.URL != "" {
+		assetCopy := asset
+		res.CoreAsset = &assetCopy
+		res.HasCoreUpdate = CompareSemver(manifest.Version, currCore) > 0
+	}
+	if asset, ok := manifest.Assets["frontend"]; ok && asset.URL != "" {
+		assetCopy := asset
+		res.FrontendAsset = &assetCopy
+		res.HasFrontendUpdate = CompareSemver(manifest.FrontendVersion, currFrontend) > 0
+	}
+	return res, nil
+}
+
+func (m *Manager) ApplyFrontendUpdate(ctx context.Context) (*ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if strings.TrimSpace(m.dataDir) == "" {
+		return nil, errors.New("未配置 dataDir，无法写入前端热更新目录")
+	}
+
+	manifest, err := m.FetchManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	asset, ok := manifest.Assets["frontend"]
+	if !ok || strings.TrimSpace(asset.URL) == "" {
+		return nil, errors.New("当前版本未提供前端热更新包")
+	}
+
+	if err := os.MkdirAll(m.dataDir, 0755); err != nil {
+		return nil, fmt.Errorf("创建数据目录失败: %w", err)
+	}
+
+	tmpArchive, err := os.CreateTemp(m.dataDir, "frontend-update-*.tar.gz")
+	if err != nil {
+		return nil, err
+	}
+	tmpArchivePath := tmpArchive.Name()
+	defer os.Remove(tmpArchivePath)
+
+	if err := m.downloadAndVerify(ctx, asset.URL, asset.SHA256, tmpArchive); err != nil {
+		_ = tmpArchive.Close()
+		return nil, err
+	}
+	if err := tmpArchive.Close(); err != nil {
+		return nil, err
+	}
+
+	stagingDir := filepath.Join(m.dataDir, fmt.Sprintf("web-dist.staging-%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(stagingDir, 0755); err != nil {
+		return nil, err
+	}
+	cleanupStaging := true
+	defer func() {
+		if cleanupStaging {
+			_ = os.RemoveAll(stagingDir)
+		}
+	}()
+
+	if err := extractTarGzSafe(tmpArchivePath, stagingDir); err != nil {
+		return nil, fmt.Errorf("解压前端热更新包失败: %w", err)
+	}
+
+	if info, err := os.Stat(filepath.Join(stagingDir, "index.html")); err != nil || info.IsDir() {
+		return nil, errors.New("前端热更新包校验失败：缺少入口 index.html")
+	}
+
+	metaBytes, _ := json.MarshalIndent(frontendVersionMeta{
+		Version:   manifest.FrontendVersion,
+		UpdatedAt: time.Now().Format(time.RFC3339),
+	}, "", "  ")
+	if err := os.WriteFile(filepath.Join(stagingDir, "version.json"), metaBytes, 0644); err != nil {
+		return nil, err
+	}
+
+	targetDir := m.WebDistDir()
+	backupDir := filepath.Join(m.dataDir, fmt.Sprintf("web-dist.bak-%d", time.Now().UnixNano()))
+	hasOld := false
+	if _, err := os.Stat(targetDir); err == nil {
+		if err := os.Rename(targetDir, backupDir); err != nil {
+			return nil, fmt.Errorf("切换旧前端目录失败: %w", err)
+		}
+		hasOld = true
+	}
+
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		if hasOld {
+			_ = os.Rename(backupDir, targetDir)
+		}
+		return nil, fmt.Errorf("激活新前端目录失败: %w", err)
+	}
+	cleanupStaging = false
+	if hasOld {
+		_ = os.RemoveAll(backupDir)
+	}
+
+	return &ApplyResult{
+		Target:          "frontend",
+		NewVersion:      manifest.FrontendVersion,
+		RestartRequired: false,
+		Message:         fmt.Sprintf("前端界面已热更新至 v%s，刷新页面立即生效", strings.TrimPrefix(manifest.FrontendVersion, "v")),
+	}, nil
+}
+
+func (m *Manager) ApplyCoreUpdate(ctx context.Context) (*ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if strings.TrimSpace(m.execPath) == "" {
+		return nil, errors.New("无法定位当前核心可执行文件路径")
+	}
+
+	manifest, err := m.FetchManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	platform := version.PlatformKey()
+	asset, ok := manifest.Assets[platform]
+	if !ok || strings.TrimSpace(asset.URL) == "" {
+		return nil, fmt.Errorf("当前 Release 未提供平台 [%s] 的核心更新文件", platform)
+	}
+
+	newPath := m.execPath + ".new"
+	tmpPath := m.execPath + ".downloading"
+	_ = os.Remove(tmpPath)
+
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return nil, fmt.Errorf("创建核心更新临时文件失败: %w", err)
+	}
+
+	if err := m.downloadAndVerify(ctx, asset.URL, asset.SHA256, outFile); err != nil {
+		_ = outFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := outFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := os.Chmod(tmpPath, 0755); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+
+	_ = os.Remove(newPath)
+	if err := os.Rename(tmpPath, newPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("落盘核心更新文件失败: %w", err)
+	}
+
+	if m.onRequestRestart != nil {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			m.onRequestRestart()
+		}()
+	}
+
+	return &ApplyResult{
+		Target:          "core",
+		NewVersion:      manifest.Version,
+		RestartRequired: true,
+		Message:         fmt.Sprintf("核心引擎 v%s 校验完成，正在自动重启生效...", strings.TrimPrefix(manifest.Version, "v")),
+	}, nil
+}
+
+func (m *Manager) RollbackFrontend() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	webDir := m.WebDistDir()
+	if webDir == "" {
+		return errors.New("未配置数据目录")
+	}
+	if err := os.RemoveAll(webDir); err != nil {
+		return fmt.Errorf("回退内置前端失败: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) downloadAndVerify(ctx context.Context, url, expectedSHA256 string, dst io.Writer) error {
+	reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "MultiServerMonitor/"+version.Version)
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("下载更新资源失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载更新资源返回异常状态码: %d", resp.StatusCode)
+	}
+
+	hasher := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(dst, hasher), resp.Body); err != nil {
+		return fmt.Errorf("写入更新文件失败: %w", err)
+	}
+
+	if expected := strings.ToLower(strings.TrimSpace(expectedSHA256)); expected != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual != expected {
+			return fmt.Errorf("SHA256 校验失败: expect %s, got %s", expected, actual)
+		}
+	}
+	return nil
+}
+
+func extractTarGzSafe(archivePath, destDir string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if name == "" || name == "." {
+			continue
+		}
+		targetPath := filepath.Join(destDir, filepath.FromSlash(name))
+		cleanTarget := filepath.Clean(targetPath)
+		if cleanTarget != filepath.Clean(destDir) && !strings.HasPrefix(cleanTarget, cleanDest) {
+			return fmt.Errorf("检测到非法压缩路径穿越: %s", hdr.Name)
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(cleanTarget, 0755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(cleanTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, io.LimitReader(tr, 64*1024*1024)); err != nil {
+				_ = out.Close()
+				return err
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// CompareSemver 比较语义化版本号：a > b 返回 1，a < b 返回 -1，相等返回 0
+func CompareSemver(a, b string) int {
+	pa := parseSemverParts(a)
+	pb := parseSemverParts(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] > pb[i] {
+			return 1
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+	}
+	return 0
+}
+
+func parseSemverParts(v string) [3]int {
+	var parts [3]int
+	clean := strings.TrimSpace(v)
+	clean = strings.TrimPrefix(clean, "v")
+	clean = strings.TrimPrefix(clean, "V")
+	if idx := strings.IndexAny(clean, "-+"); idx != -1 {
+		clean = clean[:idx]
+	}
+	segs := strings.Split(clean, ".")
+	for i := 0; i < 3 && i < len(segs); i++ {
+		n, err := strconv.Atoi(segs[i])
+		if err == nil && n >= 0 {
+			parts[i] = n
+		}
+	}
+	return parts
+}

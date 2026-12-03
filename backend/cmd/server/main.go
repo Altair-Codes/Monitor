@@ -7,15 +7,20 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"monitor-server/internal/api"
 	"monitor-server/internal/config"
+	"monitor-server/internal/updater"
+	"monitor-server/internal/version"
 )
 
 //go:embed all:dist
@@ -25,8 +30,14 @@ func main() {
 	mode := flag.String("mode", "standalone", "运行模式: standalone(本地一体化全功能), bridge(纯本地网关中继), server(仅远程Web控制台)")
 	port := flag.Int("port", 28800, "服务监听端口")
 	cfgPath := flag.String("config", "configs/servers.json", "服务器配置文件路径")
-	_ = flag.String("static", "dist", "前端静态资源目录 (已优先使用内嵌资源)")
+	dataDir := flag.String("data-dir", "", "应用运行数据目录（用于存储前端热更新缓存与状态）")
+	_ = flag.String("static", "dist", "前端静态资源目录 (已优先使用动态热更新与内嵌资源)")
 	flag.Parse()
+
+	resolvedDataDir := strings.TrimSpace(*dataDir)
+	if resolvedDataDir == "" {
+		resolvedDataDir = filepath.Dir(*cfgPath)
+	}
 
 	// 初始化配置管理器
 	cfgMgr, err := config.NewConfigManager(*cfgPath)
@@ -34,12 +45,20 @@ func main() {
 		log.Fatalf("初始化配置文件失败: %v", err)
 	}
 
-	app := api.NewServerApp(*mode, cfgMgr)
+	restartCh := make(chan struct{}, 1)
+	updaterMgr := updater.NewManager(resolvedDataDir, "", "", func() {
+		select {
+		case restartCh <- struct{}{}:
+		default:
+		}
+	})
+
+	app := api.NewServerApp(*mode, cfgMgr, updaterMgr)
 	router := api.SetupRouter(app)
 
-	// 如果处于 standalone 或 server 模式，挂载内嵌的 SPA 前端资源
+	// 如果处于 standalone 或 server 模式，挂载动态热更新优先 + 内嵌兜底 SPA 前端
 	if *mode != "bridge" {
-		mountEmbeddedSPA(router)
+		mountSPA(router, updaterMgr)
 	}
 
 	addr := fmt.Sprintf("0.0.0.0:%d", *port)
@@ -52,7 +71,7 @@ func main() {
 		Handler: router,
 	}
 
-	printBanner(*mode, *port, *cfgPath)
+	printBanner(*mode, *port, *cfgPath, resolvedDataDir)
 
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -60,11 +79,18 @@ func main() {
 		}
 	}()
 
-	// 优雅关机监听
+	// 优雅关机或热更新重启监听
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-	log.Println("正在关闭监控系统服务...")
+
+	exitCode := 0
+	select {
+	case <-quit:
+		log.Println("正在关闭监控系统服务...")
+	case <-restartCh:
+		log.Println("核心引擎热更新完成，正在关闭旧服务以拉起新版本...")
+		exitCode = updater.ExitCodeRestartForUpdate
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -72,44 +98,83 @@ func main() {
 		log.Fatalf("服务强制关闭: %v", err)
 	}
 	log.Println("服务已完全退出")
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
 
-func mountEmbeddedSPA(r *gin.Engine) {
+func mountSPA(r *gin.Engine, updaterMgr *updater.Manager) {
 	sub, err := fs.Sub(embeddedDist, "dist")
 	if err != nil {
 		log.Printf("读取内嵌静态资源失败: %v", err)
 		return
 	}
 
-	// 挂载 /assets
-	assetsSub, err := fs.Sub(sub, "assets")
-	if err == nil {
-		r.StaticFS("/assets", http.FS(assetsSub))
-	}
+	// 动态静态资产路由：优先命中热更新目录 <data-dir>/web-dist/assets，缺失时回退 embed.FS
+	r.GET("/assets/*filepath", func(c *gin.Context) {
+		rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+c.Param("filepath"))), "/")
+		if rel == "" || rel == "." || strings.Contains(rel, "..") {
+			c.Status(http.StatusBadRequest)
+			return
+		}
 
-	// SPA 兜底路由
+		if updaterMgr != nil && updaterMgr.HasWebDistOverride() {
+			localAsset := filepath.Join(updaterMgr.WebDistDir(), "assets", filepath.FromSlash(rel))
+			if info, statErr := os.Stat(localAsset); statErr == nil && !info.IsDir() {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+				c.File(localAsset)
+				return
+			}
+		}
+
+		data, readErr := fs.ReadFile(sub, "assets/"+rel)
+		if readErr != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		contentType := mime.TypeByExtension(filepath.Ext(rel))
+		if contentType == "" {
+			contentType = http.DetectContentType(data)
+		}
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		c.Data(http.StatusOK, contentType, data)
+	})
+
+	// SPA 兜底路由：优先返回热更新后的 index.html
 	r.NoRoute(func(c *gin.Context) {
-		if len(c.Request.URL.Path) >= 4 && c.Request.URL.Path[:4] == "/api" {
+		if strings.HasPrefix(c.Request.URL.Path, "/api") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "接口不存在"})
 			return
 		}
+
+		if updaterMgr != nil && updaterMgr.HasWebDistOverride() {
+			localIndex := filepath.Join(updaterMgr.WebDistDir(), "index.html")
+			if data, readErr := os.ReadFile(localIndex); readErr == nil {
+				c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+				c.Data(http.StatusOK, "text/html; charset=utf-8", data)
+				return
+			}
+		}
+
 		data, err := fs.ReadFile(sub, "index.html")
 		if err != nil {
 			c.String(http.StatusNotFound, "Index not found")
 			return
 		}
+		c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	})
-	log.Println("已成功挂载内存内嵌的高性能 Vue3 SPA 前端")
+	log.Println("已挂载动态热更新与内存内嵌双栈 SPA 前端服务")
 }
 
-func printBanner(mode string, port int, cfgPath string) {
+func printBanner(mode string, port int, cfgPath, dataDir string) {
 	fmt.Println("=================================================================")
-	fmt.Println("       Multi-Server Monitor (分布式服务器与 Docker/备份运维系统)      ")
+	fmt.Printf("       Multi-Server Monitor v%s (%s)\n", version.Version, version.PlatformKey())
 	fmt.Println("=================================================================")
-	fmt.Printf(" [模式]   : %s\n", mode)
-	fmt.Printf(" [端口]   : %d\n", port)
-	fmt.Printf(" [配置]   : %s\n", cfgPath)
+	fmt.Printf(" [模式]     : %s\n", mode)
+	fmt.Printf(" [端口]     : %d\n", port)
+	fmt.Printf(" [配置]     : %s\n", cfgPath)
+	fmt.Printf(" [数据目录] : %s\n", dataDir)
 	if mode == "bridge" {
 		fmt.Printf(" [本地中继] : http://127.0.0.1:%d (供远程 Web 前端通过本机 VPN 跨域发起请求)\n", port)
 	} else {

@@ -89,27 +89,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView?.reload()
     }
 
-    private func startBackendProcess() {
+    private func prepareCoreExecutable(appDir: URL) -> String? {
         let bundle = Bundle.main
-        var executablePath = bundle.bundlePath + "/Contents/MacOS/monitor-core"
-        
-        // 开发调试环境备用路径
-        if !FileManager.default.fileExists(atPath: executablePath) {
+        var bundleCorePath = bundle.bundlePath + "/Contents/MacOS/monitor-core"
+        if !FileManager.default.fileExists(atPath: bundleCorePath) {
             let cwd = FileManager.default.currentDirectoryPath
-            executablePath = cwd + "/backend/monitor-server"
+            bundleCorePath = cwd + "/backend/monitor-server"
         }
 
-        guard FileManager.default.fileExists(atPath: executablePath) else {
-            NSLog("未找到后端执行文件: %@", executablePath)
-            return
+        let fm = FileManager.default
+        let binDir = appDir.appendingPathComponent("bin")
+        try? fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+        let runtimeCoreURL = binDir.appendingPathComponent("monitor-core")
+        let pendingNewURL = binDir.appendingPathComponent("monitor-core.new")
+        let seedMarkerURL = binDir.appendingPathComponent(".bundle-seed")
+
+        // 1. 若存在自更新落盘的新二进制，优先完成原子替换
+        if fm.fileExists(atPath: pendingNewURL.path) {
+            let backupURL = binDir.appendingPathComponent("monitor-core.bak")
+            try? fm.removeItem(at: backupURL)
+            if fm.fileExists(atPath: runtimeCoreURL.path) {
+                try? fm.moveItem(at: runtimeCoreURL, to: backupURL)
+            }
+            do {
+                try fm.moveItem(at: pendingNewURL, to: runtimeCoreURL)
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runtimeCoreURL.path)
+                try? fm.removeItem(at: backupURL)
+                NSLog("已完成 monitor-core 热更新原子替换")
+            } catch {
+                NSLog("热更新替换失败，尝试回滚旧版: %@", error.localizedDescription)
+                if fm.fileExists(atPath: backupURL.path) {
+                    try? fm.moveItem(at: backupURL, to: runtimeCoreURL)
+                }
+            }
         }
 
+        // 2. 对比 Bundle 内嵌核心是否更新或尚未初始化，必要时同步种子文件
+        if fm.fileExists(atPath: bundleCorePath) {
+            let attrs = try? fm.attributesOfItem(atPath: bundleCorePath)
+            let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+            let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let seedSignature = "\(size)-\(Int(mtime))"
+            let savedSignature = (try? String(contentsOf: seedMarkerURL, encoding: .utf8)) ?? ""
+
+            if !fm.fileExists(atPath: runtimeCoreURL.path) || seedSignature != savedSignature {
+                let tmpCopy = binDir.appendingPathComponent("monitor-core.seed.tmp")
+                try? fm.removeItem(at: tmpCopy)
+                do {
+                    try fm.copyItem(atPath: bundleCorePath, toPath: tmpCopy.path)
+                    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpCopy.path)
+                    try? fm.removeItem(at: runtimeCoreURL)
+                    try fm.moveItem(at: tmpCopy, to: runtimeCoreURL)
+                    try? seedSignature.write(to: seedMarkerURL, atomically: true, encoding: .utf8)
+                    NSLog("已同步 Bundle monitor-core 种子至运行目录")
+                } catch {
+                    NSLog("同步 monitor-core 种子失败: %@", error.localizedDescription)
+                    if !fm.fileExists(atPath: runtimeCoreURL.path) {
+                        return bundleCorePath
+                    }
+                }
+            }
+        }
+
+        guard fm.fileExists(atPath: runtimeCoreURL.path) else {
+            return nil
+        }
+        return runtimeCoreURL.path
+    }
+
+    private func startBackendProcess() {
         // 确保配置持久化路径在 ~/Library/Application Support/MultiServerMonitor
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let appDir = appSupport.appendingPathComponent("MultiServerMonitor")
         try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+
+        guard let executablePath = prepareCoreExecutable(appDir: appDir) else {
+            NSLog("未找到可执行的 monitor-core")
+            return
+        }
+
         let configPath = appDir.appendingPathComponent("servers.json").path
-        let staticPath = bundle.resourcePath ?? ""
+        let staticPath = Bundle.main.resourcePath ?? ""
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
@@ -117,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             "-mode=standalone",
             "-port=\(targetPort)",
             "-config=\(configPath)",
+            "-data-dir=\(appDir.path)",
             "-static=\(staticPath)"
         ]
 
@@ -148,6 +210,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     self.backendProcess = nil
                 }
                 guard !self.isTerminating else { return }
+
+                // 退出码 42：核心引擎热更新主动请求重启，不计入崩溃限流并立即无感拉起新版
+                if proc.terminationStatus == 42 {
+                    NSLog("检测到核心热更新重启信号 (exit 42)，正在拉起新版本 monitor-core...")
+                    self.startBackendProcess()
+                    self.waitForHealthAndReload()
+                    return
+                }
+
                 NSLog("后台 Go 服务异常退出 (status: %d, reason: %d)，准备自动拉起", proc.terminationStatus, proc.terminationReason.rawValue)
                 let now = Date()
                 self.restartTimestamps = self.restartTimestamps.filter { now.timeIntervalSince($0) < 60 }
@@ -169,6 +240,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSLog("后端核心服务已启动 (PID: %d, Port: %d)", process.processIdentifier, targetPort)
         } catch {
             NSLog("启动后端服务失败: %@", error.localizedDescription)
+        }
+    }
+
+    private func waitForHealthAndReload() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            for _ in 0..<40 {
+                if let data = try? Data(contentsOf: URL(string: "http://127.0.0.1:\(self.targetPort)/api/health")!),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (json["status"] as? String) == "ok" {
+                    DispatchQueue.main.async {
+                        self.webView?.reload()
+                    }
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
         }
     }
 
