@@ -245,11 +245,10 @@
               </div>
 
               <div class="center-search">
-                <el-input
+                <SearchHistoryInput
                   v-model="containerSearch"
-                  size="small"
+                  history-key="containers"
                   placeholder="搜索容器名称或镜像仓库..."
-                  clearable
                 />
               </div>
 
@@ -624,11 +623,10 @@
             </div>
 
             <div class="center-search">
-              <el-input
+              <SearchHistoryInput
                 v-model="imageSearch"
-                size="small"
+                history-key="images"
                 placeholder="搜索镜像仓库、标签或 Image ID..."
-                clearable
               />
             </div>
 
@@ -807,7 +805,7 @@
               </div>
 
               <div class="center-search">
-                <el-input v-model="composeSearch" size="small" placeholder="搜索 Compose 项目名或服务..." clearable />
+                <SearchHistoryInput v-model="composeSearch" history-key="compose" placeholder="搜索 Compose 项目名或服务..." />
               </div>
 
               <div class="view-controls">
@@ -957,7 +955,7 @@
               </div>
 
               <div class="center-search">
-                <el-input v-model="volumeSearch" size="small" placeholder="搜索卷名称或挂载路径..." clearable />
+                <SearchHistoryInput v-model="volumeSearch" history-key="volumes" placeholder="搜索卷名称或挂载路径..." />
               </div>
 
               <div class="view-controls">
@@ -1036,7 +1034,7 @@
               </div>
 
               <div class="center-search">
-                <el-input v-model="networkSearch" size="small" placeholder="搜索网络名称、子网或接入容器..." clearable />
+                <SearchHistoryInput v-model="networkSearch" history-key="networks" placeholder="搜索网络名称、子网或接入容器..." />
               </div>
 
               <div class="view-controls">
@@ -1145,11 +1143,10 @@
             </div>
 
             <div class="center-search">
-              <el-input
+              <SearchHistoryInput
                 v-model="mwSearch"
-                size="small"
+                history-key="middlewares"
                 placeholder="搜索服务名、端口、容器或 PID..."
-                clearable
               />
             </div>
 
@@ -1684,6 +1681,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import NginxConfigDrawer from '../components/NginxConfigDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
+import SearchHistoryInput from '../components/SearchHistoryInput.vue'
 
 const handleHeaderMouseDown = (e: MouseEvent) => {
   if ((e.target as HTMLElement).closest('button, .el-button, input, select, .el-select, a, .clickable, .el-tag, .el-dropdown')) {

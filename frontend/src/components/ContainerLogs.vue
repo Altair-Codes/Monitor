@@ -105,12 +105,11 @@
           </span>
         </div>
 
-        <el-input
+        <SearchHistoryInput
           v-model="searchKeyword"
-          size="small"
+          history-key="container_logs"
           placeholder="关键词即时过滤高亮..."
-          clearable
-          style="width: 175px; margin-left: 6px;"
+          style="width: 190px; margin-left: 6px;"
         />
       </div>
 
@@ -275,6 +274,7 @@ import { ElMessage } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
 import { getServiceLogsList, getHostLogsWsUrl, type ServiceLogFile } from '../api'
 import { getBridgeBaseUrl } from '../api/client'
+import SearchHistoryInput from './SearchHistoryInput.vue'
 
 interface Props {
   modelValue: boolean

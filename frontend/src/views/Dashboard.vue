@@ -123,11 +123,10 @@
             </div>
 
             <div class="search-input-wrap">
-              <el-input
+              <SearchHistoryInput
                 v-model="hostSearch"
-                size="small"
+                history-key="dashboard_hosts"
                 placeholder="搜索主机名、分组、标签、IP 或系统..."
-                clearable
               />
             </div>
           </div>
@@ -969,6 +968,7 @@ import AuditDrawer from '../components/AuditDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import ImportExportModal from '../components/ImportExportModal.vue'
+import SearchHistoryInput from '../components/SearchHistoryInput.vue'
 
 const router = useRouter()
 const serverStore = useServerStore()
