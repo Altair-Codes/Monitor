@@ -301,7 +301,7 @@
                   </div>
                   <div class="meta-row">
                     <span class="meta-lbl">时效</span>
-                    <span class="meta-val">{{ c.runningFor || c.status || '-' }}</span>
+                    <span class="meta-val">{{ formatDockerRelativeTime(c.runningFor || c.status) }}</span>
                   </div>
                 </div>
 
@@ -421,7 +421,11 @@
                     <span class="mono-val">{{ row.ports || '-' }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="runningFor" label="运行时间" width="120" show-overflow-tooltip />
+                <el-table-column prop="runningFor" label="运行时间" width="130" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <span>{{ formatDockerRelativeTime(row.runningFor || row.status) }}</span>
+                  </template>
+                </el-table-column>
                 <el-table-column label="运维操作" width="250" fixed="right">
                   <template #default="{ row }">
                     <div class="action-buttons">
@@ -522,14 +526,33 @@
           </div>
 
           <div class="surface-box table-wrap">
-            <el-table :data="filteredImages" v-loading="imagesLoading" style="width: 100%;" stripe>
-              <el-table-column prop="repository" label="镜像仓库" min-width="240" show-overflow-tooltip>
+            <el-table
+              :data="filteredImages"
+              v-loading="imagesLoading"
+              style="width: 100%;"
+              stripe
+              :row-class-name="getImageRowClass"
+            >
+              <el-table-column prop="repository" label="镜像仓库" min-width="230" show-overflow-tooltip>
                 <template #default="{ row }">
                   <span class="mono-val">{{ row.repository }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="tag" label="标签 (Tag)" width="140" show-overflow-tooltip />
-              <el-table-column label="关联容器" min-width="200">
+              <el-table-column prop="tag" label="标签 (Tag)" min-width="190" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <div class="tag-cell-box">
+                    <span class="mono-val">{{ row.tag }}</span>
+                    <span
+                      v-if="imageLineageMap.get(getImageKey(row))"
+                      class="lineage-badge"
+                      :class="`lineage-${imageLineageMap.get(getImageKey(row))?.kind}`"
+                    >
+                      {{ imageLineageMap.get(getImageKey(row))?.label }}
+                    </span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="关联容器" min-width="180">
                 <template #default="{ row }">
                   <div v-if="(imageContainersMap.get(getImageKey(row)) || []).length > 0" class="image-containers-cell">
                     <span
@@ -551,25 +574,52 @@
                   <span v-else class="font-muted">未使用</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="id" label="Image ID" width="130">
+              <el-table-column prop="id" label="Image ID" width="120">
                 <template #default="{ row }">
                   <span class="mono-val">{{ row.id }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="size" label="大小" width="100">
+              <el-table-column prop="size" label="大小" width="95">
                 <template #default="{ row }">
                   <span class="tabular-nums">{{ row.size }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="createdSince" label="创建时间" min-width="140" show-overflow-tooltip />
-              <el-table-column label="操作" width="170" fixed="right">
+              <el-table-column prop="createdSince" label="创建时间" min-width="150">
                 <template #default="{ row }">
-                  <el-button size="small" type="primary" plain @click="openSaveImageModal(row)">
-                    导出备份
-                  </el-button>
-                  <el-button size="small" type="danger" plain @click="triggerDeleteImage(row)">
-                    删除
-                  </el-button>
+                  <div class="time-cell">
+                    <span class="time-rel">{{ formatDockerRelativeTime(row.createdSince) }}</span>
+                    <span v-if="formatDockerDateTime(row.createdAt)" class="time-abs tabular-nums">
+                      {{ formatDockerDateTime(row.createdAt) }}
+                    </span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="260" fixed="right">
+                <template #default="{ row }">
+                  <div class="action-buttons">
+                    <el-button
+                      v-if="getRollbackTargetsForImage(row).length > 0"
+                      size="small"
+                      :type="imageLineageMap.get(getImageKey(row))?.kind === 'recommended' ? 'primary' : 'warning'"
+                      :plain="imageLineageMap.get(getImageKey(row))?.kind !== 'recommended'"
+                      @click="openRollbackModal(row)"
+                    >
+                      还原此镜像
+                    </el-button>
+                    <el-button size="small" type="primary" plain @click="openSaveImageModal(row)">
+                      导出
+                    </el-button>
+                    <el-button
+                      size="small"
+                      type="danger"
+                      plain
+                      :disabled="isImageInUse(row)"
+                      :title="isImageInUse(row) ? `正被容器 [${(imageContainersMap.get(getImageKey(row)) || []).join(', ')}] 使用，禁止删除` : '删除该未使用镜像'"
+                      @click="triggerDeleteImage(row)"
+                    >
+                      删除
+                    </el-button>
+                  </div>
                 </template>
               </el-table-column>
             </el-table>
@@ -848,8 +898,103 @@
       :is-dangerous="confirmIsDangerous"
       :message="confirmMessage"
       :loading="actionLoading"
+      :require-double-confirm="confirmRequireDouble"
+      :confirm-keyword="confirmKeyword"
+      :extra-warning="confirmExtraWarning"
       @confirm="executeConfirmedAction"
     />
+
+    <!-- 容器版本安全回滚弹窗 -->
+    <el-dialog
+      v-model="showRollbackDialog"
+      title="还原容器至历史镜像版本"
+      width="620px"
+      destroy-on-close
+    >
+      <div v-if="rollbackImage" class="rollback-dialog-body">
+        <div class="rollback-safe-banner">
+          <AppIcon name="shield" :size="16" />
+          <span>将完整保留原容器挂载卷、环境变量、端口映射与网络配置；若新容器启动失败将自动回滚恢复原容器。</span>
+        </div>
+
+        <el-form label-width="96px" size="default" style="margin-top: 12px;">
+          <el-form-item label="目标容器">
+            <el-select
+              v-model="rollbackContainerId"
+              style="width: 100%;"
+              @change="loadRollbackPreview"
+            >
+              <el-option
+                v-for="c in rollbackCandidateContainers"
+                :key="c.id"
+                :label="`${c.names}（当前: ${c.image}）`"
+                :value="c.id"
+              />
+            </el-select>
+          </el-form-item>
+
+          <el-form-item label="还原镜像">
+            <div class="rollback-target-card">
+              <div class="mono-val" style="font-weight: 600;">
+                {{ getImageTargetRef(rollbackImage) }}
+              </div>
+              <div class="rollback-meta tabular-nums">
+                ID: {{ rollbackImage.id }} · 构建于 {{ formatDockerRelativeTime(rollbackImage.createdSince) }}
+                <span v-if="formatDockerDateTime(rollbackImage.createdAt)">
+                  ({{ formatDockerDateTime(rollbackImage.createdAt) }})
+                </span>
+              </div>
+            </div>
+          </el-form-item>
+        </el-form>
+
+        <div v-if="rollbackPreviewLoading" class="surface-box" style="padding: 14px;">
+          <el-skeleton :rows="3" animated />
+        </div>
+
+        <div v-else-if="rollbackPreview" class="rollback-preview-box">
+          <div class="preview-stats-grid tabular-nums">
+            <div class="p-stat">
+              <span class="k">挂载卷</span>
+              <span class="v">{{ rollbackPreview.mountCount }} 项</span>
+            </div>
+            <div class="p-stat">
+              <span class="k">端口映射</span>
+              <span class="v">{{ rollbackPreview.portCount }} 项</span>
+            </div>
+            <div class="p-stat">
+              <span class="k">环境变量</span>
+              <span class="v">{{ rollbackPreview.envCount }} 项</span>
+            </div>
+            <div class="p-stat">
+              <span class="k">网络 / 重启</span>
+              <span class="v">{{ rollbackPreview.networkMode }} / {{ rollbackPreview.restartPolicy || 'no' }}</span>
+            </div>
+          </div>
+
+          <el-collapse style="margin-top: 10px;">
+            <el-collapse-item title="查看重建命令预览（敏感环境变量已脱敏）" name="cmd">
+              <pre class="cmd-preview-code">{{ rollbackPreview.commandPreview }}</pre>
+            </el-collapse-item>
+          </el-collapse>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button class="apple-btn" :disabled="rollbackExecuting" @click="showRollbackDialog = false">取消</el-button>
+          <el-button
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="rollbackExecuting"
+            :disabled="!rollbackContainerId || rollbackPreviewLoading"
+            @click="executeContainerRollback"
+          >
+            确认还原并重建容器
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
 
     <!-- 容器/服务实时日志查看器 -->
     <ContainerLogs
@@ -914,6 +1059,8 @@ import {
   removeImage,
   pruneImages,
   saveImage,
+  previewContainerRollback,
+  rollbackContainer,
   getBackups,
   executeBackup,
   checkHealth,
@@ -922,6 +1069,7 @@ import {
   ContainerItem,
   MiddlewareItem,
   ImageItem,
+  RollbackPreview,
   BackupReport
 } from '../api'
 import MetricCard from '../components/MetricCard.vue'
@@ -995,15 +1143,27 @@ const logModalMode = ref<'docker' | 'host'>('docker')
 const logModalServiceType = ref('nginx')
 const logModalServiceName = ref('')
 
-// 二次确认控制
+// 二次/双重确认控制
 const showConfirmModal = ref(false)
 const confirmTitle = ref('二次确认')
 const confirmActionType = ref('restart')
 const confirmTargetName = ref('')
 const confirmIsDangerous = ref(false)
 const confirmMessage = ref('')
+const confirmRequireDouble = ref(false)
+const confirmKeyword = ref('')
+const confirmExtraWarning = ref('')
 const actionLoading = ref(false)
 let pendingActionCallback: (() => Promise<void>) | null = null
+
+// 镜像版本回滚弹窗状态
+const showRollbackDialog = ref(false)
+const rollbackImage = ref<ImageItem | null>(null)
+const rollbackCandidateContainers = ref<ContainerItem[]>([])
+const rollbackContainerId = ref('')
+const rollbackPreview = ref<RollbackPreview | null>(null)
+const rollbackPreviewLoading = ref(false)
+const rollbackExecuting = ref(false)
 
 // 镜像备份
 const showSaveImageDialog = ref(false)
@@ -1058,6 +1218,87 @@ const getImageKey = (img: ImageItem) => {
   return `${img.id}::${img.repository}:${img.tag}`
 }
 
+const getImageTargetRef = (img: ImageItem) => {
+  if (img.repository && img.repository !== '<none>' && img.tag && img.tag !== '<none>') {
+    return `${img.repository}:${img.tag}`
+  }
+  return img.id
+}
+
+// 将 Docker 英文相对时间转换为直观中文
+const formatDockerRelativeTime = (raw?: string): string => {
+  if (!raw) return '-'
+  let text = raw.trim()
+  if (!text) return '-'
+
+  const lower = text.toLowerCase()
+  if (lower.includes('less than a second')) return '刚刚'
+  if (lower.includes('about a minute')) return '约 1 分钟前'
+  if (lower.includes('about an hour')) return '约 1 小时前'
+
+  const unitMap: Record<string, string> = {
+    second: '秒',
+    seconds: '秒',
+    minute: '分钟',
+    minutes: '分钟',
+    hour: '小时',
+    hours: '小时',
+    day: '天',
+    days: '天',
+    week: '周',
+    weeks: '周',
+    month: '个月',
+    months: '个月',
+    year: '年',
+    years: '年'
+  }
+
+  let prefix = ''
+  if (lower.startsWith('up ')) {
+    prefix = '已运行 '
+    text = text.slice(3).trim()
+  } else if (lower.startsWith('exited ')) {
+    text = text.replace(/^Exited\s*\([^)]*\)\s*/i, '').trim()
+    prefix = '已退出 '
+  }
+
+  let replaced = text
+    .replace(/\bAbout an?\s+/gi, '约 1 ')
+    .replace(/\b(\d+)\s+(seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/gi, (_, num, unit) => {
+      const zhUnit = unitMap[unit.toLowerCase()] || unit
+      return `${num} ${zhUnit}`
+    })
+    .replace(/\s+ago\b/gi, '前')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (prefix) {
+    return `${prefix}${replaced}`
+  }
+  return replaced
+}
+
+const parseDockerTimestamp = (createdAt?: string): number => {
+  if (!createdAt) return 0
+  // Docker 常见格式: "2026-12-01 15:20:30 +0800 CST" -> 截取前段 + 时区偏移供 Date 解析
+  const m = createdAt.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+([+-]\d{4})/)
+  if (m) {
+    const offset = `${m[3].slice(0, 3)}:${m[3].slice(3)}`
+    const ts = Date.parse(`${m[1]}T${m[2]}${offset}`)
+    if (!isNaN(ts)) return ts
+  }
+  const fallback = Date.parse(createdAt)
+  return isNaN(fallback) ? 0 : fallback
+}
+
+const formatDockerDateTime = (createdAt?: string): string => {
+  const ts = parseDockerTimestamp(createdAt)
+  if (!ts) return ''
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 const imageContainersMap = computed(() => {
   const map = new Map<string, string[]>()
   for (const img of images.value) {
@@ -1080,6 +1321,85 @@ const imageContainersMap = computed(() => {
   }
   return map
 })
+
+const isImageInUse = (img: ImageItem): boolean => {
+  return (imageContainersMap.value.get(getImageKey(img)) || []).length > 0
+}
+
+export interface ImageLineageTag {
+  kind: 'current' | 'recommended' | 'prev-dangling' | 'newer'
+  label: string
+}
+
+// 按镜像仓库分组分析新旧时间线，自动标记「当前运行」与「上一版本 · 推荐回滚」
+const imageLineageMap = computed(() => {
+  const map = new Map<string, ImageLineageTag>()
+  const byRepo = new Map<string, ImageItem[]>()
+
+  for (const img of images.value) {
+    if (!img.repository || img.repository === '<none>') continue
+    const list = byRepo.get(img.repository) || []
+    list.push(img)
+    byRepo.set(img.repository, list)
+  }
+
+  for (const [, list] of byRepo.entries()) {
+    const sorted = [...list].sort((a, b) => parseDockerTimestamp(b.createdAt) - parseDockerTimestamp(a.createdAt))
+    const currentIndices: number[] = []
+    sorted.forEach((img, idx) => {
+      if (isImageInUse(img)) {
+        map.set(getImageKey(img), { kind: 'current', label: '当前运行' })
+        currentIndices.push(idx)
+      }
+    })
+
+    if (currentIndices.length === 0) continue
+
+    const earliestCurrentIdx = currentIndices[currentIndices.length - 1]
+    const latestCurrentIdx = currentIndices[0]
+
+    // 标出比当前运行更新的未启用新包
+    for (let i = 0; i < latestCurrentIdx; i++) {
+      const candidate = sorted[i]
+      if (!isImageInUse(candidate) && candidate.tag && candidate.tag !== '<none>') {
+        map.set(getImageKey(candidate), { kind: 'newer', label: '最新构建' })
+      }
+    }
+
+    // 在当前运行之后的更早镜像中，标记第一个有效 Tag 为「上一版本 · 推荐回滚」
+    let foundRecommended = false
+    for (let i = earliestCurrentIdx + 1; i < sorted.length; i++) {
+      const candidate = sorted[i]
+      if (isImageInUse(candidate)) continue
+      if (candidate.tag && candidate.tag !== '<none>') {
+        map.set(getImageKey(candidate), { kind: 'recommended', label: '上一版本 · 推荐回滚' })
+        foundRecommended = true
+        break
+      } else if (!foundRecommended && !map.has(getImageKey(candidate))) {
+        map.set(getImageKey(candidate), { kind: 'prev-dangling', label: '最近历史构建' })
+      }
+    }
+  }
+
+  return map
+})
+
+const getImageRowClass = ({ row }: { row: ImageItem }) => {
+  const lineage = imageLineageMap.value.get(getImageKey(row))
+  if (lineage?.kind === 'recommended') return 'row-recommended-rollback'
+  if (lineage?.kind === 'current') return 'row-current-image'
+  return ''
+}
+
+const getRollbackTargetsForImage = (img: ImageItem): ContainerItem[] => {
+  if (isImageInUse(img) || !img.repository || img.repository === '<none>') {
+    return []
+  }
+  return containers.value.filter(c => {
+    const { repo } = parseImageRef(c.image)
+    return repo === img.repository
+  })
+}
 
 const usedImagesCount = computed(() => {
   return images.value.filter(img => (imageContainersMap.value.get(getImageKey(img)) || []).length > 0).length
@@ -1463,6 +1783,9 @@ const setupPolling = () => {
 const triggerContainerAction = (action: 'start' | 'stop' | 'restart' | 'delete', container: ContainerItem) => {
   confirmActionType.value = action
   confirmTargetName.value = container.names || container.id
+  confirmRequireDouble.value = false
+  confirmKeyword.value = ''
+  confirmExtraWarning.value = ''
   if (action === 'start') {
     confirmTitle.value = '启动容器确认'
     confirmIsDangerous.value = false
@@ -1523,26 +1846,46 @@ const openLogs = (container: ContainerItem) => {
 }
 
 const triggerDeleteImage = (img: ImageItem) => {
+  if (isImageInUse(img)) {
+    const users = imageContainersMap.value.get(getImageKey(img)) || []
+    ElMessage.warning(`该镜像正被容器 [${users.join(', ')}] 使用，禁止删除！`)
+    return
+  }
+
+  const lineage = imageLineageMap.value.get(getImageKey(img))
   confirmActionType.value = 'delete'
-  confirmTitle.value = '删除 Docker 镜像确认'
-  confirmTargetName.value = `${img.repository}:${img.tag}`
+  confirmTitle.value = '删除 Docker 镜像（双重确认）'
+  confirmTargetName.value = `${img.repository}:${img.tag} (${img.id})`
+  confirmKeyword.value = img.id
   confirmIsDangerous.value = true
-  confirmMessage.value = `确认删除镜像 [${img.repository}:${img.tag}] 吗？如果镜像正被运行中的容器占用可能导致失败。`
+  confirmRequireDouble.value = true
+  confirmExtraWarning.value =
+    lineage?.kind === 'recommended'
+      ? '注意：该镜像已被标记为「上一版本 · 推荐回滚」，删除后将无法通过此版本快速回退！'
+      : ''
+  confirmMessage.value = `镜像创建时间：${formatDockerRelativeTime(img.createdSince)}，大小 ${img.size}。删除后本地将不再保留该镜像层。`
 
   pendingActionCallback = async () => {
     await removeImage(serverId.value, img.id, false)
-    ElMessage.success('镜像已成功删除')
+    ElMessage.success('镜像已安全删除')
     await fetchImages()
   }
   showConfirmModal.value = true
 }
 
 const triggerPruneImages = () => {
-  confirmActionType.value = 'delete'
-  confirmTitle.value = '清理无用悬空镜像 (dangling)'
-  confirmTargetName.value = '全部未被标签标记的悬空镜像'
+  const danglingUnusedCount = images.value.filter(
+    img => !isImageInUse(img) && (img.tag === '<none>' || img.repository === '<none>')
+  ).length
+
+  confirmActionType.value = 'prune'
+  confirmTitle.value = '清理无用悬空镜像（双重确认）'
+  confirmTargetName.value = `全部未被引用的悬空镜像（预计约 ${danglingUnusedCount} 个）`
+  confirmKeyword.value = 'PRUNE'
   confirmIsDangerous.value = true
-  confirmMessage.value = `系统将执行 docker image prune -f，安全释放未被任何容器引用的废弃镜像空间。`
+  confirmRequireDouble.value = true
+  confirmExtraWarning.value = '系统仅清理未被任何容器引用的悬空 (<none>) 镜像，正在使用的镜像受保护不会被删除。'
+  confirmMessage.value = `将执行 docker image prune -f 释放磁盘空间。若近期包还在回滚观察期，请谨慎清理历史构建层。`
 
   pendingActionCallback = async () => {
     await pruneImages(serverId.value)
@@ -1550,6 +1893,58 @@ const triggerPruneImages = () => {
     await fetchImages()
   }
   showConfirmModal.value = true
+}
+
+const loadRollbackPreview = async () => {
+  if (!rollbackImage.value || !rollbackContainerId.value) return
+  rollbackPreviewLoading.value = true
+  rollbackPreview.value = null
+  try {
+    const res: any = await previewContainerRollback(
+      serverId.value,
+      rollbackContainerId.value,
+      getImageTargetRef(rollbackImage.value)
+    )
+    rollbackPreview.value = res.data || null
+  } catch (err: any) {
+    ElMessage.error(`读取容器回滚预览失败: ${err.message}`)
+  } finally {
+    rollbackPreviewLoading.value = false
+  }
+}
+
+const openRollbackModal = async (img: ImageItem) => {
+  const targets = getRollbackTargetsForImage(img)
+  if (targets.length === 0) {
+    ElMessage.info('未找到与该镜像同仓库的容器实例')
+    return
+  }
+  rollbackImage.value = img
+  rollbackCandidateContainers.value = targets
+  const runningTarget = targets.find(c => c.state === 'running')
+  rollbackContainerId.value = (runningTarget || targets[0]).id
+  showRollbackDialog.value = true
+  await loadRollbackPreview()
+}
+
+const executeContainerRollback = async () => {
+  if (!rollbackImage.value || !rollbackContainerId.value) return
+  rollbackExecuting.value = true
+  try {
+    await rollbackContainer(
+      serverId.value,
+      rollbackContainerId.value,
+      getImageTargetRef(rollbackImage.value)
+    )
+    ElMessage.success('容器已安全还原至选定镜像并重新启动')
+    showRollbackDialog.value = false
+    await fetchContainers(true)
+    await fetchImages()
+  } catch (err: any) {
+    ElMessage.error(`回滚失败: ${err.message}`)
+  } finally {
+    rollbackExecuting.value = false
+  }
 }
 
 const openSaveImageModal = (img: ImageItem) => {
@@ -1578,6 +1973,9 @@ const triggerBackupScript = () => {
   confirmTitle.value = '执行服务器备份任务确认'
   confirmTargetName.value = currentServer.value?.backupCommand || '自定义备份'
   confirmIsDangerous.value = false
+  confirmRequireDouble.value = false
+  confirmKeyword.value = ''
+  confirmExtraWarning.value = ''
   confirmMessage.value = `系统将通过 SSH 远程执行服务器预设的备份指令。备份过程根据数据量可能持续数秒至数分钟。`
 
   pendingActionCallback = async () => {
@@ -2493,6 +2891,143 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
+}
+
+.tag-cell-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lineage-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lineage-current {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+}
+
+.lineage-recommended {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  border: 1px solid rgba(0, 113, 227, 0.25);
+}
+
+.lineage-prev-dangling {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+}
+
+.lineage-newer {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.time-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.time-rel {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.time-abs {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+:deep(.el-table .row-recommended-rollback) {
+  background-color: rgba(0, 113, 227, 0.04) !important;
+}
+
+.rollback-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rollback-safe-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border: 1px solid var(--status-ok-border);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.rollback-target-card {
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.rollback-meta {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.rollback-preview-box {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+}
+
+.preview-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.p-stat {
+  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.p-stat .k {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.p-stat .v {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cmd-preview-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: #1d1d1f;
+  color: #f5f5f7;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 /* 响应式适配：窄屏自动切换为横向导航栏 */

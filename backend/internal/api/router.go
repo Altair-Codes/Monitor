@@ -549,10 +549,76 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				app.Audit.Record(cfg.ID, cfg.Name, "remove_image", req.ImageID, "Web-User", status, time.Since(start), out, errStr)
 
 				if err != nil {
+					if errors.Is(err, docker.ErrImageInUse) {
+						c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+						return
+					}
 					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 					return
 				}
 				c.JSON(http.StatusOK, gin.H{"message": "删除镜像成功", "output": out})
+			})
+
+			// 容器历史镜像回滚预览
+			dockerGroup.POST("/containers/rollback-preview", func(c *gin.Context) {
+				var req struct {
+					ContainerID string `json:"containerId"`
+					TargetImage string `json:"targetImage"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				preview, err := app.Docker.PreviewRollback(cfg, req.ContainerID, req.TargetImage)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": preview})
+			})
+
+			// 容器安全回滚执行
+			dockerGroup.POST("/containers/rollback", func(c *gin.Context) {
+				var req struct {
+					ContainerID string `json:"containerId"`
+					TargetImage string `json:"targetImage"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				res, err := app.Docker.RollbackContainer(cfg, req.ContainerID, req.TargetImage)
+				status := "success"
+				errStr := ""
+				out := ""
+				targetLabel := fmt.Sprintf("%s -> %s", req.ContainerID, req.TargetImage)
+				if res != nil {
+					out = res.Output
+					targetLabel = fmt.Sprintf("%s -> %s", res.ContainerName, res.TargetImage)
+				}
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "rollback_container", targetLabel, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "容器已安全还原至指定镜像", "data": res})
 			})
 
 			// 清理镜像

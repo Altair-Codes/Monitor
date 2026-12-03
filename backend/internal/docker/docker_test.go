@@ -94,3 +94,25 @@ func TestWebSocketConcurrentSafeWrite(t *testing.T) {
 		t.Fatal("server goroutines did not finish in time")
 	}
 }
+
+func TestParseImageUsersOutput(t *testing.T) {
+	sample := `TARGET_IMG=sha256:aaa111
+/web-app|sha256:aaa111|running
+/worker-old|sha256:aaa111|exited
+/other-app|sha256:bbb222|running
+`
+	used := parseImageUsersOutput(sample)
+	if len(used) != 2 {
+		t.Fatalf("expected 2 containers using image, got %v", used)
+	}
+	if used[0] != "web-app (running)" || used[1] != "worker-old (exited)" {
+		t.Fatalf("unexpected container list: %v", used)
+	}
+
+	unusedSample := `TARGET_IMG=sha256:ccc333
+/web-app|sha256:aaa111|running
+`
+	if got := parseImageUsersOutput(unusedSample); len(got) != 0 {
+		t.Fatalf("expected 0 containers for unused image, got %v", got)
+	}
+}

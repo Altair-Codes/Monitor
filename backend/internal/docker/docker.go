@@ -78,6 +78,7 @@ type DockerManager struct {
 }
 
 var ErrDockerNotInstalled = errors.New("docker is not installed on this server")
+var ErrImageInUse = errors.New("image is currently in use by container")
 
 func isDockerNotInstalledError(err error) bool {
 	if err == nil {
@@ -294,10 +295,65 @@ func (dm *DockerManager) ListImages(cfg config.ServerConfig) ([]ImageInfo, error
 	return images, nil
 }
 
-// RemoveImage 删除镜像
+func parseImageUsersOutput(out string) []string {
+	var targetImgID string
+	var usedBy []string
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "TARGET_IMG=") {
+			targetImgID = strings.TrimSpace(strings.TrimPrefix(line, "TARGET_IMG="))
+			continue
+		}
+		parts := strings.SplitN(line, "|", 3)
+		if len(parts) < 2 {
+			continue
+		}
+		cName := strings.TrimPrefix(strings.TrimSpace(parts[0]), "/")
+		cImgID := strings.TrimSpace(parts[1])
+		cStatus := ""
+		if len(parts) >= 3 {
+			cStatus = strings.TrimSpace(parts[2])
+		}
+		if targetImgID != "" && cImgID == targetImgID && cName != "" {
+			if cStatus != "" {
+				usedBy = append(usedBy, fmt.Sprintf("%s (%s)", cName, cStatus))
+			} else {
+				usedBy = append(usedBy, cName)
+			}
+		}
+	}
+	return usedBy
+}
+
+// FindContainersUsingImage 查询指定镜像是否正被任何容器（含已停止）引用
+func (dm *DockerManager) FindContainersUsingImage(cfg config.ServerConfig, imageID string) ([]string, error) {
+	checkCmd := fmt.Sprintf(`IMG_ID=$(docker image inspect --format '{{.Id}}' %s 2>/dev/null || true)
+echo "TARGET_IMG=$IMG_ID"
+if [ -n "$IMG_ID" ]; then
+  CIDS=$(docker ps -aq --no-trunc 2>/dev/null)
+  if [ -n "$CIDS" ]; then
+    docker inspect --format '{{.Name}}|{{.Image}}|{{.State.Status}}' $CIDS 2>/dev/null || true
+  fi
+fi`, shellQuote(strings.TrimSpace(imageID)))
+	out, err := dm.pool.RunCommand(cfg, checkCmd, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return parseImageUsersOutput(out), nil
+}
+
+// RemoveImage 删除镜像（严格拦截任何正在被容器使用的镜像）
 func (dm *DockerManager) RemoveImage(cfg config.ServerConfig, imageID string, force bool) (string, error) {
 	if strings.TrimSpace(imageID) == "" {
 		return "", errors.New("镜像标识不能为空")
+	}
+	usedBy, checkErr := dm.FindContainersUsingImage(cfg, imageID)
+	if checkErr == nil && len(usedBy) > 0 {
+		return "", fmt.Errorf("%w: 该镜像正被容器 [%s] 使用，禁止删除", ErrImageInUse, strings.Join(usedBy, ", "))
 	}
 	flag := ""
 	if force {

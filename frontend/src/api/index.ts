@@ -139,10 +139,35 @@ export const restartContainer = (id: string, containerId: string) => apiClient.p
 export const removeContainer = (id: string, containerId: string, force = false) => apiClient.post(`/api/servers/${id}/docker/containers/remove`, { containerId, force })
 export const getContainerLogs = (id: string, containerId: string, tail = 200) => apiClient.get(`/api/servers/${id}/docker/containers/${containerId}/logs?tail=${tail}`)
 
+export interface RollbackPreview {
+  containerId: string
+  containerName: string
+  currentImage: string
+  targetImage: string
+  networkMode: string
+  extraNetworks: string[]
+  restartPolicy: string
+  mountCount: number
+  portCount: number
+  envCount: number
+  commandPreview: string
+  notes: string[]
+}
+
+export interface RollbackResult {
+  containerName: string
+  previousImage: string
+  targetImage: string
+  newContainerId: string
+  output: string
+}
+
 export const getImages = (id: string) => apiClient.get(`/api/servers/${id}/docker/images`)
 export const removeImage = (id: string, imageId: string, force = false) => apiClient.post(`/api/servers/${id}/docker/images/remove`, { imageId, force })
 export const pruneImages = (id: string) => apiClient.post(`/api/servers/${id}/docker/images/prune`)
 export const saveImage = (id: string, imageTag: string, targetPath: string) => apiClient.post(`/api/servers/${id}/docker/images/save`, { imageTag, targetPath })
+export const previewContainerRollback = (id: string, containerId: string, targetImage: string) => apiClient.post(`/api/servers/${id}/docker/containers/rollback-preview`, { containerId, targetImage })
+export const rollbackContainer = (id: string, containerId: string, targetImage: string) => apiClient.post(`/api/servers/${id}/docker/containers/rollback`, { containerId, targetImage })
 
 export const getBackups = (id: string, paths?: string[]) => {
   const query = paths && paths.length ? `?paths=${encodeURIComponent(paths.join(','))}` : ''

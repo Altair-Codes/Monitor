@@ -2,30 +2,36 @@
   <el-dialog
     v-model="dialogVisible"
     :title="title"
-    width="500px"
+    width="520px"
     :before-close="handleClose"
     align-center
     append-to-body
     class="confirm-dialog"
   >
-    <div class="confirm-body">
+    <!-- 第一重确认：核实目标、口令输入与风险勾选 -->
+    <div v-if="confirmStep === 1" class="confirm-body">
       <div v-if="isDangerous" class="danger-header">
         <el-alert
-          title="⚠️ 高危敏感运维操作警告"
+          title="高危敏感运维操作警告"
           type="error"
-          description="该操作将对生产容器或镜像产生破坏性影响（如彻底销毁或强制终止），请务必再次核实目标对象！"
+          description="该操作将对容器或镜像产生不可逆影响，请务必再次核实目标对象。"
           show-icon
           :closable="false"
         />
       </div>
 
+      <div v-if="extraWarning" class="extra-warning-box">
+        <AppIcon name="warning" :size="16" class="warn-icon" />
+        <span>{{ extraWarning }}</span>
+      </div>
+
       <div class="content-box">
         <div class="info-row">
-          <span class="label">操作类型:</span>
+          <span class="label">操作类型</span>
           <el-tag :type="tagType" effect="dark" size="small">{{ actionLabel }}</el-tag>
         </div>
         <div class="info-row">
-          <span class="label">目标对象:</span>
+          <span class="label">目标对象</span>
           <span class="target-name">{{ targetName }}</span>
         </div>
         <div v-if="message" class="info-msg">
@@ -34,43 +40,80 @@
       </div>
 
       <div v-if="isDangerous" class="input-verify-box">
-        <p class="verify-tip">请输入目标对象名称 <strong>{{ targetName }}</strong> 以确认执行：</p>
+        <p class="verify-tip">
+          请输入确认口令 <strong class="keyword-pill">{{ expectedKeyword }}</strong> 以继续：
+        </p>
         <el-input
           v-model="inputConfirm"
-          :placeholder="`请输入 ${targetName}`"
+          :placeholder="`请输入 ${expectedKeyword}`"
           clearable
         />
+        <div v-if="requireDoubleConfirm" class="risk-checkbox-row">
+          <el-checkbox v-model="acknowledgedRisk">
+            我已核实目标对象，知晓此操作不可逆
+          </el-checkbox>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第二重最终确认：高危红色终审 -->
+    <div v-else class="confirm-body">
+      <div class="final-confirm-banner">
+        <div class="final-icon">
+          <AppIcon name="warning" :size="24" />
+        </div>
+        <div class="final-title">最后一次确认：即将执行「{{ actionLabel }}」</div>
+        <div class="final-target">{{ targetName }}</div>
+        <p class="final-desc">
+          {{ extraWarning || message || '请再次确认是否立即执行，执行后无法撤销。' }}
+        </p>
       </div>
     </div>
 
     <template #footer>
-      <span class="dialog-footer">
-        <el-button @click="handleClose">取消</el-button>
+      <div class="dialog-footer">
+        <el-button v-if="confirmStep === 2" :disabled="loading" @click="confirmStep = 1">
+          返回上一步
+        </el-button>
+        <el-button :disabled="loading" @click="handleClose">取消</el-button>
         <el-button
+          v-if="confirmStep === 1"
           :type="isDangerous ? 'danger' : 'primary'"
-          :disabled="confirmDisabled"
+          :disabled="stepOneDisabled"
+          :loading="loading && !requireDoubleConfirm"
+          @click="handleStepOneNext"
+        >
+          <span v-if="countdown > 0">倒计时 ({{ countdown }}s)</span>
+          <span v-else>{{ requireDoubleConfirm ? '进入最终确认' : `确认${actionLabel}` }}</span>
+        </el-button>
+        <el-button
+          v-else
+          type="danger"
           :loading="loading"
           @click="handleConfirm"
         >
-          <span v-if="countdown > 0">倒计时 ({{ countdown }}s)</span>
-          <span v-else>确认{{ actionLabel }}</span>
+          确认执行{{ actionLabel }}
         </el-button>
-      </span>
+      </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
   modelValue: boolean
   title?: string
-  actionType: string // "start" | "restart" | "stop" | "delete" | "prune" | "backup"
+  actionType: string
   targetName: string
   isDangerous?: boolean
   message?: string
   loading?: boolean
+  requireDoubleConfirm?: boolean
+  confirmKeyword?: string
+  extraWarning?: string
 }>()
 
 const emit = defineEmits<{
@@ -84,9 +127,15 @@ const dialogVisible = computed({
   set: (val) => emit('update:modelValue', val)
 })
 
+const confirmStep = ref<1 | 2>(1)
 const inputConfirm = ref('')
+const acknowledgedRisk = ref(false)
 const countdown = ref(0)
 let timer: any = null
+
+const expectedKeyword = computed(() => {
+  return (props.confirmKeyword || props.targetName || '').trim()
+})
 
 const actionLabel = computed(() => {
   switch (props.actionType) {
@@ -94,22 +143,24 @@ const actionLabel = computed(() => {
     case 'restart': return '重启容器'
     case 'stop': return '停止容器'
     case 'delete': return '彻底删除'
-    case 'prune': return '清理无用镜像'
+    case 'prune': return '清理悬空镜像'
     case 'backup': return '执行备份任务'
     default: return '操作'
   }
 })
 
 const tagType = computed(() => {
-  if (props.isDangerous || props.actionType === 'delete') return 'danger'
-  if (props.actionType === 'stop') return 'warning'
-  if (props.actionType === 'restart') return 'warning'
+  if (props.isDangerous || props.actionType === 'delete' || props.actionType === 'prune') return 'danger'
+  if (props.actionType === 'stop' || props.actionType === 'restart') return 'warning'
   return 'primary'
 })
 
-const confirmDisabled = computed(() => {
+const stepOneDisabled = computed(() => {
   if (props.isDangerous) {
-    if (inputConfirm.value.trim() !== props.targetName.trim()) {
+    if (inputConfirm.value.trim() !== expectedKeyword.value) {
+      return true
+    }
+    if (props.requireDoubleConfirm && !acknowledgedRisk.value) {
       return true
     }
   }
@@ -118,7 +169,9 @@ const confirmDisabled = computed(() => {
 
 watch(() => props.modelValue, (newVal) => {
   if (newVal) {
+    confirmStep.value = 1
     inputConfirm.value = ''
+    acknowledgedRisk.value = false
     if (props.isDangerous) {
       countdown.value = 3
       if (timer) clearInterval(timer)
@@ -137,8 +190,17 @@ watch(() => props.modelValue, (newVal) => {
 })
 
 const handleClose = () => {
+  if (props.loading) return
   emit('cancel')
   dialogVisible.value = false
+}
+
+const handleStepOneNext = () => {
+  if (props.requireDoubleConfirm) {
+    confirmStep.value = 2
+    return
+  }
+  emit('confirm')
 }
 
 const handleConfirm = () => {
@@ -148,53 +210,146 @@ const handleConfirm = () => {
 
 <style scoped>
 .confirm-body {
-  padding: 10px 0;
+  padding: 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
-.danger-header {
-  margin-bottom: 16px;
+
+.extra-warning-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-weight: 500;
 }
+
+.warn-icon {
+  margin-top: 2px;
+}
+
 .content-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 14px 18px;
-  margin-bottom: 16px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
 }
+
 .info-row {
   display: flex;
   align-items: center;
+  gap: 10px;
   margin-bottom: 8px;
 }
+
 .info-row:last-child {
   margin-bottom: 0;
 }
+
 .info-row .label {
-  width: 90px;
-  font-size: 13px;
-  color: #64748b;
+  width: 72px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
   font-weight: 500;
+  flex-shrink: 0;
 }
+
 .target-name {
-  font-family: monospace;
+  font-family: var(--font-mono);
   font-weight: 600;
-  color: #1e293b;
-  font-size: 14px;
+  color: var(--ink-primary);
+  font-size: 13px;
+  word-break: break-all;
 }
+
 .info-msg {
   margin-top: 10px;
-  font-size: 13px;
-  color: #475569;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.input-verify-box {
+  background: var(--status-danger-bg);
+  border: 1px dashed var(--status-danger-border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.verify-tip {
+  font-size: 12.5px;
+  color: var(--status-danger);
+  margin-bottom: 8px;
   line-height: 1.5;
 }
-.input-verify-box {
-  background: #fff5f5;
-  border: 1px dashed #feb2b2;
-  border-radius: 8px;
-  padding: 12px 16px;
+
+.keyword-pill {
+  font-family: var(--font-mono);
+  background: rgba(255, 255, 255, 0.8);
+  padding: 1px 6px;
+  border-radius: 4px;
+  user-select: all;
 }
-.verify-tip {
+
+.risk-checkbox-row {
+  margin-top: 10px;
+}
+
+.final-confirm-banner {
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-md);
+  padding: 20px 18px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.final-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(207, 34, 46, 0.14);
+  color: var(--status-danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.final-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--status-danger);
+}
+
+.final-target {
+  font-family: var(--font-mono);
   font-size: 13px;
-  color: #c53030;
-  margin-bottom: 10px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.85);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  word-break: break-all;
+}
+
+.final-desc {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>
