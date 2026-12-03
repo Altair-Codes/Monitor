@@ -677,6 +677,363 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				}
 				c.JSON(http.StatusOK, gin.H{"message": "镜像备份导出成功", "output": out})
 			})
+
+			// 容器全量配置详情 (docker inspect)
+			dockerGroup.GET("/containers/:cid/inspect", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				detail, err := app.Docker.InspectContainerDetail(cfg, c.Param("cid"))
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": detail})
+			})
+
+			// 容器内部交互式终端 (docker exec -it WebSocket)
+			dockerGroup.GET("/containers/:cid/exec/ws", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				shell := c.DefaultQuery("shell", "auto")
+				app.Docker.StreamContainerExec(c, cfg, cid, shell)
+			})
+
+			// 批量容器操作 (start | stop | restart)
+			dockerGroup.POST("/containers/batch", func(c *gin.Context) {
+				var req struct {
+					ContainerIDs []string `json:"containerIds"`
+					Action       string   `json:"action"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				res, err := app.Docker.BatchOperateContainers(cfg, req.ContainerIDs, req.Action)
+				status := "success"
+				errStr := ""
+				outSummary := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				} else if res != nil {
+					outSummary = fmt.Sprintf("action=%s total=%d succeeded=%d failed=%d", res.Action, res.Total, res.Succeeded, res.Failed)
+					if res.Failed > 0 {
+						status = "partial"
+					}
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "batch_containers", fmt.Sprintf("%s (%d)", req.Action, len(req.ContainerIDs)), "Web-User", status, time.Since(start), outSummary, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "批量容器操作执行完毕", "data": res})
+			})
+
+			// 可视化部署/新建容器 (docker run)
+			dockerGroup.POST("/containers/create", func(c *gin.Context) {
+				var req docker.CreateContainerRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				res, err := app.Docker.CreateContainer(cfg, req)
+				status := "success"
+				errStr := ""
+				out := ""
+				if res != nil {
+					out = res.Output
+				}
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				target := req.Image
+				if req.Name != "" {
+					target = fmt.Sprintf("%s (%s)", req.Name, req.Image)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "create_container", target, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "容器已成功创建并启动", "data": res})
+			})
+
+			// 从远程仓库拉取镜像 (docker pull)
+			dockerGroup.POST("/images/pull", func(c *gin.Context) {
+				var req struct {
+					Image string `json:"image"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.PullImage(cfg, req.Image)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "pull_image", req.Image, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "output": out})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "镜像拉取成功", "output": out})
+			})
+
+			// Compose 编排栈列表
+			dockerGroup.GET("/compose", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				list, err := app.Docker.ListComposeStacks(cfg)
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusOK, gin.H{"data": []docker.ComposeStackInfo{}, "installed": false})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": list, "installed": true})
+			})
+
+			// Compose 编排栈级操作
+			dockerGroup.POST("/compose/action", func(c *gin.Context) {
+				var req struct {
+					Project string `json:"project"`
+					Action  string `json:"action"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.OperateComposeStack(cfg, req.Project, req.Action)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "compose_action", fmt.Sprintf("%s:%s", req.Project, req.Action), "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("Compose 项目 [%s] 操作成功", req.Project), "output": out})
+			})
+
+			// 数据卷管理列表
+			dockerGroup.GET("/volumes", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				list, err := app.Docker.ListVolumes(cfg)
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusOK, gin.H{"data": []docker.VolumeInfo{}, "installed": false})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": list, "installed": true})
+			})
+
+			// 删除数据卷
+			dockerGroup.POST("/volumes/remove", func(c *gin.Context) {
+				var req struct {
+					Name string `json:"name"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.RemoveVolume(cfg, req.Name)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "remove_volume", req.Name, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					if errors.Is(err, docker.ErrVolumeInUse) {
+						c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "数据卷已安全删除", "output": out})
+			})
+
+			// 清理未使用数据卷
+			dockerGroup.POST("/volumes/prune", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.PruneVolumes(cfg)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "prune_volumes", "unused", "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "未使用数据卷清理完成", "output": out})
+			})
+
+			// 网络管理列表
+			dockerGroup.GET("/networks", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				list, err := app.Docker.ListNetworks(cfg)
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusOK, gin.H{"data": []docker.NetworkInfo{}, "installed": false})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": list, "installed": true})
+			})
+
+			// 创建自定义网络
+			dockerGroup.POST("/networks/create", func(c *gin.Context) {
+				var req docker.CreateNetworkRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.CreateNetwork(cfg, req)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "create_network", req.Name, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "Docker 网络创建成功", "output": out})
+			})
+
+			// 删除自定义网络
+			dockerGroup.POST("/networks/remove", func(c *gin.Context) {
+				var req struct {
+					NetworkID string `json:"networkId"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				out, err := app.Docker.RemoveNetwork(cfg, req.NetworkID)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "remove_network", req.NetworkID, "Web-User", status, time.Since(start), out, errStr)
+
+				if err != nil {
+					if errors.Is(err, docker.ErrNetworkInUse) || errors.Is(err, docker.ErrSystemNetwork) {
+						c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "Docker 网络已安全删除", "output": out})
+			})
 		}
 
 		// 5. 备份文件扫描与管理
