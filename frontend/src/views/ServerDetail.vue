@@ -3231,13 +3231,14 @@ onBeforeUnmount(() => {
 .workspace-main {
   flex: 1;
   min-width: 0;
-  padding: 22px 26px;
+  padding: 20px 24px;
   overflow-y: auto;
 }
 
 .panel-section {
-  max-width: 1400px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 
 .panel-header {
@@ -3411,18 +3412,18 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-/* 容器网格 */
+/* 容器网格：随右侧工作区 100% 全宽按比例自适应拉伸 */
 .container-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 16px;
 }
 
 .container-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
-  padding: 14px;
+  padding: 15px 16px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -3634,29 +3635,30 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 4px;
-  padding-top: 8px;
+  gap: 6px;
+  padding-top: 9px;
   border-top: 1px solid var(--border-hairline);
 }
 
 .btn-group-left {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: nowrap;
   min-width: 0;
 }
 
 .c-card-footer :deep(.el-button) {
-  padding: 0 7px;
-  height: 24px;
-  font-size: 11.5px;
+  padding: 0 8px;
+  height: 26px;
+  font-size: 12px;
   border-radius: 6px;
+  flex-shrink: 0;
 }
 
 .c-card-footer :deep(.el-button + .el-button),
 .action-buttons :deep(.el-button + .el-button) {
-  margin-left: 0;
+  margin-left: 0 !important;
 }
 
 .container-name-text {

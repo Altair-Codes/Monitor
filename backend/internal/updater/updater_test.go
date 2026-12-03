@@ -265,3 +265,48 @@ func TestParseWindowsProxyServer(t *testing.T) {
 		}
 	}
 }
+
+func TestHasWebDistOverrideIgnoresOlderVersion(t *testing.T) {
+	origVer := version.Version
+	version.Version = "1.1.5"
+	defer func() { version.Version = origVer }()
+
+	dataDir := t.TempDir()
+	mgr := NewManager(dataDir, "", "", nil)
+	webDir := mgr.WebDistDir()
+	if err := os.MkdirAll(webDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html></html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 旧版本或同版本热更新缓存应自动跳过
+	if err := os.WriteFile(filepath.Join(webDir, "version.json"), []byte(`{"version":"1.1.0"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.HasWebDistOverride() {
+		t.Fatal("expected older web-dist cache 1.1.0 to be ignored when core is 1.1.5")
+	}
+	if got := mgr.CurrentFrontendVersion(); got != "1.1.5" {
+		t.Fatalf("expected CurrentFrontendVersion=1.1.5, got %s", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(webDir, "version.json"), []byte(`{"version":"1.1.5"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.HasWebDistOverride() {
+		t.Fatal("expected equal web-dist cache 1.1.5 to be ignored when core is 1.1.5")
+	}
+
+	// 严格更高版本的前端热更新包应当激活
+	if err := os.WriteFile(filepath.Join(webDir, "version.json"), []byte(`{"version":"1.1.6"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.HasWebDistOverride() {
+		t.Fatal("expected newer web-dist cache 1.1.6 to be active")
+	}
+	if got := mgr.CurrentFrontendVersion(); got != "1.1.6" {
+		t.Fatalf("expected CurrentFrontendVersion=1.1.6, got %s", got)
+	}
+}

@@ -1251,10 +1251,10 @@ onBeforeUnmount(() => {
 
 .apple-content {
   flex: 1;
-  padding: 24px 28px;
-  max-width: 1520px;
+  padding: 22px 24px;
   width: 100%;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
 }
 
 /* 空状态 */

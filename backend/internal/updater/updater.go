@@ -209,12 +209,27 @@ func (m *Manager) HasWebDistOverride() bool {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(webDir, "index.html"))
-	return err == nil && !info.IsDir()
+	if err != nil || info.IsDir() {
+		return false
+	}
+	// 仅当热更新缓存的前端版本严格高于当前二进制内嵌版本时才生效，防止重装新版 App 后仍被旧热更新缓存遮盖
+	if version.Version != "" && version.Version != "dev" {
+		data, readErr := os.ReadFile(filepath.Join(webDir, "version.json"))
+		if readErr == nil {
+			var meta frontendVersionMeta
+			if jsonErr := json.Unmarshal(data, &meta); jsonErr == nil && strings.TrimSpace(meta.Version) != "" {
+				if CompareSemver(meta.Version, version.Version) <= 0 {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func (m *Manager) CurrentFrontendVersion() string {
-	webDir := m.WebDistDir()
-	if webDir != "" {
+	if m.HasWebDistOverride() {
+		webDir := m.WebDistDir()
 		if data, err := os.ReadFile(filepath.Join(webDir, "version.json")); err == nil {
 			var meta frontendVersionMeta
 			if err := json.Unmarshal(data, &meta); err == nil && strings.TrimSpace(meta.Version) != "" {
