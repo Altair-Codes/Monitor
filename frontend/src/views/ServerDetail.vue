@@ -3414,7 +3414,7 @@ onBeforeUnmount(() => {
 /* 容器网格 */
 .container-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 14px;
 }
 
@@ -3422,7 +3422,7 @@ onBeforeUnmount(() => {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
-  padding: 15px;
+  padding: 14px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -3633,19 +3633,28 @@ onBeforeUnmount(() => {
 .c-card-footer {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: center;
+  gap: 4px;
   padding-top: 8px;
   border-top: 1px solid var(--border-hairline);
 }
 
 .btn-group-left {
   display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
-.btn-group-left :deep(.el-button + .el-button),
+.c-card-footer :deep(.el-button) {
+  padding: 0 7px;
+  height: 24px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+
+.c-card-footer :deep(.el-button + .el-button),
 .action-buttons :deep(.el-button + .el-button) {
   margin-left: 0;
 }
@@ -3918,8 +3927,9 @@ onBeforeUnmount(() => {
 
 .action-buttons {
   display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
 }
 
 .tag-cell-box {
