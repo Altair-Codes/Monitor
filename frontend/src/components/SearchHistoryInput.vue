@@ -90,10 +90,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import type { ElInput } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import { useSearchHistory } from '../composables/useSearchHistory'
+import { MULTI_SEARCH_DELIMITER_RE, parseSearchTerms } from '../utils/searchMatcher'
 
 const props = withDefaults(
   defineProps<{
@@ -127,10 +128,46 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const { history, record, remove, clear } = useSearchHistory(props.historyKey, props.maxItems)
 
+function getMultiQueryContext(raw: string) {
+  let lastDelimIdx = -1
+  for (let i = raw.length - 1; i >= 0; i--) {
+    if (MULTI_SEARCH_DELIMITER_RE.test(raw[i])) {
+      lastDelimIdx = i
+      break
+    }
+  }
+  if (lastDelimIdx < 0) {
+    return {
+      hasDelimiter: false,
+      prefixWithDelim: '',
+      enteredTerms: [] as string[],
+      activeSegment: raw.trim()
+    }
+  }
+  return {
+    hasDelimiter: true,
+    prefixWithDelim: raw.slice(0, lastDelimIdx + 1),
+    enteredTerms: parseSearchTerms(raw.slice(0, lastDelimIdx)),
+    activeSegment: raw.slice(lastDelimIdx + 1).trim()
+  }
+}
+
+const sanitizeRecordTerm = (raw: string): string => {
+  return raw.trim().replace(/[、,，;；|\s]+$/g, '').trim()
+}
+
+const queryContext = computed(() => getMultiQueryContext(props.modelValue))
+
 const filteredHistory = computed(() => {
-  const kw = props.modelValue.trim().toLowerCase()
-  if (!kw) return history.value
-  return history.value.filter(item => item.toLowerCase().includes(kw))
+  const { hasDelimiter, enteredTerms, activeSegment } = queryContext.value
+  let base = history.value
+  if (hasDelimiter && enteredTerms.length > 0) {
+    const enteredSet = new Set(enteredTerms)
+    base = base.filter(item => !enteredSet.has(item.toLowerCase()))
+  }
+  const seg = activeSegment.toLowerCase()
+  if (!seg) return base
+  return base.filter(item => item.toLowerCase().includes(seg))
 })
 
 const popoverVisible = computed(() => {
@@ -151,15 +188,18 @@ const clearDebounce = () => {
 
 const handleInput = (val: string) => {
   emit('update:modelValue', val)
-  if (!isOpen.value && isFocused.value && filteredHistory.value.length > 0) {
-    isOpen.value = true
-  }
+  nextTick(() => {
+    if (!isOpen.value && isFocused.value && filteredHistory.value.length > 0) {
+      isOpen.value = true
+    }
+  })
 
   clearDebounce()
-  const trimmed = val.trim()
-  if (trimmed.length >= 2) {
+  const ctx = getMultiQueryContext(val)
+  const clean = sanitizeRecordTerm(val)
+  if (clean.length >= 2 && (!ctx.hasDelimiter || ctx.activeSegment.length >= 1)) {
     debounceTimer = setTimeout(() => {
-      record(trimmed, { replacePrefixWindowMs: 5000 })
+      record(clean, { replacePrefixWindowMs: 5000 })
     }, 1400)
   }
 }
@@ -174,9 +214,9 @@ const handleFocus = () => {
 
 const handleBlur = () => {
   clearDebounce()
-  const trimmed = props.modelValue.trim()
-  if (trimmed.length >= 1) {
-    record(trimmed, { replacePrefixWindowMs: 5000 })
+  const clean = sanitizeRecordTerm(props.modelValue)
+  if (clean.length >= 1) {
+    record(clean, { replacePrefixWindowMs: 5000 })
   }
   isFocused.value = false
   isOpen.value = false
@@ -184,9 +224,9 @@ const handleBlur = () => {
 
 const handleEnter = () => {
   clearDebounce()
-  const trimmed = props.modelValue.trim()
-  if (trimmed.length >= 1) {
-    record(trimmed, { replacePrefixWindowMs: 5000 })
+  const clean = sanitizeRecordTerm(props.modelValue)
+  if (clean.length >= 1) {
+    record(clean, { replacePrefixWindowMs: 5000 })
   }
   isOpen.value = false
 }
@@ -219,9 +259,11 @@ const togglePopover = () => {
 
 const selectItem = (item: string) => {
   clearDebounce()
-  emit('update:modelValue', item)
-  emit('select', item)
-  record(item)
+  const { hasDelimiter, prefixWithDelim } = queryContext.value
+  const nextValue = hasDelimiter ? `${prefixWithDelim}${item}` : item
+  emit('update:modelValue', nextValue)
+  emit('select', nextValue)
+  record(nextValue, hasDelimiter ? { replacePrefixWindowMs: 5000 } : undefined)
   isOpen.value = false
 }
 
@@ -231,7 +273,7 @@ const handleClearAll = () => {
 }
 
 function splitHighlight(text: string): Array<{ text: string; match: boolean }> {
-  const kw = props.modelValue.trim()
+  const kw = queryContext.value.activeSegment
   if (!kw) return [{ text, match: false }]
 
   const lowerText = text.toLowerCase()

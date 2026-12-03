@@ -126,7 +126,7 @@
               <SearchHistoryInput
                 v-model="hostSearch"
                 history-key="dashboard_hosts"
-                placeholder="搜索主机名、分组、标签、IP 或系统..."
+                placeholder="搜索主机名/分组/IP，多个用「、」分隔..."
               />
             </div>
           </div>
@@ -969,6 +969,7 @@ import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import ImportExportModal from '../components/ImportExportModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
+import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 
 const router = useRouter()
 const serverStore = useServerStore()
@@ -1054,20 +1055,14 @@ const filteredServers = computed(() => {
   if (activeGroupFilter.value !== 'all') {
     list = list.filter(s => resolveServerGroup(s) === activeGroupFilter.value)
   }
-  const kw = hostSearch.value.trim().toLowerCase()
-  if (!kw) return list
-  return list.filter(s => {
-    const osName = (serverStatus.value[s.id]?.metrics?.os || '').toLowerCase()
-    const grp = resolveServerGroup(s).toLowerCase()
-    const tagsStr = (s.tags || []).join(' ').toLowerCase()
-    return (
-      s.name.toLowerCase().includes(kw) ||
-      s.host.toLowerCase().includes(kw) ||
-      grp.includes(kw) ||
-      tagsStr.includes(kw) ||
-      osName.includes(kw)
+  const terms = parseSearchTerms(hostSearch.value)
+  if (terms.length === 0) return list
+  return list.filter(s =>
+    matchesAnyTerm(
+      [s.name, s.host, resolveServerGroup(s), ...(s.tags || []), serverStatus.value[s.id]?.metrics?.os],
+      terms
     )
-  })
+  )
 })
 
 const groupedFilteredServers = computed(() => {

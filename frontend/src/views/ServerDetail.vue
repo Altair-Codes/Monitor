@@ -248,7 +248,7 @@
                 <SearchHistoryInput
                   v-model="containerSearch"
                   history-key="containers"
-                  placeholder="搜索容器名称或镜像仓库..."
+                  placeholder="搜索容器或镜像，多个用「、」分隔..."
                 />
               </div>
 
@@ -626,7 +626,7 @@
               <SearchHistoryInput
                 v-model="imageSearch"
                 history-key="images"
-                placeholder="搜索镜像仓库、标签或 Image ID..."
+                placeholder="搜索镜像、标签或 ID，多个用「、」分隔..."
               />
             </div>
 
@@ -1682,6 +1682,7 @@ import NginxConfigDrawer from '../components/NginxConfigDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
+import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 
 const handleHeaderMouseDown = (e: MouseEvent) => {
   if ((e.target as HTMLElement).closest('button, .el-button, input, select, .el-select, a, .clickable, .el-tag, .el-dropdown')) {
@@ -1857,12 +1858,9 @@ const filteredContainers = computed(() => {
     list = list.filter(c => c.state !== 'running')
   }
 
-  if (!containerSearch.value) return list
-  const kw = containerSearch.value.toLowerCase()
-  return list.filter(c =>
-    c.names.toLowerCase().includes(kw) ||
-    c.image.toLowerCase().includes(kw)
-  )
+  const terms = parseSearchTerms(containerSearch.value)
+  if (terms.length === 0) return list
+  return list.filter(c => matchesAnyTerm([c.names, c.image], terms))
 })
 
 const totalImageCount = computed(() => {
@@ -2086,13 +2084,10 @@ const filteredImages = computed(() => {
   } else if (imageUsageFilter.value === 'unused') {
     list = list.filter(img => (imageContainersMap.value.get(getImageKey(img)) || []).length === 0)
   }
-  const kw = imageSearch.value.trim().toLowerCase()
-  if (!kw) return list
+  const terms = parseSearchTerms(imageSearch.value)
+  if (terms.length === 0) return list
   return list.filter(img =>
-    (img.repository || '').toLowerCase().includes(kw) ||
-    (img.tag || '').toLowerCase().includes(kw) ||
-    `${img.repository}:${img.tag}`.toLowerCase().includes(kw) ||
-    (img.id || '').toLowerCase().includes(kw)
+    matchesAnyTerm([img.repository, img.tag, `${img.repository}:${img.tag}`, img.id], terms)
   )
 })
 
@@ -2333,15 +2328,10 @@ const filteredMiddlewares = computed(() => {
   if (mwCategoryFilter.value !== 'all') {
     list = list.filter(m => m.category === mwCategoryFilter.value)
   }
-  if (mwSearch.value) {
-    const kw = mwSearch.value.toLowerCase()
+  const terms = parseSearchTerms(mwSearch.value)
+  if (terms.length > 0) {
     list = list.filter(m =>
-      m.name.toLowerCase().includes(kw) ||
-      m.type.toLowerCase().includes(kw) ||
-      m.ports.toLowerCase().includes(kw) ||
-      (m.containerName && m.containerName.toLowerCase().includes(kw)) ||
-      (m.pid && m.pid.includes(kw)) ||
-      (m.process && m.process.toLowerCase().includes(kw))
+      matchesAnyTerm([m.name, m.type, m.ports, m.containerName, m.pid, m.process], terms)
     )
   }
   return list
@@ -2592,11 +2582,10 @@ const filteredComposeStacks = computed(() => {
   if (composeStatusFilter.value !== 'all') {
     list = list.filter(s => s.status === composeStatusFilter.value)
   }
-  const kw = composeSearch.value.trim().toLowerCase()
-  if (!kw) return list
+  const terms = parseSearchTerms(composeSearch.value)
+  if (terms.length === 0) return list
   return list.filter(s =>
-    s.project.toLowerCase().includes(kw) ||
-    s.services.some(svc => svc.name.toLowerCase().includes(kw) || svc.service.toLowerCase().includes(kw))
+    matchesAnyTerm([s.project, ...s.services.flatMap(svc => [svc.name, svc.service])], terms)
   )
 })
 
@@ -2646,12 +2635,9 @@ const filteredVolumes = computed(() => {
   let list = volumes.value
   if (volumeFilter.value === 'used') list = list.filter(v => v.inUse)
   else if (volumeFilter.value === 'unused') list = list.filter(v => !v.inUse)
-  const kw = volumeSearch.value.trim().toLowerCase()
-  if (!kw) return list
-  return list.filter(v =>
-    v.name.toLowerCase().includes(kw) ||
-    (v.mountpoint || '').toLowerCase().includes(kw)
-  )
+  const terms = parseSearchTerms(volumeSearch.value)
+  if (terms.length === 0) return list
+  return list.filter(v => matchesAnyTerm([v.name, v.mountpoint], terms))
 })
 
 const fetchVolumes = async () => {
@@ -2714,12 +2700,10 @@ const triggerPruneVolumes = () => {
 
 // Networks 网络管理
 const filteredNetworks = computed(() => {
-  const kw = networkSearch.value.trim().toLowerCase()
-  if (!kw) return networks.value
+  const terms = parseSearchTerms(networkSearch.value)
+  if (terms.length === 0) return networks.value
   return networks.value.filter(n =>
-    n.name.toLowerCase().includes(kw) ||
-    (n.subnet || '').toLowerCase().includes(kw) ||
-    (n.containers || []).some(c => c.toLowerCase().includes(kw))
+    matchesAnyTerm([n.name, n.subnet, ...(n.containers || [])], terms)
   )
 })
 
