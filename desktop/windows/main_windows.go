@@ -16,9 +16,11 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"github.com/jchv/go-webview2"
 )
 
 const (
+	windowTitleMain          = "Multi-Server Monitor"
 	targetPort               = 28800
 	exitCodeRestartForUpdate = 42
 )
@@ -30,6 +32,7 @@ type coreRunner struct {
 	dataDir           string
 	terminating       bool
 	restartTimestamps []time.Time
+	onCoreUpdated     func()
 }
 
 func resolveDataDir() string {
@@ -211,10 +214,16 @@ func (r *coreRunner) watchProcess(cmd *exec.Cmd) {
 	}
 
 	if exitCode == exitCodeRestartForUpdate {
+		onUpdated := r.onCoreUpdated
 		r.mu.Unlock()
 		log.Println("检测到核心热更新重启信号 (exit 42)，正在无感拉起新版本...")
 		if startErr := r.start(); startErr != nil {
 			log.Printf("热更新拉起失败: %v", startErr)
+		} else if onUpdated != nil {
+			go func() {
+				waitForBackendHealth(targetPort, 6*time.Second)
+				onUpdated()
+			}()
 		}
 		return
 	}
@@ -282,6 +291,14 @@ func waitForBackendHealth(port int, timeout time.Duration) {
 }
 
 func main() {
+	enableHighDPI()
+
+	mutexHandle, ok := ensureSingleInstance(windowTitleMain)
+	if !ok {
+		return
+	}
+	defer releaseMutex(mutexHandle)
+
 	dataDir := resolveDataDir()
 	shellLogPath := filepath.Join(dataDir, "monitor-shell.log")
 	if lf, err := os.OpenFile(shellLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
@@ -289,9 +306,27 @@ func main() {
 		defer lf.Close()
 	}
 
-	runner := &coreRunner{dataDir: dataDir}
+	var activeWebViewMu sync.Mutex
+	var activeWebView webview2.WebView
+	targetURL := fmt.Sprintf("http://127.0.0.1:%d", targetPort)
+
+	runner := &coreRunner{
+		dataDir: dataDir,
+		onCoreUpdated: func() {
+			activeWebViewMu.Lock()
+			wv := activeWebView
+			activeWebViewMu.Unlock()
+			if wv != nil {
+				wv.Dispatch(func() {
+					wv.Navigate(targetURL)
+				})
+			}
+		},
+	}
 	if err := runner.start(); err != nil {
-		log.Fatalf("启动 monitor-core.exe 失败: %v", err)
+		log.Printf("启动 monitor-core.exe 失败: %v", err)
+		showErrorDialog("Multi-Server Monitor 启动失败", fmt.Sprintf("无法启动本地核心服务：%v\n请尝试重新安装应用程序。", err))
+		return
 	}
 	defer runner.stop()
 
@@ -303,10 +338,23 @@ func main() {
 		os.Exit(0)
 	}()
 
-	waitForBackendHealth(targetPort, 5*time.Second)
+	err := openDesktopWindow(targetURL, func(wv webview2.WebView) {
+		activeWebViewMu.Lock()
+		activeWebView = wv
+		activeWebViewMu.Unlock()
 
-	targetURL := fmt.Sprintf("http://127.0.0.1:%d", targetPort)
-	if err := openDesktopWindow(targetURL, nil, runner.stop); err != nil {
-		log.Fatalf("打开桌面窗口失败: %v", err)
+		waitForBackendHealth(targetPort, 8*time.Second)
+		wv.Dispatch(func() {
+			wv.Navigate(targetURL)
+		})
+	}, func() {
+		activeWebViewMu.Lock()
+		activeWebView = nil
+		activeWebViewMu.Unlock()
+		runner.stop()
+	})
+	if err != nil {
+		log.Printf("打开桌面窗口失败: %v", err)
+		showErrorDialog("Multi-Server Monitor 窗口初始化失败", fmt.Sprintf("无法打开原生程序窗口：%v\n\n请确认系统已安装 Microsoft Edge WebView2 运行时。", err))
 	}
 }

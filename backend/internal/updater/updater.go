@@ -133,14 +133,18 @@ func resolveSystemProxyFunc() func(*http.Request) (*url.URL, error) {
 		if envProxy, err := http.ProxyFromEnvironment(req); err == nil && envProxy != nil {
 			return envProxy, nil
 		}
-		if runtime.GOOS != "darwin" {
-			return nil, nil
-		}
 		host := strings.ToLower(req.URL.Hostname())
 		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
 			return nil, nil
 		}
-		return getDarwinSystemProxy(), nil
+		switch runtime.GOOS {
+		case "darwin":
+			return getDarwinSystemProxy(), nil
+		case "windows":
+			return getWindowsSystemProxy(), nil
+		default:
+			return nil, nil
+		}
 	}
 }
 

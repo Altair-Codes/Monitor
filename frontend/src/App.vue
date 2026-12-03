@@ -9,6 +9,21 @@
 <script setup lang="ts">
 import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
+
+// 识别桌面容器平台：macOS WKWebView 注入 windowDragHandler，Windows WebView2 注入 __MONITOR_DESKTOP__
+const detectDesktopPlatform = (): 'macos' | 'windows' | 'web' => {
+  if ((window as any).webkit?.messageHandlers?.windowDragHandler) {
+    return 'macos'
+  }
+  if ((window as any).__MONITOR_DESKTOP__?.platform === 'windows') {
+    return 'windows'
+  }
+  return 'web'
+}
+
+if (typeof document !== 'undefined') {
+  document.documentElement.dataset.platform = detectDesktopPlatform()
+}
 </script>
 
 <style>

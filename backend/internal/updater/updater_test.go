@@ -241,3 +241,27 @@ func TestApplyCoreUpdateWritesNewBinaryAndTriggersRestart(t *testing.T) {
 	}
 	t.Fatal("expected onRequestRestart callback to be invoked")
 }
+
+func TestParseWindowsProxyServer(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"127.0.0.1:7897", "http://127.0.0.1:7897"},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"http=127.0.0.1:7890;https=127.0.0.1:7891", "http://127.0.0.1:7891"},
+		{"http=127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"socks=127.0.0.1:1080", "socks5://127.0.0.1:1080"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		got := parseWindowsProxyServer(tc.raw)
+		gotStr := ""
+		if got != nil {
+			gotStr = got.String()
+		}
+		if gotStr != tc.want {
+			t.Errorf("parseWindowsProxyServer(%q) = %q; want %q", tc.raw, gotStr, tc.want)
+		}
+	}
+}

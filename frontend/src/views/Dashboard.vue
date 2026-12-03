@@ -1127,7 +1127,7 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
   border-bottom: 1px solid var(--border-hairline);
-  padding: 0 24px 0 88px;
+  padding: 0 24px 0 var(--topbar-padding-left, 20px);
   user-select: none;
   gap: 12px;
 }

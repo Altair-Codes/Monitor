@@ -32,6 +32,7 @@ echo " 3. 交叉编译 Windows 原生桌面壳 (Monitor.exe)..."
 echo "=========================================================="
 cd "$DIR/desktop/windows"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w" -o "$OUT_DIR/Monitor.exe" .
+cp "$DIR/desktop/assets/AppIcon.ico" "$OUT_DIR/AppIcon.ico"
 
 echo "=========================================================="
 echo " Windows 构建完成: $OUT_DIR"

@@ -166,7 +166,7 @@ jobs:
 
           go install github.com/akavel/rsrc@latest
           $RSRC_EXE = Join-Path (go env GOPATH) "bin\rsrc.exe"
-          & $RSRC_EXE -ico desktop/assets/AppIcon.ico -arch amd64 -o desktop/windows/rsrc_windows_amd64.syso
+          & $RSRC_EXE -manifest desktop/windows/Monitor.exe.manifest -ico desktop/assets/AppIcon.ico -arch amd64 -o desktop/windows/rsrc_windows_amd64.syso
 
           Push-Location desktop/windows
           go build -ldflags="-H=windowsgui -s -w" -o ../../win-pkg/Monitor.exe .

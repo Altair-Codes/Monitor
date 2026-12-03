@@ -12,30 +12,141 @@ import (
 	"github.com/jchv/go-webview2"
 )
 
-func openDesktopWindow(url string, onReady func(), onBeforeQuit func()) error {
+const desktopSplashHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    width: 100%;
+    background: #f5f5f7;
+    color: #1d1d1f;
+    font-family: "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    overflow: hidden;
+  }
+  .splash-card {
+    background: #ffffff;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 16px;
+    padding: 36px 46px;
+    text-align: center;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.06);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    min-width: 340px;
+  }
+  .logo-badge {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    background: #0071e3;
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .title {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .subtitle {
+    font-size: 13px;
+    color: #6e6e73;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(0, 113, 227, 0.2);
+    border-top-color: #0071e3;
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+</style>
+</head>
+<body>
+  <div class="splash-card">
+    <div class="logo-badge">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="3" width="20" height="7" rx="2" />
+        <rect x="2" y="14" width="20" height="7" rx="2" />
+        <line x1="6" y1="6.5" x2="6.01" y2="6.5" />
+        <line x1="6" y1="17.5" x2="6.01" y2="17.5" />
+      </svg>
+    </div>
+    <div class="title">Multi-Server Monitor</div>
+    <div class="subtitle">
+      <span class="spinner"></span>
+      <span>正在初始化本地监控引擎与图形工作台...</span>
+    </div>
+  </div>
+</body>
+</html>`
+
+const windowsDesktopInitScript = `
+window.__MONITOR_DESKTOP__ = { platform: 'windows' };
+if (document.documentElement) {
+  document.documentElement.dataset.platform = 'windows';
+}
+document.addEventListener('contextmenu', function (e) {
+  var target = e.target;
+  if (!target) {
+    e.preventDefault();
+    return;
+  }
+  if (target.closest && target.closest('input, textarea, pre, code, .xterm, .el-table')) {
+    return;
+  }
+  var sel = window.getSelection ? window.getSelection().toString() : '';
+  if (sel && sel.length > 0) {
+    return;
+  }
+  e.preventDefault();
+});
+`
+
+func openDesktopWindow(url string, onReady func(webview2.WebView), onBeforeQuit func()) error {
 	webviewDataPath := filepath.Join(resolveDataDir(), "webview2")
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,
 		DataPath:  webviewDataPath,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "Multi-Server Monitor",
-			Width:  1240,
-			Height: 800,
+			Title:  windowTitleMain,
+			Width:  1280,
+			Height: 820,
 			Center: true,
 		},
 	})
 	if w == nil {
-		return launchEdgeAppFallback(url, onReady, onBeforeQuit)
+		return launchEdgeAppFallback(url, nil, onBeforeQuit)
 	}
 	defer w.Destroy()
 
-	w.SetSize(1240, 800, webview2.HintNone)
+	applyNativeWindowStyle(uintptr(w.Window()), resolveIconPath())
+
+	w.SetSize(1280, 820, webview2.HintNone)
 	w.SetSize(980, 640, webview2.HintMin)
-	w.Navigate(url)
+	w.Init(windowsDesktopInitScript)
+	w.SetHtml(desktopSplashHTML)
 
 	if onReady != nil {
-		go onReady()
+		go onReady(w)
 	}
 
 	w.Run()
@@ -63,14 +174,16 @@ func launchEdgeAppFallback(url string, onReady func(), onBeforeQuit func()) erro
 		}
 	}
 	if edgeExe == "" {
-		return fmt.Errorf("未检测到 WebView2 Runtime 或 Microsoft Edge，请访问浏览器: %s", url)
+		return fmt.Errorf("未检测到 WebView2 Runtime 或 Microsoft Edge，请手动打开浏览器访问: %s", url)
 	}
+
+	waitForBackendHealth(targetPort, 8*time.Second)
 
 	userDataDir := filepath.Join(resolveDataDir(), "edge-profile")
 	cmd := exec.Command(edgeExe,
 		"--app="+url,
 		"--user-data-dir="+userDataDir,
-		"--window-size=1240,800",
+		"--window-size=1280,820",
 		"--no-first-run",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}

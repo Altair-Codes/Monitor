@@ -56,6 +56,13 @@
   --el-color-primary-light-9: #e8f3ff;
   --el-color-primary-dark-2: #005bb5;
   --el-border-radius-base: 8px;
+
+  /* 桌面平台顶部安全区（macOS 预留交通灯 88px，Windows / 浏览器紧凑 20px） */
+  --topbar-padding-left: 20px;
+}
+
+:root[data-platform="macos"] {
+  --topbar-padding-left: 88px;
 }
 
 ::selection {
