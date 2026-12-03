@@ -142,16 +142,43 @@ const actionLabel = computed(() => {
     case 'start': return '启动容器'
     case 'restart': return '重启容器'
     case 'stop': return '停止容器'
+    case 'batch_start': return '批量启动容器'
+    case 'batch_restart': return '批量重启容器'
+    case 'batch_stop': return '批量停止容器'
+    case 'compose_start': return '启动编排栈'
+    case 'compose_restart': return '重启编排栈'
+    case 'compose_stop': return '停止编排栈'
     case 'delete': return '彻底删除'
     case 'prune': return '清理悬空镜像'
+    case 'prune_volumes': return '清理未使用数据卷'
+    case 'remove_volume': return '删除数据卷'
+    case 'remove_network': return '删除网络'
     case 'backup': return '执行备份任务'
     default: return '操作'
   }
 })
 
 const tagType = computed(() => {
-  if (props.isDangerous || props.actionType === 'delete' || props.actionType === 'prune') return 'danger'
-  if (props.actionType === 'stop' || props.actionType === 'restart') return 'warning'
+  if (
+    props.isDangerous ||
+    props.actionType === 'delete' ||
+    props.actionType === 'prune' ||
+    props.actionType === 'prune_volumes' ||
+    props.actionType === 'remove_volume' ||
+    props.actionType === 'remove_network'
+  ) {
+    return 'danger'
+  }
+  if (
+    props.actionType === 'stop' ||
+    props.actionType === 'restart' ||
+    props.actionType === 'batch_stop' ||
+    props.actionType === 'batch_restart' ||
+    props.actionType === 'compose_stop' ||
+    props.actionType === 'compose_restart'
+  ) {
+    return 'warning'
+  }
   return 'primary'
 })
 

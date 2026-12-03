@@ -79,6 +79,45 @@
         <button
           type="button"
           class="nav-item"
+          :class="{ active: activeTab === 'compose' }"
+          @click="activeTab = 'compose'"
+        >
+          <AppIcon name="layers" :size="16" />
+          <span class="nav-label">Compose 编排栈</span>
+          <span v-if="composeStacks.length > 0" class="nav-badge tabular-nums">
+            {{ composeStacks.length }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'volumes' }"
+          @click="activeTab = 'volumes'"
+        >
+          <AppIcon name="volume" :size="16" />
+          <span class="nav-label">数据卷管理</span>
+          <span v-if="volumes.length > 0" class="nav-badge tabular-nums">
+            {{ volumes.length }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'networks' }"
+          @click="activeTab = 'networks'"
+        >
+          <AppIcon name="network" :size="16" />
+          <span class="nav-label">网络管理</span>
+          <span v-if="networks.length > 0" class="nav-badge tabular-nums">
+            {{ networks.length }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
           :class="{ active: activeTab === 'middlewares' }"
           @click="activeTab = 'middlewares'"
         >
@@ -235,6 +274,15 @@
 
                 <el-button
                   size="small"
+                  type="primary"
+                  class="apple-btn primary-btn"
+                  @click="openCreateContainerModal()"
+                >
+                  + 新建容器
+                </el-button>
+
+                <el-button
+                  size="small"
                   class="apple-btn"
                   :icon="Refresh"
                   :loading="containersLoading"
@@ -242,6 +290,20 @@
                 >
                   刷新
                 </el-button>
+              </div>
+            </div>
+
+            <!-- 批量容器运维操作栏 -->
+            <div v-if="selectedContainerIds.length > 0" class="batch-action-bar tabular-nums">
+              <div class="batch-left">
+                <span class="batch-count">已选中 <strong>{{ selectedContainerIds.length }}</strong> 个容器</span>
+                <el-button size="small" link type="primary" @click="selectAllFilteredContainers">全选当前列表</el-button>
+                <el-button size="small" link @click="clearContainerSelection">清空选择</el-button>
+              </div>
+              <div class="batch-right">
+                <el-button size="small" type="success" plain @click="triggerBatchContainers('start')">批量启动</el-button>
+                <el-button size="small" type="warning" plain @click="triggerBatchContainers('restart')">批量重启</el-button>
+                <el-button size="small" type="danger" plain @click="triggerBatchContainers('stop')">批量停止</el-button>
               </div>
             </div>
 
@@ -259,10 +321,16 @@
                 v-for="c in filteredContainers"
                 :key="c.id"
                 class="container-card"
-                :class="{ stopped: c.state !== 'running' }"
+                :class="{ stopped: c.state !== 'running', selected: isContainerSelected(c.id) }"
               >
                 <div class="c-card-header">
                   <div class="c-title-box min-w-0-safe">
+                    <el-checkbox
+                      :model-value="isContainerSelected(c.id)"
+                      size="small"
+                      @change="(checked: any) => toggleContainerSelection(c.id, Boolean(checked))"
+                      @click.stop
+                    />
                     <span class="c-status-dot" :class="c.state === 'running' ? 'ok' : 'muted'"></span>
                     <span class="c-name" :title="c.names">{{ c.names }}</span>
                   </div>
@@ -364,6 +432,21 @@
                     >
                       日志
                     </el-button>
+                    <el-button
+                      v-if="c.state === 'running'"
+                      size="small"
+                      plain
+                      @click="openContainerExec(c)"
+                    >
+                      终端
+                    </el-button>
+                    <el-button
+                      size="small"
+                      plain
+                      @click="openContainerInspect(c)"
+                    >
+                      详情
+                    </el-button>
                   </div>
                   <el-button
                     size="small"
@@ -379,13 +462,21 @@
 
             <!-- 表格视图 -->
             <div v-else class="surface-box table-wrap">
-              <el-table :data="filteredContainers" style="width: 100%;" stripe>
-                <el-table-column prop="names" label="容器名称" min-width="160" show-overflow-tooltip>
+              <el-table
+                ref="containerTableRef"
+                :data="filteredContainers"
+                style="width: 100%;"
+                stripe
+                row-key="id"
+                @selection-change="handleContainerTableSelection"
+              >
+                <el-table-column type="selection" width="44" />
+                <el-table-column prop="names" label="容器名称" min-width="155" show-overflow-tooltip>
                   <template #default="{ row }">
                     <span class="container-name-text">{{ row.names }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="image" label="镜像" min-width="230" show-overflow-tooltip>
+                <el-table-column prop="image" label="镜像" min-width="220" show-overflow-tooltip>
                   <template #default="{ row }">
                     <div class="table-image-cell">
                       <span class="image-link mono-val" @click="jumpToContainerImage(row.image)">{{ row.image }}</span>
@@ -399,34 +490,34 @@
                     </div>
                   </template>
                 </el-table-column>
-                <el-table-column prop="state" label="状态" width="100">
+                <el-table-column prop="state" label="状态" width="96">
                   <template #default="{ row }">
                     <span class="state-pill" :class="row.state === 'running' ? 'ok' : 'muted'">
                       {{ row.state }}
                     </span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="cpuPerc" label="CPU" width="90">
+                <el-table-column prop="cpuPerc" label="CPU" width="84">
                   <template #default="{ row }">
                     <span class="tabular-nums" style="font-weight: 600; color: var(--accent-primary);">{{ row.cpuPerc || '-' }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="memUsage" label="内存占用" min-width="140" show-overflow-tooltip>
+                <el-table-column prop="memUsage" label="内存占用" min-width="136" show-overflow-tooltip>
                   <template #default="{ row }">
                     <span class="tabular-nums">{{ row.memUsage || '-' }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="ports" label="端口映射" min-width="170" show-overflow-tooltip>
+                <el-table-column prop="ports" label="端口映射" min-width="155" show-overflow-tooltip>
                   <template #default="{ row }">
                     <span class="mono-val">{{ row.ports || '-' }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column prop="runningFor" label="运行时间" width="130" show-overflow-tooltip>
+                <el-table-column prop="runningFor" label="运行时间" width="120" show-overflow-tooltip>
                   <template #default="{ row }">
                     <span>{{ formatDockerRelativeTime(row.runningFor || row.status) }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="运维操作" width="250" fixed="right">
+                <el-table-column label="运维操作" width="356" fixed="right">
                   <template #default="{ row }">
                     <div class="action-buttons">
                       <el-button
@@ -458,6 +549,17 @@
                       <el-button size="small" type="primary" plain @click="openLogs(row)">
                         日志
                       </el-button>
+                      <el-button
+                        size="small"
+                        plain
+                        :disabled="row.state !== 'running'"
+                        @click="openContainerExec(row)"
+                      >
+                        终端
+                      </el-button>
+                      <el-button size="small" plain @click="openContainerInspect(row)">
+                        详情
+                      </el-button>
                       <el-button size="small" type="danger" plain @click="triggerContainerAction('delete', row)">
                         删除
                       </el-button>
@@ -474,7 +576,7 @@
           <div class="panel-header">
             <div>
               <h1 class="panel-title">Docker 镜像仓库</h1>
-              <p class="panel-subtitle">查看本地全部镜像、关联运行容器，支持导出备份与安全清理</p>
+              <p class="panel-subtitle">查看本地全部镜像、智能标注版本血缘，支持拉取、部署、回滚与安全清理</p>
             </div>
           </div>
 
@@ -516,6 +618,9 @@
             </div>
 
             <div class="view-controls">
+              <el-button size="small" type="primary" class="apple-btn primary-btn" @click="openPullImageModal">
+                拉取镜像
+              </el-button>
               <el-button size="small" type="danger" plain @click="triggerPruneImages">
                 清理悬空镜像
               </el-button>
@@ -594,7 +699,7 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="260" fixed="right">
+              <el-table-column label="操作" width="320" fixed="right">
                 <template #default="{ row }">
                   <div class="action-buttons">
                     <el-button
@@ -605,6 +710,15 @@
                       @click="openRollbackModal(row)"
                     >
                       还原此镜像
+                    </el-button>
+                    <el-button
+                      v-if="row.repository && row.repository !== '<none>' && row.tag && row.tag !== '<none>'"
+                      size="small"
+                      type="success"
+                      plain
+                      @click="openCreateContainerModal(getImageTargetRef(row))"
+                    >
+                      部署
                     </el-button>
                     <el-button size="small" type="primary" plain @click="openSaveImageModal(row)">
                       导出
@@ -624,6 +738,364 @@
               </el-table-column>
             </el-table>
           </div>
+        </section>
+
+        <!-- 3.2 Compose 编排栈管理 -->
+        <section v-show="activeTab === 'compose'" class="panel-section">
+          <div class="panel-header">
+            <div>
+              <h1 class="panel-title">Compose 编排栈</h1>
+              <p class="panel-subtitle">按 Docker Compose 项目自动聚合服务容器组，支持项目级启停、重启与日志直达</p>
+            </div>
+          </div>
+
+          <div v-if="!isDockerInstalled" class="no-docker-card">
+            <div class="no-docker-icon"><AppIcon name="layers" :size="36" /></div>
+            <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
+          </div>
+
+          <template v-else>
+            <div class="action-bar">
+              <div class="filter-chips">
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: composeStatusFilter === 'all' }"
+                  @click="composeStatusFilter = 'all'"
+                >
+                  全部项目 ({{ composeStacks.length }})
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: composeStatusFilter === 'running' }"
+                  @click="composeStatusFilter = 'running'"
+                >
+                  <span class="mini-dot ok"></span> 全部运行 ({{ composeRunningCount }})
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: composeStatusFilter === 'partial' }"
+                  @click="composeStatusFilter = 'partial'"
+                >
+                  部分运行 ({{ composePartialCount }})
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: composeStatusFilter === 'stopped' }"
+                  @click="composeStatusFilter = 'stopped'"
+                >
+                  已停止 ({{ composeStoppedCount }})
+                </button>
+              </div>
+
+              <div class="center-search">
+                <el-input v-model="composeSearch" size="small" placeholder="搜索 Compose 项目名或服务..." clearable />
+              </div>
+
+              <div class="view-controls">
+                <el-button size="small" class="apple-btn" :icon="Refresh" :loading="composeLoading" @click="fetchComposeStacks">
+                  刷新编排栈
+                </el-button>
+              </div>
+            </div>
+
+            <div v-if="composeLoading && composeStacks.length === 0" class="surface-box">
+              <el-skeleton :rows="5" animated />
+            </div>
+
+            <div v-else-if="filteredComposeStacks.length === 0" class="empty-panel-box">
+              <el-empty description="未检测到由 Docker Compose 编排管理的容器项目" />
+            </div>
+
+            <div v-else class="compose-stack-list">
+              <article v-for="stack in filteredComposeStacks" :key="stack.project" class="compose-card">
+                <div class="compose-card-header">
+                  <div class="compose-title-group min-w-0-safe">
+                    <AppIcon name="layers" :size="18" class="compose-icon" />
+                    <h2 class="compose-name">{{ stack.project }}</h2>
+                    <span
+                      class="state-pill tabular-nums"
+                      :class="stack.status === 'running' ? 'ok' : (stack.status === 'partial' ? 'warn' : 'muted')"
+                    >
+                      {{ stack.status === 'running' ? '全部运行中' : (stack.status === 'partial' ? '部分运行' : '已停止') }}
+                      ({{ stack.runningServices }}/{{ stack.totalServices }})
+                    </span>
+                  </div>
+
+                  <div class="compose-actions">
+                    <el-button
+                      size="small"
+                      type="success"
+                      plain
+                      :disabled="stack.runningServices === stack.totalServices"
+                      @click="triggerComposeAction(stack, 'start')"
+                    >
+                      全部启动
+                    </el-button>
+                    <el-button size="small" type="warning" plain @click="triggerComposeAction(stack, 'restart')">
+                      全部重启
+                    </el-button>
+                    <el-button
+                      size="small"
+                      type="danger"
+                      plain
+                      :disabled="stack.runningServices === 0"
+                      @click="triggerComposeAction(stack, 'stop')"
+                    >
+                      全部停止
+                    </el-button>
+                  </div>
+                </div>
+
+                <div v-if="stack.workingDir || stack.configFiles" class="compose-paths mono-val">
+                  <span v-if="stack.workingDir">目录: {{ stack.workingDir }}</span>
+                  <span v-if="stack.configFiles">配置: {{ stack.configFiles }}</span>
+                </div>
+
+                <el-table :data="stack.services" size="small" stripe style="width: 100%; margin-top: 10px;">
+                  <el-table-column prop="service" label="服务名" width="150">
+                    <template #default="{ row }">
+                      <span class="mono-val" style="font-weight: 600;">{{ row.service || '-' }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="name" label="容器实例" min-width="170" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="mono-val">{{ row.name }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="image" label="镜像" min-width="210" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="image-link mono-val" @click="jumpToContainerImage(row.image)">{{ row.image }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="state" label="状态" width="96">
+                    <template #default="{ row }">
+                      <span class="state-pill" :class="row.state === 'running' ? 'ok' : 'muted'">{{ row.state }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="快捷操作" width="200" fixed="right">
+                    <template #default="{ row }">
+                      <div class="action-buttons">
+                        <el-button size="small" type="primary" plain @click="openLogsById(row.id, row.name)">日志</el-button>
+                        <el-button
+                          size="small"
+                          plain
+                          :disabled="row.state !== 'running'"
+                          @click="openExecById(row.id, row.name)"
+                        >
+                          终端
+                        </el-button>
+                        <el-button size="small" plain @click="openInspectById(row.id, row.name)">详情</el-button>
+                      </div>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </article>
+            </div>
+          </template>
+        </section>
+
+        <!-- 3.3 数据卷管理 (Volumes) -->
+        <section v-show="activeTab === 'volumes'" class="panel-section">
+          <div class="panel-header">
+            <div>
+              <h1 class="panel-title">数据卷管理 (Volumes)</h1>
+              <p class="panel-subtitle">检查持久化存储卷挂载归属，禁止删除正在挂载的数据卷并强制双重确认清理</p>
+            </div>
+          </div>
+
+          <div v-if="!isDockerInstalled" class="no-docker-card">
+            <div class="no-docker-icon"><AppIcon name="volume" :size="36" /></div>
+            <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
+          </div>
+
+          <template v-else>
+            <div class="action-bar">
+              <div class="filter-chips">
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: volumeFilter === 'all' }"
+                  @click="volumeFilter = 'all'"
+                >
+                  全部数据卷 ({{ volumes.length }})
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: volumeFilter === 'used' }"
+                  @click="volumeFilter = 'used'"
+                >
+                  <span class="mini-dot ok"></span> 使用中 ({{ usedVolumeCount }})
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn tabular-nums"
+                  :class="{ active: volumeFilter === 'unused' }"
+                  @click="volumeFilter = 'unused'"
+                >
+                  <span class="mini-dot muted"></span> 未使用 ({{ unusedVolumeCount }})
+                </button>
+              </div>
+
+              <div class="center-search">
+                <el-input v-model="volumeSearch" size="small" placeholder="搜索卷名称或挂载路径..." clearable />
+              </div>
+
+              <div class="view-controls">
+                <el-button size="small" type="danger" plain :disabled="unusedVolumeCount === 0" @click="triggerPruneVolumes">
+                  清理未使用卷
+                </el-button>
+                <el-button size="small" class="apple-btn" :icon="Refresh" :loading="volumesLoading" @click="fetchVolumes">
+                  刷新数据卷
+                </el-button>
+              </div>
+            </div>
+
+            <div class="surface-box table-wrap">
+              <el-table :data="filteredVolumes" v-loading="volumesLoading" stripe style="width: 100%;">
+                <el-table-column prop="name" label="数据卷名称" min-width="220" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <span class="mono-val" style="font-weight: 600;">{{ row.name }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="driver" label="驱动" width="90">
+                  <template #default="{ row }">
+                    <span class="pill-gray">{{ row.driver || 'local' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="mountpoint" label="宿主机挂载路径" min-width="280" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <span class="mono-val">{{ row.mountpoint || '-' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="关联容器" min-width="190">
+                  <template #default="{ row }">
+                    <div v-if="row.usedBy && row.usedBy.length > 0" class="image-containers-cell">
+                      <span v-for="cname in row.usedBy.slice(0, 3)" :key="cname" class="pill-ok">{{ cname }}</span>
+                      <span v-if="row.usedBy.length > 3" class="pill-gray tabular-nums">+{{ row.usedBy.length - 3 }}</span>
+                    </div>
+                    <span v-else class="font-muted">未使用</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="110" fixed="right">
+                  <template #default="{ row }">
+                    <el-button
+                      size="small"
+                      type="danger"
+                      plain
+                      :disabled="row.inUse"
+                      :title="row.inUse ? `正被容器 [${row.usedBy.join(', ')}] 挂载，禁止删除` : '删除该未使用数据卷'"
+                      @click="triggerDeleteVolume(row)"
+                    >
+                      删除
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </template>
+        </section>
+
+        <!-- 3.4 网络管理 (Networks) -->
+        <section v-show="activeTab === 'networks'" class="panel-section">
+          <div class="panel-header">
+            <div>
+              <h1 class="panel-title">网络管理 (Networks)</h1>
+              <p class="panel-subtitle">查看虚拟子网、网关配置与容器连接拓扑，支持创建与安全清理自定义网络</p>
+            </div>
+          </div>
+
+          <div v-if="!isDockerInstalled" class="no-docker-card">
+            <div class="no-docker-icon"><AppIcon name="network" :size="36" /></div>
+            <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
+          </div>
+
+          <template v-else>
+            <div class="action-bar">
+              <div class="filter-chips">
+                <span class="count-badge tabular-nums">共 {{ networks.length }} 个 Docker 网络</span>
+              </div>
+
+              <div class="center-search">
+                <el-input v-model="networkSearch" size="small" placeholder="搜索网络名称、子网或接入容器..." clearable />
+              </div>
+
+              <div class="view-controls">
+                <el-button size="small" type="primary" class="apple-btn primary-btn" @click="openCreateNetworkModal">
+                  + 新建网络
+                </el-button>
+                <el-button size="small" class="apple-btn" :icon="Refresh" :loading="networksLoading" @click="fetchNetworks">
+                  刷新网络
+                </el-button>
+              </div>
+            </div>
+
+            <div class="surface-box table-wrap">
+              <el-table :data="filteredNetworks" v-loading="networksLoading" stripe style="width: 100%;">
+                <el-table-column prop="name" label="网络名称" min-width="190" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <div class="tag-cell-box">
+                      <span class="mono-val" style="font-weight: 600;">{{ row.name }}</span>
+                      <span v-if="row.isSystem" class="pill-gray">系统内置</span>
+                      <span v-if="row.internal" class="pill-warn">Internal</span>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="driver" label="驱动" width="96">
+                  <template #default="{ row }">
+                    <span class="pill-gray">{{ row.driver || '-' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="scope" label="作用域" width="84" />
+                <el-table-column label="子网 / 网关" min-width="200">
+                  <template #default="{ row }">
+                    <div v-if="row.subnet || row.gateway" class="mono-val tabular-nums">
+                      <div>{{ row.subnet || '-' }}</div>
+                      <div v-if="row.gateway" style="font-size: 11px; color: var(--ink-muted);">GW: {{ row.gateway }}</div>
+                    </div>
+                    <span v-else class="font-muted">-</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="已接入容器" min-width="220">
+                  <template #default="{ row }">
+                    <div v-if="row.containers && row.containers.length > 0" class="image-containers-cell">
+                      <span v-for="cname in row.containers.slice(0, 3)" :key="cname" class="pill-ok">{{ cname }}</span>
+                      <span
+                        v-if="row.containers.length > 3"
+                        class="pill-gray tabular-nums"
+                        :title="row.containers.join(', ')"
+                      >
+                        +{{ row.containers.length - 3 }}
+                      </span>
+                    </div>
+                    <span v-else class="font-muted">无接入容器</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="110" fixed="right">
+                  <template #default="{ row }">
+                    <el-button
+                      size="small"
+                      type="danger"
+                      plain
+                      :disabled="row.isSystem || row.containerCount > 0"
+                      :title="
+                        row.isSystem
+                          ? '系统内置网络禁止删除'
+                          : (row.containerCount > 0 ? `仍有 ${row.containerCount} 个容器接入，禁止删除` : '删除该自定义网络')
+                      "
+                      @click="triggerDeleteNetwork(row)"
+                    >
+                      删除
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </template>
         </section>
 
         <!-- 4. 数据库与中间件智能雷达 -->
@@ -1036,6 +1508,103 @@
       </template>
     </el-dialog>
 
+    <!-- 拉取远程 Docker 镜像弹窗 -->
+    <el-dialog v-model="showPullImageDialog" title="拉取远程 Docker 镜像 (docker pull)" width="560px" destroy-on-close>
+      <el-form label-width="96px">
+        <el-form-item label="镜像地址" required>
+          <el-input
+            v-model="pullImageRef"
+            placeholder="例如: nginx:1.25-alpine 或 harbor.example.com/app:v1.0"
+            clearable
+            :disabled="pullImageLoading"
+          />
+        </el-form-item>
+      </el-form>
+      <div v-if="pullImageOutput" class="pull-output-wrap">
+        <div class="pull-output-title">拉取日志输出</div>
+        <pre class="cmd-preview-code">{{ pullImageOutput }}</pre>
+      </div>
+      <template #footer>
+        <span class="dialog-footer">
+          <el-button class="apple-btn" :disabled="pullImageLoading" @click="showPullImageDialog = false">关闭</el-button>
+          <el-button
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="pullImageLoading"
+            :disabled="!pullImageRef.trim()"
+            @click="handleExecutePullImage"
+          >
+            开始拉取
+          </el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <!-- 创建自定义 Docker 网络弹窗 -->
+    <el-dialog v-model="showCreateNetworkDialog" title="新建 Docker 网络" width="520px" destroy-on-close>
+      <el-form label-width="100px">
+        <el-form-item label="网络名称" required>
+          <el-input v-model="createNetworkForm.name" placeholder="例如: app-internal-net" clearable />
+        </el-form-item>
+        <el-form-item label="网络驱动">
+          <el-select v-model="createNetworkForm.driver" style="width: 100%;">
+            <el-option label="bridge (单机桥接 · 常用)" value="bridge" />
+            <el-option label="overlay (跨主机 Swarm)" value="overlay" />
+            <el-option label="macvlan (直通物理网卡)" value="macvlan" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="子网网段">
+          <el-input v-model="createNetworkForm.subnet" placeholder="可选，例如 172.28.0.0/16" clearable />
+        </el-form-item>
+        <el-form-item label="默认网关">
+          <el-input v-model="createNetworkForm.gateway" placeholder="可选，例如 172.28.0.1" clearable />
+        </el-form-item>
+        <el-form-item label="纯内部网络">
+          <el-switch v-model="createNetworkForm.internal" />
+          <span style="margin-left: 10px; font-size: 12px; color: var(--ink-muted);">禁止容器主动访问宿主机外部网络</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <span class="dialog-footer">
+          <el-button class="apple-btn" :disabled="createNetworkLoading" @click="showCreateNetworkDialog = false">取消</el-button>
+          <el-button
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="createNetworkLoading"
+            :disabled="!createNetworkForm.name.trim()"
+            @click="handleExecuteCreateNetwork"
+          >
+            确认创建
+          </el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <!-- 容器配置全量详情抽屉 (docker inspect) -->
+    <ContainerInspectDrawer
+      v-model="showInspectDrawer"
+      :server-id="serverId"
+      :container-id="inspectTargetId"
+      :container-name="inspectTargetName"
+    />
+
+    <!-- 容器内部交互式终端弹窗 (docker exec -it) -->
+    <ContainerExecModal
+      v-model="showExecModal"
+      :server-id="serverId"
+      :container-id="execTargetId"
+      :container-name="execTargetName"
+    />
+
+    <!-- 可视化创建 / 部署容器弹窗 -->
+    <ContainerCreateModal
+      v-model="showCreateContainerDialog"
+      :server-id="serverId"
+      :default-image="createContainerDefaultImage"
+      :networks="networks"
+      @created="handleContainerCreated"
+    />
+
     <!-- 版本与热更新中心 -->
     <UpdateModal v-model="showUpdateModal" @updated="silentCheckUpdate" />
   </div>
@@ -1054,13 +1623,23 @@ import {
   stopContainer,
   restartContainer,
   removeContainer,
+  batchOperateContainers,
   getMiddlewares,
   getImages,
   removeImage,
   pruneImages,
   saveImage,
+  pullImage,
   previewContainerRollback,
   rollbackContainer,
+  getComposeStacks,
+  operateComposeStack,
+  getDockerVolumes,
+  removeDockerVolume,
+  pruneDockerVolumes,
+  getDockerNetworks,
+  createDockerNetwork,
+  removeDockerNetwork,
   getBackups,
   executeBackup,
   checkHealth,
@@ -1070,11 +1649,17 @@ import {
   MiddlewareItem,
   ImageItem,
   RollbackPreview,
+  ComposeStackInfo,
+  VolumeInfo,
+  NetworkInfo,
   BackupReport
 } from '../api'
 import MetricCard from '../components/MetricCard.vue'
 import SshTerminal from '../components/SshTerminal.vue'
 import ContainerLogs from '../components/ContainerLogs.vue'
+import ContainerInspectDrawer from '../components/ContainerInspectDrawer.vue'
+import ContainerExecModal from '../components/ContainerExecModal.vue'
+import ContainerCreateModal from '../components/ContainerCreateModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import NginxConfigDrawer from '../components/NginxConfigDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
@@ -1105,7 +1690,32 @@ const serverStore = useServerStore()
 const serverId = computed(() => route.params.id as string)
 const currentServer = computed(() => serverStore.servers.find(s => s.id === serverId.value))
 
-const activeTab = ref('metrics')
+const VALID_DETAIL_TABS = new Set([
+  'metrics',
+  'containers',
+  'images',
+  'compose',
+  'volumes',
+  'networks',
+  'middlewares',
+  'backups',
+  'terminal'
+])
+const resolveQueryTab = (q: any): string => {
+  const raw = typeof q === 'string' ? q : ''
+  return VALID_DETAIL_TABS.has(raw) ? raw : 'metrics'
+}
+
+const activeTab = ref(resolveQueryTab(route.query.tab))
+watch(
+  () => route.query.tab,
+  (q) => {
+    const resolved = resolveQueryTab(q)
+    if (q && VALID_DETAIL_TABS.has(resolved)) {
+      activeTab.value = resolved
+    }
+  }
+)
 const refreshInterval = ref(5)
 let pollTimer: any = null
 let isFetchingContainers = false
@@ -1165,11 +1775,52 @@ const rollbackPreview = ref<RollbackPreview | null>(null)
 const rollbackPreviewLoading = ref(false)
 const rollbackExecuting = ref(false)
 
-// 镜像备份
+// 镜像备份与拉取
 const showSaveImageDialog = ref(false)
 const savingImage = ref<ImageItem | null>(null)
 const saveImageTargetPath = ref('')
 const savingImageLoading = ref(false)
+
+const showPullImageDialog = ref(false)
+const pullImageRef = ref('')
+const pullImageLoading = ref(false)
+const pullImageOutput = ref('')
+
+// 容器多选批量运维 + Exec 终端 + Inspect 详情 + 新建容器
+const selectedContainerIds = ref<string[]>([])
+const containerTableRef = ref<any>(null)
+const showInspectDrawer = ref(false)
+const inspectTargetId = ref('')
+const inspectTargetName = ref('')
+const showExecModal = ref(false)
+const execTargetId = ref('')
+const execTargetName = ref('')
+const showCreateContainerDialog = ref(false)
+const createContainerDefaultImage = ref('')
+
+// Compose 编排栈 / Volumes 数据卷 / Networks 网络
+const composeStacks = ref<ComposeStackInfo[]>([])
+const composeLoading = ref(false)
+const composeSearch = ref('')
+const composeStatusFilter = ref<'all' | 'running' | 'partial' | 'stopped'>('all')
+
+const volumes = ref<VolumeInfo[]>([])
+const volumesLoading = ref(false)
+const volumeFilter = ref<'all' | 'used' | 'unused'>('all')
+const volumeSearch = ref('')
+
+const networks = ref<NetworkInfo[]>([])
+const networksLoading = ref(false)
+const networkSearch = ref('')
+const showCreateNetworkDialog = ref(false)
+const createNetworkLoading = ref(false)
+const createNetworkForm = ref({
+  name: '',
+  driver: 'bridge',
+  subnet: '',
+  gateway: '',
+  internal: false
+})
 
 const runningContainerCount = computed(() => {
   return containers.value.filter(c => c.state === 'running').length
@@ -1757,11 +2408,371 @@ const refreshAllData = async () => {
     await fetchMiddlewares()
   } else if (activeTab.value === 'images') {
     await fetchImages()
+  } else if (activeTab.value === 'compose') {
+    await fetchComposeStacks()
+  } else if (activeTab.value === 'volumes') {
+    await fetchVolumes()
+  } else if (activeTab.value === 'networks') {
+    await fetchNetworks()
   } else if (activeTab.value === 'backups') {
     await fetchBackups()
   }
   loading.value = false
   ElMessage.success('最新数据已刷新')
+}
+
+// 批量选择与容器高级运维动作
+const isContainerSelected = (cid: string) => selectedContainerIds.value.includes(cid)
+
+const toggleContainerSelection = (cid: string, checked: boolean) => {
+  if (checked) {
+    if (!selectedContainerIds.value.includes(cid)) {
+      selectedContainerIds.value = [...selectedContainerIds.value, cid]
+    }
+  } else {
+    selectedContainerIds.value = selectedContainerIds.value.filter(id => id !== cid)
+  }
+}
+
+const handleContainerTableSelection = (rows: ContainerItem[]) => {
+  selectedContainerIds.value = rows.map(r => r.id)
+}
+
+const selectAllFilteredContainers = () => {
+  selectedContainerIds.value = filteredContainers.value.map(c => c.id)
+  if (containerTableRef.value) {
+    filteredContainers.value.forEach(row => {
+      containerTableRef.value.toggleRowSelection(row, true)
+    })
+  }
+}
+
+const clearContainerSelection = () => {
+  selectedContainerIds.value = []
+  if (containerTableRef.value) {
+    containerTableRef.value.clearSelection()
+  }
+}
+
+const triggerBatchContainers = (action: 'start' | 'stop' | 'restart') => {
+  const ids = [...selectedContainerIds.value]
+  if (ids.length === 0) return
+  const actionMap = { start: '批量启动', restart: '批量重启', stop: '批量停止' }
+  confirmActionType.value = `batch_${action}`
+  confirmTitle.value = `${actionMap[action]}容器确认`
+  confirmTargetName.value = `共 ${ids.length} 个选中容器`
+  confirmIsDangerous.value = action === 'stop'
+  confirmRequireDouble.value = false
+  confirmKeyword.value = action === 'stop' ? 'STOP' : ''
+  confirmExtraWarning.value = ''
+  confirmMessage.value = `将对选中的 ${ids.length} 个容器并发执行「${actionMap[action]}」操作，请确认。`
+
+  pendingActionCallback = async () => {
+    const res: any = await batchOperateContainers(serverId.value, ids, action)
+    const data = res.data
+    if (data && data.failed > 0) {
+      ElMessage.warning(`批量操作完成：成功 ${data.succeeded} 个，失败 ${data.failed} 个`)
+    } else {
+      ElMessage.success(`已成功${actionMap[action]} ${ids.length} 个容器`)
+    }
+    clearContainerSelection()
+    await fetchContainers(true)
+  }
+  showConfirmModal.value = true
+}
+
+const openContainerInspect = (c: ContainerItem) => {
+  inspectTargetId.value = c.id
+  inspectTargetName.value = c.names
+  showInspectDrawer.value = true
+}
+
+const openInspectById = (id: string, name: string) => {
+  inspectTargetId.value = id
+  inspectTargetName.value = name
+  showInspectDrawer.value = true
+}
+
+const openContainerExec = (c: ContainerItem) => {
+  if (c.state !== 'running') {
+    ElMessage.warning('仅运行中的容器可打开交互式终端')
+    return
+  }
+  execTargetId.value = c.id
+  execTargetName.value = c.names
+  showExecModal.value = true
+}
+
+const openExecById = (id: string, name: string) => {
+  execTargetId.value = id
+  execTargetName.value = name
+  showExecModal.value = true
+}
+
+const openLogsById = (id: string, name: string) => {
+  logModalMode.value = 'docker'
+  activeContainer.value = {
+    id,
+    names: name,
+    image: '',
+    command: '',
+    createdAt: '',
+    runningFor: '',
+    ports: '',
+    state: 'running',
+    status: 'Up'
+  }
+  showLogsModal.value = true
+}
+
+const openCreateContainerModal = (defaultImg = '') => {
+  createContainerDefaultImage.value = defaultImg
+  if (networks.value.length === 0 && isDockerInstalled.value) {
+    fetchNetworks()
+  }
+  showCreateContainerDialog.value = true
+}
+
+const handleContainerCreated = async () => {
+  activeTab.value = 'containers'
+  await fetchContainers(true)
+  await fetchImages()
+}
+
+const openPullImageModal = () => {
+  pullImageRef.value = ''
+  pullImageOutput.value = ''
+  showPullImageDialog.value = true
+}
+
+const handleExecutePullImage = async () => {
+  const refStr = pullImageRef.value.trim()
+  if (!refStr) return
+  pullImageLoading.value = true
+  pullImageOutput.value = `正在执行 docker pull ${refStr}，请稍候...`
+  try {
+    const res: any = await pullImage(serverId.value, refStr)
+    pullImageOutput.value = res.output || '拉取完成'
+    ElMessage.success(`镜像 [${refStr}] 拉取成功`)
+    await fetchImages()
+  } catch (err: any) {
+    pullImageOutput.value = err.message || '拉取失败'
+    ElMessage.error(`拉取镜像失败: ${err.message}`)
+  } finally {
+    pullImageLoading.value = false
+  }
+}
+
+// Compose 编排栈管理
+const composeRunningCount = computed(() => composeStacks.value.filter(s => s.status === 'running').length)
+const composePartialCount = computed(() => composeStacks.value.filter(s => s.status === 'partial').length)
+const composeStoppedCount = computed(() => composeStacks.value.filter(s => s.status === 'stopped').length)
+
+const filteredComposeStacks = computed(() => {
+  let list = composeStacks.value
+  if (composeStatusFilter.value !== 'all') {
+    list = list.filter(s => s.status === composeStatusFilter.value)
+  }
+  const kw = composeSearch.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(s =>
+    s.project.toLowerCase().includes(kw) ||
+    s.services.some(svc => svc.name.toLowerCase().includes(kw) || svc.service.toLowerCase().includes(kw))
+  )
+})
+
+const fetchComposeStacks = async () => {
+  if (composeLoading.value || isUnmounted) return
+  composeLoading.value = true
+  try {
+    const res: any = await getComposeStacks(serverId.value)
+    if (isUnmounted) return
+    if (res.installed === false) {
+      composeStacks.value = []
+      return
+    }
+    composeStacks.value = res.data || []
+  } catch (err: any) {
+    if (!isUnmounted) ElMessage.error(`获取 Compose 编排栈失败: ${err.message}`)
+  } finally {
+    composeLoading.value = false
+  }
+}
+
+const triggerComposeAction = (stack: ComposeStackInfo, action: 'start' | 'stop' | 'restart') => {
+  const actionMap = { start: '全部启动', restart: '全部重启', stop: '全部停止' }
+  confirmActionType.value = `compose_${action}`
+  confirmTitle.value = `Compose 编排栈${actionMap[action]}`
+  confirmTargetName.value = `${stack.project} (${stack.totalServices} 个服务容器)`
+  confirmIsDangerous.value = action === 'stop'
+  confirmRequireDouble.value = false
+  confirmKeyword.value = action === 'stop' ? stack.project : ''
+  confirmExtraWarning.value = ''
+  confirmMessage.value = `将对该 Compose 项目下的全部 ${stack.totalServices} 个容器执行「${actionMap[action]}」。`
+
+  pendingActionCallback = async () => {
+    await operateComposeStack(serverId.value, stack.project, action)
+    ElMessage.success(`Compose 项目 [${stack.project}] ${actionMap[action]}成功`)
+    await fetchComposeStacks()
+    await fetchContainers(false)
+  }
+  showConfirmModal.value = true
+}
+
+// Volumes 数据卷管理
+const usedVolumeCount = computed(() => volumes.value.filter(v => v.inUse).length)
+const unusedVolumeCount = computed(() => volumes.value.filter(v => !v.inUse).length)
+
+const filteredVolumes = computed(() => {
+  let list = volumes.value
+  if (volumeFilter.value === 'used') list = list.filter(v => v.inUse)
+  else if (volumeFilter.value === 'unused') list = list.filter(v => !v.inUse)
+  const kw = volumeSearch.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(v =>
+    v.name.toLowerCase().includes(kw) ||
+    (v.mountpoint || '').toLowerCase().includes(kw)
+  )
+})
+
+const fetchVolumes = async () => {
+  if (volumesLoading.value || isUnmounted) return
+  volumesLoading.value = true
+  try {
+    const res: any = await getDockerVolumes(serverId.value)
+    if (isUnmounted) return
+    if (res.installed === false) {
+      volumes.value = []
+      return
+    }
+    volumes.value = res.data || []
+  } catch (err: any) {
+    if (!isUnmounted) ElMessage.error(`获取数据卷失败: ${err.message}`)
+  } finally {
+    volumesLoading.value = false
+  }
+}
+
+const triggerDeleteVolume = (vol: VolumeInfo) => {
+  if (vol.inUse) {
+    ElMessage.warning(`数据卷 [${vol.name}] 正被容器 [${vol.usedBy.join(', ')}] 挂载，禁止删除！`)
+    return
+  }
+  confirmActionType.value = 'remove_volume'
+  confirmTitle.value = '删除 Docker 数据卷（双重确认）'
+  confirmTargetName.value = vol.name
+  confirmKeyword.value = vol.name
+  confirmIsDangerous.value = true
+  confirmRequireDouble.value = true
+  confirmExtraWarning.value = '删除数据卷将永久清除该卷中持久化的所有文件，无法找回！'
+  confirmMessage.value = `驱动: ${vol.driver || 'local'} · 挂载路径: ${vol.mountpoint || '-'}`
+
+  pendingActionCallback = async () => {
+    await removeDockerVolume(serverId.value, vol.name)
+    ElMessage.success(`数据卷 [${vol.name}] 已安全删除`)
+    await fetchVolumes()
+  }
+  showConfirmModal.value = true
+}
+
+const triggerPruneVolumes = () => {
+  confirmActionType.value = 'prune_volumes'
+  confirmTitle.value = '清理所有未使用数据卷（双重确认）'
+  confirmTargetName.value = `预计清理 ${unusedVolumeCount.value} 个未被挂载的数据卷`
+  confirmKeyword.value = 'PRUNE'
+  confirmIsDangerous.value = true
+  confirmRequireDouble.value = true
+  confirmExtraWarning.value = '将执行 docker volume prune -f 永久删除所有未被任何容器挂载的本地数据卷！'
+  confirmMessage.value = '正在被容器使用的数据卷受保护不会被清理，但历史已删除容器遗留的数据卷将被清空。'
+
+  pendingActionCallback = async () => {
+    await pruneDockerVolumes(serverId.value)
+    ElMessage.success('未使用数据卷清理完成')
+    await fetchVolumes()
+  }
+  showConfirmModal.value = true
+}
+
+// Networks 网络管理
+const filteredNetworks = computed(() => {
+  const kw = networkSearch.value.trim().toLowerCase()
+  if (!kw) return networks.value
+  return networks.value.filter(n =>
+    n.name.toLowerCase().includes(kw) ||
+    (n.subnet || '').toLowerCase().includes(kw) ||
+    (n.containers || []).some(c => c.toLowerCase().includes(kw))
+  )
+})
+
+const fetchNetworks = async () => {
+  if (networksLoading.value || isUnmounted) return
+  networksLoading.value = true
+  try {
+    const res: any = await getDockerNetworks(serverId.value)
+    if (isUnmounted) return
+    if (res.installed === false) {
+      networks.value = []
+      return
+    }
+    networks.value = res.data || []
+  } catch (err: any) {
+    if (!isUnmounted) ElMessage.error(`获取网络列表失败: ${err.message}`)
+  } finally {
+    networksLoading.value = false
+  }
+}
+
+const openCreateNetworkModal = () => {
+  createNetworkForm.value = { name: '', driver: 'bridge', subnet: '', gateway: '', internal: false }
+  showCreateNetworkDialog.value = true
+}
+
+const handleExecuteCreateNetwork = async () => {
+  const name = createNetworkForm.value.name.trim()
+  if (!name) return
+  createNetworkLoading.value = true
+  try {
+    await createDockerNetwork(serverId.value, {
+      name,
+      driver: createNetworkForm.value.driver,
+      subnet: createNetworkForm.value.subnet.trim(),
+      gateway: createNetworkForm.value.gateway.trim(),
+      internal: createNetworkForm.value.internal
+    })
+    ElMessage.success(`网络 [${name}] 创建成功`)
+    showCreateNetworkDialog.value = false
+    await fetchNetworks()
+  } catch (err: any) {
+    ElMessage.error(`创建网络失败: ${err.message}`)
+  } finally {
+    createNetworkLoading.value = false
+  }
+}
+
+const triggerDeleteNetwork = (net: NetworkInfo) => {
+  if (net.isSystem) {
+    ElMessage.warning(`系统内置网络 [${net.name}] 禁止删除！`)
+    return
+  }
+  if (net.containerCount > 0) {
+    ElMessage.warning(`网络 [${net.name}] 仍有 ${net.containerCount} 个容器连接，禁止删除！`)
+    return
+  }
+  confirmActionType.value = 'remove_network'
+  confirmTitle.value = '删除 Docker 网络（双重确认）'
+  confirmTargetName.value = net.name
+  confirmKeyword.value = net.name
+  confirmIsDangerous.value = true
+  confirmRequireDouble.value = true
+  confirmExtraWarning.value = ''
+  confirmMessage.value = `将永久删除自定义网络 [${net.name}] (${net.driver})。`
+
+  pendingActionCallback = async () => {
+    await removeDockerNetwork(serverId.value, net.id || net.name)
+    ElMessage.success(`网络 [${net.name}] 已安全删除`)
+    await fetchNetworks()
+  }
+  showConfirmModal.value = true
 }
 
 const setupPolling = () => {
@@ -1991,6 +3002,12 @@ watch(activeTab, (tab) => {
     fetchMiddlewares()
   } else if (tab === 'images' && images.value.length === 0 && isDockerInstalled.value) {
     fetchImages()
+  } else if (tab === 'compose' && composeStacks.value.length === 0 && isDockerInstalled.value) {
+    fetchComposeStacks()
+  } else if (tab === 'volumes' && volumes.value.length === 0 && isDockerInstalled.value) {
+    fetchVolumes()
+  } else if (tab === 'networks' && networks.value.length === 0 && isDockerInstalled.value) {
+    fetchNetworks()
   } else if (tab === 'backups' && !backupReport.value) {
     fetchBackups()
   }
@@ -2003,8 +3020,14 @@ onMounted(async () => {
   await fetchContainers(true)
   if (isDockerInstalled.value && !isUnmounted) {
     fetchImages()
+    if (activeTab.value === 'compose') fetchComposeStacks()
+    if (activeTab.value === 'volumes') fetchVolumes()
+    if (activeTab.value === 'networks') fetchNetworks()
   }
   fetchMiddlewares()
+  if (activeTab.value === 'backups') {
+    fetchBackups()
+  }
   setupPolling()
 })
 
@@ -2610,15 +3633,21 @@ onBeforeUnmount(() => {
 .c-card-footer {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-end;
+  gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border-hairline);
 }
 
 .btn-group-left {
   display: flex;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: wrap;
+}
+
+.btn-group-left :deep(.el-button + .el-button),
+.action-buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .container-name-text {
@@ -3028,6 +4057,113 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm);
   max-height: 180px;
   overflow-y: auto;
+}
+
+/* 批量运维操作栏 */
+.batch-action-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--accent-primary-soft);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  border-radius: var(--radius-md);
+  padding: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.batch-left,
+.batch-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-count {
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.container-card.selected {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.14);
+}
+
+/* Compose 编排栈 */
+.compose-stack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.compose-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: 16px 18px;
+}
+
+.compose-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.compose-title-group {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.compose-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.compose-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.compose-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compose-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.state-pill.warn {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+}
+
+.count-badge {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.pull-output-wrap {
+  margin-top: 10px;
+}
+
+.pull-output-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  margin-bottom: 6px;
 }
 
 /* 响应式适配：窄屏自动切换为横向导航栏 */

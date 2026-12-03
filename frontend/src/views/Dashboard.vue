@@ -79,175 +79,661 @@
         </div>
       </div>
 
-      <!-- 主机网格 -->
-      <div v-else v-loading="loading" class="server-grid">
-        <article
-          v-for="s in serverStore.servers"
-          :key="s.id"
-          class="server-card"
-          @click="goToDetail(s.id)"
-        >
-          <!-- 头部：状态点 + 名称 + 地址 -->
-          <div class="card-header">
-            <div class="header-left min-w-0-safe">
-              <span
-                class="status-dot"
-                :class="{
-                  online: serverStatus[s.id]?.online,
-                  offline: serverStatus[s.id] && !serverStatus[s.id]?.online,
-                  checking: !serverStatus[s.id]
-                }"
-              />
-              <h2 class="server-name" :title="s.name">{{ s.name }}</h2>
-            </div>
-            <span class="host-pill tabular-nums">{{ s.host }}:{{ s.port }}</span>
-          </div>
-
-          <!-- 副信息 -->
-          <div class="server-meta-row">
-            <span class="meta-tag">
-              <AppIcon name="user" :size="13" />
-              {{ s.user }}
-            </span>
-            <span v-if="serverStatus[s.id]?.metrics?.os" class="meta-tag os-tag">
-              {{ serverStatus[s.id]?.metrics?.os }}
-            </span>
-            <span v-if="serverStatus[s.id]?.latency" class="meta-tag latency-tag tabular-nums">
-              <AppIcon name="activity" :size="12" />
-              {{ serverStatus[s.id]?.latency }}
-            </span>
-            <span v-else-if="serverStatus[s.id]?.online === false" class="meta-tag offline-tag">
-              连接离线
-            </span>
-          </div>
-
-          <!-- 去嵌套的轻量指标区块 -->
-          <div class="metrics-section">
-            <div class="metric-item">
-              <div class="metric-header">
-                <span class="metric-name">CPU 占用</span>
-                <span
-                  class="metric-val tabular-nums"
-                  :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0) }"
-                >
-                  {{ (serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0).toFixed(1) }}%
-                </span>
-              </div>
-              <div class="progress-track">
-                <div
-                  class="progress-bar"
-                  :style="{
-                    width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0))}%`,
-                    backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0)
-                  }"
-                />
-              </div>
-            </div>
-
-            <div class="metric-item">
-              <div class="metric-header">
-                <span class="metric-name">内存使用</span>
-                <span
-                  class="metric-val tabular-nums"
-                  :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0) }"
-                >
-                  {{ (serverStatus[s.id]?.metrics?.memory?.usagePercent || 0).toFixed(1) }}%
-                  <span v-if="serverStatus[s.id]?.metrics?.memory" class="sub-size">
-                    ({{ formatBytes(serverStatus[s.id]?.metrics?.memory?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.memory?.totalBytes || 0) }})
-                  </span>
-                </span>
-              </div>
-              <div class="progress-track">
-                <div
-                  class="progress-bar"
-                  :style="{
-                    width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0))}%`,
-                    backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0)
-                  }"
-                />
-              </div>
-            </div>
-
-            <div v-if="serverStatus[s.id]?.metrics?.disks?.length" class="metric-item">
-              <div class="metric-header">
-                <span class="metric-name">根磁盘 /</span>
-                <span
-                  class="metric-val tabular-nums"
-                  :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0) }"
-                >
-                  {{ (serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
-                  <span class="sub-size">
-                    ({{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.totalBytes || 0) }})
-                  </span>
-                </span>
-              </div>
-              <div class="progress-track">
-                <div
-                  class="progress-bar"
-                  :style="{
-                    width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0))}%`,
-                    backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0)
-                  }"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- 底部操作 -->
-          <div class="card-footer" @click.stop>
-            <div class="footer-badges">
-              <span
-                v-if="serverStatus[s.id]?.metrics?.dockerTotal !== undefined"
-                class="docker-capsule tabular-nums"
-                :class="serverStatus[s.id]?.metrics?.dockerRun > 0 ? 'docker-active' : 'docker-idle'"
+      <!-- 主机内容（非空时提供工具条 + 三模式切换） -->
+      <template v-else>
+        <!-- 大盘筛选与视图模式工具条 -->
+        <div class="dashboard-toolbar">
+          <div class="toolbar-filters">
+            <div class="filter-chips">
+              <button
+                type="button"
+                class="chip-btn tabular-nums"
+                :class="{ active: hostFilterStatus === 'all' }"
+                @click="hostFilterStatus = 'all'"
               >
-                <AppIcon name="container" :size="13" />
-                <template v-if="(serverStatus[s.id]?.metrics?.dockerImages ?? 0) > 0">
-                  容器 {{ serverStatus[s.id]?.metrics?.dockerRun }}/{{ serverStatus[s.id]?.metrics?.dockerTotal }} · 镜像 {{ serverStatus[s.id]?.metrics?.dockerImages }}
-                </template>
-                <template v-else>
-                  Docker {{ serverStatus[s.id]?.metrics?.dockerRun }} / {{ serverStatus[s.id]?.metrics?.dockerTotal }}
-                </template>
+                全部 ({{ serverStore.servers.length }})
+              </button>
+              <button
+                type="button"
+                class="chip-btn tabular-nums"
+                :class="{ active: hostFilterStatus === 'online' }"
+                @click="hostFilterStatus = 'online'"
+              >
+                <span class="mini-dot ok"></span> 在线 ({{ onlineCount }})
+              </button>
+              <button
+                type="button"
+                class="chip-btn tabular-nums"
+                :class="{ active: hostFilterStatus === 'offline' }"
+                @click="hostFilterStatus = 'offline'"
+              >
+                <span class="mini-dot danger"></span> 离线 ({{ offlineCount }})
+              </button>
+            </div>
+
+            <div class="search-input-wrap">
+              <el-input
+                v-model="hostSearch"
+                size="small"
+                placeholder="搜索主机名称、内网 IP 或系统..."
+                clearable
+              />
+            </div>
+          </div>
+
+          <div class="segmented-control" role="group" aria-label="大盘视图模式切换">
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: dashboardViewMode === 'cards' }"
+              title="卡片网格模式"
+              @click="setDashboardViewMode('cards')"
+            >
+              <AppIcon name="grid" :size="13" />
+              <span>卡片网格</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: dashboardViewMode === 'list' }"
+              title="紧凑运维列表"
+              @click="setDashboardViewMode('list')"
+            >
+              <AppIcon name="list" :size="13" />
+              <span>紧凑列表</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: dashboardViewMode === 'cockpit' }"
+              title="集群指挥舱（主从分栏）"
+              @click="setDashboardViewMode('cockpit')"
+            >
+              <AppIcon name="cockpit" :size="13" />
+              <span>集群指挥舱</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="filteredServers.length === 0" class="empty-filter-box">
+          <el-empty description="没有符合当前搜索或状态条件的主机" />
+        </div>
+
+        <!-- 模式 1：卡片网格视图 -->
+        <div v-else-if="dashboardViewMode === 'cards'" v-loading="loading" class="server-grid">
+          <article
+            v-for="s in filteredServers"
+            :key="s.id"
+            class="server-card"
+            @click="goToDetail(s.id)"
+          >
+            <!-- 头部：状态点 + 名称 + 地址 -->
+            <div class="card-header">
+              <div class="header-left min-w-0-safe">
+                <span
+                  class="status-dot"
+                  :class="{
+                    online: serverStatus[s.id]?.online,
+                    offline: serverStatus[s.id] && !serverStatus[s.id]?.online,
+                    checking: !serverStatus[s.id]
+                  }"
+                />
+                <h2 class="server-name" :title="s.name">{{ s.name }}</h2>
+              </div>
+              <span class="host-pill tabular-nums">{{ s.host }}:{{ s.port }}</span>
+            </div>
+
+            <!-- 副信息 -->
+            <div class="server-meta-row">
+              <span class="meta-tag">
+                <AppIcon name="user" :size="13" />
+                {{ s.user }}
               </span>
-              <span v-else class="docker-capsule docker-none">
-                Docker 未运行
+              <span v-if="serverStatus[s.id]?.metrics?.os" class="meta-tag os-tag">
+                {{ serverStatus[s.id]?.metrics?.os }}
+              </span>
+              <span v-if="serverStatus[s.id]?.latency" class="meta-tag latency-tag tabular-nums">
+                <AppIcon name="activity" :size="12" />
+                {{ serverStatus[s.id]?.latency }}
+              </span>
+              <span v-else-if="serverStatus[s.id]?.online === false" class="meta-tag offline-tag">
+                连接离线
               </span>
             </div>
 
-            <div class="footer-actions">
-              <el-button
-                type="primary"
-                plain
-                size="small"
-                class="apple-btn"
-                @click.stop="goToDetail(s.id)"
-              >
-                进入控制台
-              </el-button>
-              <el-button
-                size="small"
-                class="icon-btn"
-                :icon="Edit"
-                circle
-                aria-label="编辑服务器配置"
-                title="编辑配置"
-                @click.stop="handleEditServer(s)"
-              />
-              <el-button
-                size="small"
-                type="danger"
-                plain
-                class="icon-btn"
-                :icon="Delete"
-                circle
-                aria-label="删除服务器"
-                title="删除服务器"
-                @click.stop="handleDeleteServer(s)"
-              />
+            <!-- 去嵌套的轻量指标区块 -->
+            <div class="metrics-section">
+              <div class="metric-item">
+                <div class="metric-header">
+                  <span class="metric-name">CPU 占用</span>
+                  <span
+                    class="metric-val tabular-nums"
+                    :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0) }"
+                  >
+                    {{ (serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0).toFixed(1) }}%
+                  </span>
+                </div>
+                <div class="progress-track">
+                  <div
+                    class="progress-bar"
+                    :style="{
+                      width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0))}%`,
+                      backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0)
+                    }"
+                  />
+                </div>
+              </div>
+
+              <div class="metric-item">
+                <div class="metric-header">
+                  <span class="metric-name">内存使用</span>
+                  <span
+                    class="metric-val tabular-nums"
+                    :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0) }"
+                  >
+                    {{ (serverStatus[s.id]?.metrics?.memory?.usagePercent || 0).toFixed(1) }}%
+                    <span v-if="serverStatus[s.id]?.metrics?.memory" class="sub-size">
+                      ({{ formatBytes(serverStatus[s.id]?.metrics?.memory?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.memory?.totalBytes || 0) }})
+                    </span>
+                  </span>
+                </div>
+                <div class="progress-track">
+                  <div
+                    class="progress-bar"
+                    :style="{
+                      width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0))}%`,
+                      backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.memory?.usagePercent || 0)
+                    }"
+                  />
+                </div>
+              </div>
+
+              <div v-if="serverStatus[s.id]?.metrics?.disks?.length" class="metric-item">
+                <div class="metric-header">
+                  <span class="metric-name">根磁盘 /</span>
+                  <span
+                    class="metric-val tabular-nums"
+                    :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0) }"
+                  >
+                    {{ (serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
+                    <span class="sub-size">
+                      ({{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.totalBytes || 0) }})
+                    </span>
+                  </span>
+                </div>
+                <div class="progress-track">
+                  <div
+                    class="progress-bar"
+                    :style="{
+                      width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0))}%`,
+                      backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0)
+                    }"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <!-- 底部操作 -->
+            <div class="card-footer" @click.stop>
+              <div class="footer-badges">
+                <span
+                  v-if="serverStatus[s.id]?.metrics?.dockerTotal !== undefined"
+                  class="docker-capsule tabular-nums"
+                  :class="serverStatus[s.id]?.metrics?.dockerRun > 0 ? 'docker-active' : 'docker-idle'"
+                >
+                  <AppIcon name="container" :size="13" />
+                  <template v-if="(serverStatus[s.id]?.metrics?.dockerImages ?? 0) > 0">
+                    容器 {{ serverStatus[s.id]?.metrics?.dockerRun }}/{{ serverStatus[s.id]?.metrics?.dockerTotal }} · 镜像 {{ serverStatus[s.id]?.metrics?.dockerImages }}
+                  </template>
+                  <template v-else>
+                    Docker {{ serverStatus[s.id]?.metrics?.dockerRun }} / {{ serverStatus[s.id]?.metrics?.dockerTotal }}
+                  </template>
+                </span>
+                <span v-else class="docker-capsule docker-none">
+                  Docker 未运行
+                </span>
+              </div>
+
+              <div class="footer-actions">
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="apple-btn"
+                  @click.stop="goToDetail(s.id)"
+                >
+                  进入控制台
+                </el-button>
+                <el-button
+                  size="small"
+                  class="icon-btn"
+                  :icon="Edit"
+                  circle
+                  aria-label="编辑服务器配置"
+                  title="编辑配置"
+                  @click.stop="handleEditServer(s)"
+                />
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  class="icon-btn"
+                  :icon="Delete"
+                  circle
+                  aria-label="删除服务器"
+                  title="删除服务器"
+                  @click.stop="handleDeleteServer(s)"
+                />
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- 模式 2：紧凑列表视图 -->
+        <div v-else-if="dashboardViewMode === 'list'" v-loading="loading" class="surface-table-card">
+          <el-table
+            :data="filteredServers"
+            stripe
+            style="width: 100%;"
+            row-class-name="clickable-host-row"
+            @row-click="(row: ServerItem) => goToDetail(row.id)"
+          >
+            <el-table-column label="主机名称" min-width="190" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="list-host-cell">
+                  <span
+                    class="status-dot"
+                    :class="{
+                      online: serverStatus[row.id]?.online,
+                      offline: serverStatus[row.id] && !serverStatus[row.id]?.online,
+                      checking: !serverStatus[row.id]
+                    }"
+                  />
+                  <div class="list-host-info min-w-0-safe">
+                    <span class="list-host-name">{{ row.name }}</span>
+                    <span class="list-host-user">{{ row.user }}</span>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="主机地址" width="168">
+              <template #default="{ row }">
+                <span class="mono-val tabular-nums">{{ row.host }}:{{ row.port }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="操作系统" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span v-if="serverStatus[row.id]?.metrics?.os" class="os-tag">{{ serverStatus[row.id]?.metrics?.os }}</span>
+                <span v-else class="text-muted-sm">{{ serverStatus[row.id]?.online === false ? '离线' : '探测中...' }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="CPU" width="128">
+              <template #default="{ row }">
+                <div class="inline-metric tabular-nums">
+                  <span :style="{ color: getMetricTextColor(serverStatus[row.id]?.metrics?.cpu?.usagePercent || 0) }">
+                    {{ (serverStatus[row.id]?.metrics?.cpu?.usagePercent || 0).toFixed(1) }}%
+                  </span>
+                  <div class="mini-bar-track">
+                    <div
+                      class="mini-bar-fill"
+                      :style="{
+                        width: `${Math.min(100, Math.round(serverStatus[row.id]?.metrics?.cpu?.usagePercent || 0))}%`,
+                        backgroundColor: getProgressColor(serverStatus[row.id]?.metrics?.cpu?.usagePercent || 0)
+                      }"
+                    />
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="内存" width="180">
+              <template #default="{ row }">
+                <div class="inline-metric tabular-nums">
+                  <span :style="{ color: getMetricTextColor(serverStatus[row.id]?.metrics?.memory?.usagePercent || 0) }">
+                    {{ (serverStatus[row.id]?.metrics?.memory?.usagePercent || 0).toFixed(1) }}%
+                  </span>
+                  <span v-if="serverStatus[row.id]?.metrics?.memory" class="sub-size">
+                    {{ formatBytes(serverStatus[row.id]?.metrics?.memory?.usedBytes || 0) }}/{{ formatBytes(serverStatus[row.id]?.metrics?.memory?.totalBytes || 0) }}
+                  </span>
+                  <div class="mini-bar-track">
+                    <div
+                      class="mini-bar-fill"
+                      :style="{
+                        width: `${Math.min(100, Math.round(serverStatus[row.id]?.metrics?.memory?.usagePercent || 0))}%`,
+                        backgroundColor: getProgressColor(serverStatus[row.id]?.metrics?.memory?.usagePercent || 0)
+                      }"
+                    />
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="根磁盘" width="110">
+              <template #default="{ row }">
+                <span
+                  v-if="serverStatus[row.id]?.metrics?.disks?.length"
+                  class="tabular-nums"
+                  style="font-weight: 600;"
+                  :style="{ color: getMetricTextColor(serverStatus[row.id]?.metrics?.disks[0]?.usagePercent || 0) }"
+                >
+                  {{ (serverStatus[row.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
+                </span>
+                <span v-else class="text-muted-sm">-</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="Docker" min-width="155">
+              <template #default="{ row }">
+                <span
+                  v-if="serverStatus[row.id]?.metrics?.dockerTotal !== undefined"
+                  class="docker-capsule tabular-nums"
+                  :class="serverStatus[row.id]?.metrics?.dockerRun > 0 ? 'docker-active' : 'docker-idle'"
+                >
+                  {{ serverStatus[row.id]?.metrics?.dockerRun }}/{{ serverStatus[row.id]?.metrics?.dockerTotal }} 容器
+                  <template v-if="(serverStatus[row.id]?.metrics?.dockerImages ?? 0) > 0">
+                    · {{ serverStatus[row.id]?.metrics?.dockerImages }} 镜像
+                  </template>
+                </span>
+                <span v-else class="text-muted-sm">-</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="延迟" width="84">
+              <template #default="{ row }">
+                <span v-if="serverStatus[row.id]?.latency" class="latency-tag tabular-nums">{{ serverStatus[row.id]?.latency }}</span>
+                <span v-else-if="serverStatus[row.id]?.online === false" class="offline-tag">离线</span>
+                <span v-else class="text-muted-sm">-</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="操作" width="220" fixed="right">
+              <template #default="{ row }">
+                <div class="table-actions" @click.stop>
+                  <el-button size="small" type="primary" plain @click="goToDetail(row.id)">控制台</el-button>
+                  <el-button size="small" plain @click="goToDetail(row.id, 'terminal')">终端</el-button>
+                  <el-button size="small" :icon="Edit" circle title="编辑" @click="handleEditServer(row)" />
+                  <el-button size="small" type="danger" plain :icon="Delete" circle title="删除" @click="handleDeleteServer(row)" />
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
+        <!-- 模式 3：集群指挥舱（主从分栏全景模式） -->
+        <div v-else class="cockpit-stage">
+          <!-- 顶部集群聚合 KPI  strip -->
+          <div class="cluster-kpi-strip tabular-nums">
+            <div class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-label">集群在线节点</span>
+                <AppIcon name="server" :size="15" class="kpi-icon" />
+              </div>
+              <div class="kpi-value">
+                <strong>{{ onlineCount }}</strong>
+                <span class="kpi-sub">/ {{ serverStore.servers.length }} 台</span>
+              </div>
+              <div class="kpi-foot">{{ offlineCount > 0 ? `${offlineCount} 台节点离线` : '全部节点心跳正常' }}</div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-label">集群平均 CPU</span>
+                <AppIcon name="cpu" :size="15" class="kpi-icon" />
+              </div>
+              <div class="kpi-value" :style="{ color: getMetricTextColor(clusterStats.avgCpu) }">
+                <strong>{{ clusterStats.avgCpu.toFixed(1) }}%</strong>
+              </div>
+              <div class="kpi-foot">{{ clusterStats.peakCpuHost ? `峰值节点: ${clusterStats.peakCpuHost} (${clusterStats.peakCpu.toFixed(1)}%)` : '等待指标采集' }}</div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-label">集群聚合内存</span>
+                <AppIcon name="memory" :size="15" class="kpi-icon" />
+              </div>
+              <div class="kpi-value" :style="{ color: getMetricTextColor(clusterStats.memPercent) }">
+                <strong>{{ clusterStats.memPercent.toFixed(1) }}%</strong>
+              </div>
+              <div class="kpi-foot">{{ formatBytes(clusterStats.usedMem) }} / {{ formatBytes(clusterStats.totalMem) }}</div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-label">容器与镜像资产</span>
+                <AppIcon name="container" :size="15" class="kpi-icon" />
+              </div>
+              <div class="kpi-value">
+                <strong>{{ clusterStats.runningContainers }}</strong>
+                <span class="kpi-sub">/ {{ clusterStats.totalContainers }} 容器</span>
+              </div>
+              <div class="kpi-foot">共 {{ clusterStats.totalImages }} 个本地 Docker 镜像</div>
             </div>
           </div>
-        </article>
-      </div>
+
+          <!-- 下方左右分栏驾驶舱 -->
+          <div class="cockpit-split">
+            <!-- 左侧主机导航轨 -->
+            <aside class="cockpit-rail" aria-label="主机选择列表">
+              <div class="rail-header tabular-nums">主机列表 ({{ filteredServers.length }})</div>
+              <div class="rail-list">
+                <button
+                  v-for="s in filteredServers"
+                  :key="s.id"
+                  type="button"
+                  class="rail-item"
+                  :class="{ active: selectedServer?.id === s.id }"
+                  @click="selectedServerId = s.id"
+                >
+                  <div class="rail-item-top">
+                    <span
+                      class="status-dot"
+                      :class="{
+                        online: serverStatus[s.id]?.online,
+                        offline: serverStatus[s.id] && !serverStatus[s.id]?.online,
+                        checking: !serverStatus[s.id]
+                      }"
+                    />
+                    <span class="rail-name" :title="s.name">{{ s.name }}</span>
+                    <span v-if="serverStatus[s.id]?.latency" class="rail-latency tabular-nums">{{ serverStatus[s.id]?.latency }}</span>
+                  </div>
+                  <div class="rail-item-bottom tabular-nums">
+                    <span class="mono-val">{{ s.host }}</span>
+                    <span v-if="serverStatus[s.id]?.online" class="rail-mini-stats">
+                      CPU {{ (serverStatus[s.id]?.metrics?.cpu?.usagePercent || 0).toFixed(0) }}% · Mem {{ (serverStatus[s.id]?.metrics?.memory?.usagePercent || 0).toFixed(0) }}%
+                    </span>
+                    <span v-else class="offline-tag">离线</span>
+                  </div>
+                </button>
+              </div>
+            </aside>
+
+            <!-- 右侧焦点节点工作台 -->
+            <section v-if="selectedServer" class="cockpit-detail">
+              <div class="cockpit-detail-header">
+                <div class="cd-title-area min-w-0-safe">
+                  <div class="cd-title-row">
+                    <span
+                      class="status-dot"
+                      :class="{
+                        online: serverStatus[selectedServer.id]?.online,
+                        offline: serverStatus[selectedServer.id] && !serverStatus[selectedServer.id]?.online,
+                        checking: !serverStatus[selectedServer.id]
+                      }"
+                    />
+                    <h2 class="cd-title">{{ selectedServer.name }}</h2>
+                    <span class="host-pill tabular-nums">{{ selectedServer.user }}@{{ selectedServer.host }}:{{ selectedServer.port }}</span>
+                  </div>
+                  <div class="cd-meta-row tabular-nums">
+                    <span v-if="serverStatus[selectedServer.id]?.metrics?.os" class="os-tag">
+                      {{ serverStatus[selectedServer.id]?.metrics?.os }}
+                    </span>
+                    <span v-if="serverStatus[selectedServer.id]?.metrics?.kernel" class="meta-tag">
+                      内核 {{ serverStatus[selectedServer.id]?.metrics?.kernel }}
+                    </span>
+                    <span v-if="serverStatus[selectedServer.id]?.metrics?.uptimeStr" class="meta-tag">
+                      在线 {{ serverStatus[selectedServer.id]?.metrics?.uptimeStr }}
+                    </span>
+                    <span v-if="serverStatus[selectedServer.id]?.latency" class="latency-tag">
+                      延迟 {{ serverStatus[selectedServer.id]?.latency }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="cd-actions">
+                  <el-button type="primary" class="apple-btn primary-btn" @click="goToDetail(selectedServer.id)">
+                    进入完整控制台
+                  </el-button>
+                  <el-button size="small" :icon="Edit" circle title="编辑" @click="handleEditServer(selectedServer)" />
+                  <el-button size="small" type="danger" plain :icon="Delete" circle title="删除" @click="handleDeleteServer(selectedServer)" />
+                </div>
+              </div>
+
+              <!-- 实时算力与存储条 -->
+              <div v-if="serverStatus[selectedServer.id]?.metrics" class="cockpit-metrics-grid tabular-nums">
+                <div class="cm-box">
+                  <div class="cm-head">
+                    <span>CPU 负载 ({{ serverStatus[selectedServer.id]?.metrics?.cpu?.cores || 0 }} 核)</span>
+                    <strong :style="{ color: getMetricTextColor(serverStatus[selectedServer.id]?.metrics?.cpu?.usagePercent || 0) }">
+                      {{ (serverStatus[selectedServer.id]?.metrics?.cpu?.usagePercent || 0).toFixed(1) }}%
+                    </strong>
+                  </div>
+                  <div class="progress-track">
+                    <div
+                      class="progress-bar"
+                      :style="{
+                        width: `${Math.min(100, Math.round(serverStatus[selectedServer.id]?.metrics?.cpu?.usagePercent || 0))}%`,
+                        backgroundColor: getProgressColor(serverStatus[selectedServer.id]?.metrics?.cpu?.usagePercent || 0)
+                      }"
+                    />
+                  </div>
+                  <div class="cm-sub">
+                    Load Avg: {{ (serverStatus[selectedServer.id]?.metrics?.cpu?.load1 || 0).toFixed(2) }} /
+                    {{ (serverStatus[selectedServer.id]?.metrics?.cpu?.load5 || 0).toFixed(2) }} /
+                    {{ (serverStatus[selectedServer.id]?.metrics?.cpu?.load15 || 0).toFixed(2) }}
+                  </div>
+                </div>
+
+                <div class="cm-box">
+                  <div class="cm-head">
+                    <span>物理内存</span>
+                    <strong :style="{ color: getMetricTextColor(serverStatus[selectedServer.id]?.metrics?.memory?.usagePercent || 0) }">
+                      {{ (serverStatus[selectedServer.id]?.metrics?.memory?.usagePercent || 0).toFixed(1) }}%
+                    </strong>
+                  </div>
+                  <div class="progress-track">
+                    <div
+                      class="progress-bar"
+                      :style="{
+                        width: `${Math.min(100, Math.round(serverStatus[selectedServer.id]?.metrics?.memory?.usagePercent || 0))}%`,
+                        backgroundColor: getProgressColor(serverStatus[selectedServer.id]?.metrics?.memory?.usagePercent || 0)
+                      }"
+                    />
+                  </div>
+                  <div class="cm-sub">
+                    已用 {{ formatBytes(serverStatus[selectedServer.id]?.metrics?.memory?.usedBytes || 0) }} /
+                    总计 {{ formatBytes(serverStatus[selectedServer.id]?.metrics?.memory?.totalBytes || 0) }}
+                  </div>
+                </div>
+
+                <div
+                  v-for="disk in (serverStatus[selectedServer.id]?.metrics?.disks || []).slice(0, 2)"
+                  :key="disk.mountPoint"
+                  class="cm-box"
+                >
+                  <div class="cm-head">
+                    <span>磁盘 {{ disk.mountPoint }}</span>
+                    <strong :style="{ color: getMetricTextColor(disk.usagePercent || 0) }">
+                      {{ (disk.usagePercent || 0).toFixed(1) }}%
+                    </strong>
+                  </div>
+                  <div class="progress-track">
+                    <div
+                      class="progress-bar"
+                      :style="{
+                        width: `${Math.min(100, Math.round(disk.usagePercent || 0))}%`,
+                        backgroundColor: getProgressColor(disk.usagePercent || 0)
+                      }"
+                    />
+                  </div>
+                  <div class="cm-sub">
+                    {{ formatBytes(disk.usedBytes || 0) }} / {{ formatBytes(disk.totalBytes || 0) }}
+                  </div>
+                </div>
+              </div>
+              <div v-else class="empty-hint-box">
+                当前节点暂无实时采集数据，点击「进入完整控制台」或「刷新」重新探测。
+              </div>
+
+              <!-- 快捷运维模块直达面板 -->
+              <div class="quick-launch-section">
+                <div class="ql-heading">直达工作台模块</div>
+                <div class="ql-grid">
+                  <button type="button" class="ql-card" @click="goToDetail(selectedServer.id, 'containers')">
+                    <div class="ql-icon"><AppIcon name="container" :size="18" /></div>
+                    <div class="ql-body">
+                      <div class="ql-title">Docker 容器管理</div>
+                      <div class="ql-desc tabular-nums">
+                        运行 {{ serverStatus[selectedServer.id]?.metrics?.dockerRun ?? '-' }} / 共 {{ serverStatus[selectedServer.id]?.metrics?.dockerTotal ?? '-' }}
+                      </div>
+                    </div>
+                    <AppIcon name="arrow-right" :size="14" class="ql-arrow" />
+                  </button>
+
+                  <button type="button" class="ql-card" @click="goToDetail(selectedServer.id, 'images')">
+                    <div class="ql-icon"><AppIcon name="image" :size="18" /></div>
+                    <div class="ql-body">
+                      <div class="ql-title">Docker 镜像仓库</div>
+                      <div class="ql-desc tabular-nums">
+                        本地共 {{ serverStatus[selectedServer.id]?.metrics?.dockerImages ?? '-' }} 个镜像 · 含回滚与拉取
+                      </div>
+                    </div>
+                    <AppIcon name="arrow-right" :size="14" class="ql-arrow" />
+                  </button>
+
+                  <button type="button" class="ql-card" @click="goToDetail(selectedServer.id, 'compose')">
+                    <div class="ql-icon"><AppIcon name="layers" :size="18" /></div>
+                    <div class="ql-body">
+                      <div class="ql-title">Compose 编排栈</div>
+                      <div class="ql-desc">多容器服务组与一键启停</div>
+                    </div>
+                    <AppIcon name="arrow-right" :size="14" class="ql-arrow" />
+                  </button>
+
+                  <button type="button" class="ql-card" @click="goToDetail(selectedServer.id, 'volumes')">
+                    <div class="ql-icon"><AppIcon name="volume" :size="18" /></div>
+                    <div class="ql-body">
+                      <div class="ql-title">数据卷与网络</div>
+                      <div class="ql-desc">Volumes 持久化挂载与隔离子网</div>
+                    </div>
+                    <AppIcon name="arrow-right" :size="14" class="ql-arrow" />
+                  </button>
+
+                  <button type="button" class="ql-card" @click="goToDetail(selectedServer.id, 'middlewares')">
+                    <div class="ql-icon"><AppIcon name="radar" :size="18" /></div>
+                    <div class="ql-body">
+                      <div class="ql-title">中间件雷达</div>
+                      <div class="ql-desc">数据库 / Redis / Nginx 自动探测</div>
+                    </div>
+                    <AppIcon name="arrow-right" :size="14" class="ql-arrow" />
+                  </button>
+
+                  <button type="button" class="ql-card" @click="goToDetail(selectedServer.id, 'terminal')">
+                    <div class="ql-icon"><AppIcon name="terminal" :size="18" /></div>
+                    <div class="ql-body">
+                      <div class="ql-title">Web SSH 终端</div>
+                      <div class="ql-desc">交互式宿主机远程 Shell</div>
+                    </div>
+                    <AppIcon name="arrow-right" :size="14" class="ql-arrow" />
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </template>
     </main>
 
     <!-- 服务器配置弹窗 -->
@@ -289,7 +775,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Upload, Document, Refresh, Edit, Delete } from '@element-plus/icons-vue'
@@ -299,6 +785,17 @@ import ServerConfig from './ServerConfig.vue'
 import AuditDrawer from '../components/AuditDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
+
+type DashboardViewMode = 'cards' | 'list' | 'cockpit'
+const DASHBOARD_MODE_STORAGE_KEY = 'MONITOR_DASHBOARD_VIEW_MODE'
+
+const loadInitialViewMode = (): DashboardViewMode => {
+  const saved = localStorage.getItem(DASHBOARD_MODE_STORAGE_KEY)
+  if (saved === 'cards' || saved === 'list' || saved === 'cockpit') {
+    return saved
+  }
+  return 'cards'
+}
 
 const router = useRouter()
 const serverStore = useServerStore()
@@ -314,10 +811,107 @@ const showUpdateModal = ref(false)
 const appVersion = ref('1.0.0')
 const hasAvailableUpdate = ref(false)
 
+const dashboardViewMode = ref<DashboardViewMode>(loadInitialViewMode())
+const hostFilterStatus = ref<'all' | 'online' | 'offline'>('all')
+const hostSearch = ref('')
+const selectedServerId = ref('')
+
+const setDashboardViewMode = (mode: DashboardViewMode) => {
+  dashboardViewMode.value = mode
+  localStorage.setItem(DASHBOARD_MODE_STORAGE_KEY, mode)
+}
+
 const serverStatus = ref<Record<string, { online: boolean; latency?: string; metrics?: any }>>({})
 let pollTimer: any = null
 let isRefreshingMetrics = false
 let isUnmounted = false
+
+const onlineCount = computed(() => {
+  return serverStore.servers.filter(s => serverStatus.value[s.id]?.online).length
+})
+
+const offlineCount = computed(() => {
+  return serverStore.servers.filter(s => serverStatus.value[s.id] && !serverStatus.value[s.id]?.online).length
+})
+
+const filteredServers = computed(() => {
+  let list = serverStore.servers
+  if (hostFilterStatus.value === 'online') {
+    list = list.filter(s => serverStatus.value[s.id]?.online)
+  } else if (hostFilterStatus.value === 'offline') {
+    list = list.filter(s => serverStatus.value[s.id] && !serverStatus.value[s.id]?.online)
+  }
+  const kw = hostSearch.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(s => {
+    const osName = (serverStatus.value[s.id]?.metrics?.os || '').toLowerCase()
+    return (
+      s.name.toLowerCase().includes(kw) ||
+      s.host.toLowerCase().includes(kw) ||
+      osName.includes(kw)
+    )
+  })
+})
+
+const selectedServer = computed(() => {
+  if (filteredServers.value.length === 0) return null
+  return filteredServers.value.find(s => s.id === selectedServerId.value) || filteredServers.value[0]
+})
+
+watch(
+  filteredServers,
+  (list) => {
+    if (list.length > 0 && !list.some(s => s.id === selectedServerId.value)) {
+      selectedServerId.value = list[0].id
+    }
+  },
+  { immediate: true }
+)
+
+const clusterStats = computed(() => {
+  let cpuSum = 0
+  let cpuCount = 0
+  let peakCpu = 0
+  let peakCpuHost = ''
+  let usedMem = 0
+  let totalMem = 0
+  let runningContainers = 0
+  let totalContainers = 0
+  let totalImages = 0
+
+  for (const s of serverStore.servers) {
+    const st = serverStatus.value[s.id]
+    const m = st?.metrics
+    if (!st?.online || !m) continue
+
+    const cpu = m.cpu?.usagePercent ?? 0
+    cpuSum += cpu
+    cpuCount++
+    if (cpu >= peakCpu) {
+      peakCpu = cpu
+      peakCpuHost = s.name
+    }
+    usedMem += m.memory?.usedBytes || 0
+    totalMem += m.memory?.totalBytes || 0
+    runningContainers += m.dockerRun || 0
+    totalContainers += m.dockerTotal || 0
+    totalImages += m.dockerImages || 0
+  }
+
+  const avgCpu = cpuCount > 0 ? cpuSum / cpuCount : 0
+  const memPercent = totalMem > 0 ? (usedMem / totalMem) * 100 : 0
+  return {
+    avgCpu,
+    peakCpu,
+    peakCpuHost,
+    usedMem,
+    totalMem,
+    memPercent,
+    runningContainers,
+    totalContainers,
+    totalImages
+  }
+})
 
 const formatBytes = (bytes: number) => {
   if (!bytes || bytes <= 0) return '0 B'
@@ -461,7 +1055,11 @@ const handleConfigSuccess = () => {
   loadData()
 }
 
-const goToDetail = (id: string) => {
+const goToDetail = (id: string, tab?: string) => {
+  if (tab) {
+    router.push({ path: `/server/${id}`, query: { tab } })
+    return
+  }
   router.push(`/server/${id}`)
 }
 
@@ -736,6 +1334,533 @@ onBeforeUnmount(() => {
 .note-desc {
   color: var(--ink-secondary);
   line-height: 1.55;
+}
+
+/* 大盘工具条与视图切换 */
+.dashboard-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.filter-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.chip-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.chip-btn.active {
+  background: var(--ink-primary);
+  border-color: var(--ink-primary);
+  color: #ffffff;
+}
+
+.mini-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.mini-dot.ok {
+  background: var(--status-ok);
+}
+
+.mini-dot.danger {
+  background: var(--status-danger);
+}
+
+.search-input-wrap {
+  width: 240px;
+}
+
+.segmented-control {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 3px;
+  gap: 2px;
+}
+
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.seg-btn:hover {
+  color: var(--ink-primary);
+}
+
+.seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+}
+
+.empty-filter-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 40px 20px;
+}
+
+/* 列表模式 */
+.surface-table-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: 8px 12px;
+  overflow: hidden;
+}
+
+.list-host-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.list-host-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.list-host-name {
+  font-weight: 600;
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-host-user {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.inline-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mini-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+
+.mini-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.text-muted-sm {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.mono-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.table-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:deep(.clickable-host-row) {
+  cursor: pointer;
+}
+
+/* 集群指挥舱模式 */
+.cockpit-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cluster-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+
+.kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kpi-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.kpi-label {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.kpi-icon {
+  color: var(--ink-muted);
+}
+
+.kpi-value {
+  font-size: 24px;
+  line-height: 1.2;
+  color: var(--ink-primary);
+}
+
+.kpi-value strong {
+  font-weight: 700;
+}
+
+.kpi-sub {
+  font-size: 13px;
+  color: var(--ink-muted);
+  margin-left: 4px;
+  font-weight: 500;
+}
+
+.kpi-foot {
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cockpit-split {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.cockpit-rail {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.rail-header {
+  padding: 12px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.rail-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.rail-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: background 0.14s ease;
+}
+
+.rail-item:last-child {
+  border-bottom: none;
+}
+
+.rail-item:hover {
+  background: var(--bg-hover);
+}
+
+.rail-item.active {
+  background: var(--accent-primary-soft);
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
+.rail-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rail-name {
+  flex: 1;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-latency {
+  font-size: 11px;
+  color: var(--status-ok);
+  font-weight: 500;
+}
+
+.rail-item-bottom {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding-left: 16px;
+}
+
+.rail-mini-stats {
+  color: var(--ink-secondary);
+}
+
+.cockpit-detail {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.cockpit-detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.cd-title-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cd-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.cd-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cd-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.cd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cockpit-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.cm-box {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cm-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.cm-sub {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.empty-hint-box {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+  padding: 22px;
+  text-align: center;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.quick-launch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ql-heading {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ql-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.ql-card {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.ql-card:hover {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.ql-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  color: var(--accent-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ql-card:hover .ql-icon {
+  background: var(--bg-surface);
+}
+
+.ql-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.ql-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-bottom: 2px;
+}
+
+.ql-desc {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ql-arrow {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+@media (max-width: 1180px) {
+  .cluster-kpi-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .cockpit-split {
+    grid-template-columns: 1fr;
+  }
+  .ql-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 /* 服务器卡片网格 */

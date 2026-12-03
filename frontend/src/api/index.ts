@@ -166,8 +166,181 @@ export const getImages = (id: string) => apiClient.get(`/api/servers/${id}/docke
 export const removeImage = (id: string, imageId: string, force = false) => apiClient.post(`/api/servers/${id}/docker/images/remove`, { imageId, force })
 export const pruneImages = (id: string) => apiClient.post(`/api/servers/${id}/docker/images/prune`)
 export const saveImage = (id: string, imageTag: string, targetPath: string) => apiClient.post(`/api/servers/${id}/docker/images/save`, { imageTag, targetPath })
+export const pullImage = (id: string, image: string) => apiClient.post(`/api/servers/${id}/docker/images/pull`, { image }, { timeout: 180000 })
 export const previewContainerRollback = (id: string, containerId: string, targetImage: string) => apiClient.post(`/api/servers/${id}/docker/containers/rollback-preview`, { containerId, targetImage })
 export const rollbackContainer = (id: string, containerId: string, targetImage: string) => apiClient.post(`/api/servers/${id}/docker/containers/rollback`, { containerId, targetImage })
+
+export interface EnvEntry {
+  key: string
+  value: string
+  maskedValue: string
+  sensitive: boolean
+}
+
+export interface ContainerInspectDetail {
+  id: string
+  shortId: string
+  name: string
+  image: string
+  imageId: string
+  created: string
+  platform: string
+  driver: string
+  state: {
+    status: string
+    running: boolean
+    paused: boolean
+    restarting: boolean
+    oomKilled: boolean
+    pid: number
+    exitCode: number
+    startedAt: string
+    finishedAt: string
+    restartCount: number
+  }
+  config: {
+    hostname: string
+    user: string
+    workingDir: string
+    entrypoint: string[]
+    cmd: string[]
+    env: EnvEntry[]
+    labels: Record<string, string>
+  }
+  hostConfig: {
+    networkMode: string
+    restartPolicy: string
+    privileged: boolean
+    memoryLimit: number
+    nanoCpus: number
+    logDriver: string
+    extraHosts: string[]
+  }
+  mounts: Array<{
+    type: string
+    name?: string
+    source: string
+    destination: string
+    mode: string
+    rw: boolean
+  }>
+  ports: Array<{
+    containerPort: string
+    hostIp: string
+    hostPort: string
+  }>
+  networks: Array<{
+    name: string
+    ipAddress: string
+    gateway: string
+    macAddress: string
+    aliases: string[]
+  }>
+}
+
+export interface BatchActionResult {
+  action: string
+  total: number
+  succeeded: number
+  failed: number
+  items: Array<{
+    containerId: string
+    success: boolean
+    output?: string
+    error?: string
+  }>
+}
+
+export interface CreateContainerPayload {
+  name?: string
+  image: string
+  ports?: string[]
+  volumes?: string[]
+  envs?: string[]
+  network?: string
+  restartPolicy?: string
+  cmd?: string
+  workingDir?: string
+  privileged?: boolean
+}
+
+export interface ComposeServiceContainer {
+  id: string
+  name: string
+  service: string
+  image: string
+  state: string
+  status: string
+}
+
+export interface ComposeStackInfo {
+  project: string
+  workingDir: string
+  configFiles: string
+  totalServices: number
+  runningServices: number
+  stoppedServices: number
+  status: 'running' | 'partial' | 'stopped'
+  services: ComposeServiceContainer[]
+}
+
+export interface VolumeInfo {
+  name: string
+  driver: string
+  mountpoint: string
+  scope: string
+  usedBy: string[]
+  inUse: boolean
+}
+
+export interface NetworkInfo {
+  id: string
+  shortId: string
+  name: string
+  driver: string
+  scope: string
+  internal: boolean
+  subnet: string
+  gateway: string
+  containers: string[]
+  containerCount: number
+  isSystem: boolean
+}
+
+export interface CreateNetworkPayload {
+  name: string
+  driver?: string
+  subnet?: string
+  gateway?: string
+  internal?: boolean
+}
+
+export const inspectContainer = (id: string, cid: string) => apiClient.get(`/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/inspect`)
+export const batchOperateContainers = (id: string, containerIds: string[], action: 'start' | 'stop' | 'restart') =>
+  apiClient.post(`/api/servers/${id}/docker/containers/batch`, { containerIds, action }, { timeout: 90000 })
+export const createContainer = (id: string, payload: CreateContainerPayload) =>
+  apiClient.post(`/api/servers/${id}/docker/containers/create`, payload, { timeout: 60000 })
+export const getComposeStacks = (id: string) => apiClient.get(`/api/servers/${id}/docker/compose`)
+export const operateComposeStack = (id: string, project: string, action: 'start' | 'stop' | 'restart') =>
+  apiClient.post(`/api/servers/${id}/docker/compose/action`, { project, action }, { timeout: 60000 })
+export const getDockerVolumes = (id: string) => apiClient.get(`/api/servers/${id}/docker/volumes`)
+export const removeDockerVolume = (id: string, name: string) => apiClient.post(`/api/servers/${id}/docker/volumes/remove`, { name })
+export const pruneDockerVolumes = (id: string) => apiClient.post(`/api/servers/${id}/docker/volumes/prune`)
+export const getDockerNetworks = (id: string) => apiClient.get(`/api/servers/${id}/docker/networks`)
+export const createDockerNetwork = (id: string, payload: CreateNetworkPayload) => apiClient.post(`/api/servers/${id}/docker/networks/create`, payload)
+export const removeDockerNetwork = (id: string, networkId: string) => apiClient.post(`/api/servers/${id}/docker/networks/remove`, { networkId })
+
+export const getContainerExecWsUrl = (id: string, cid: string, shell = 'auto'): string => {
+  const bridgeUrl = getBridgeBaseUrl()
+  let baseWs = ''
+  if (bridgeUrl) {
+    baseWs = bridgeUrl.replace(/^http/, 'ws')
+  } else {
+    const loc = window.location
+    baseWs = (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host
+  }
+  return `${baseWs}/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/exec/ws?shell=${encodeURIComponent(shell)}`
+}
 
 export const getBackups = (id: string, paths?: string[]) => {
   const query = paths && paths.length ? `?paths=${encodeURIComponent(paths.join(','))}` : ''
