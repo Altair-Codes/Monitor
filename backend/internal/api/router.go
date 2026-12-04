@@ -217,6 +217,31 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			c.JSON(http.StatusOK, gin.H{"message": "保存成功"})
 		})
 
+		api.PUT("/servers/reorder", func(c *gin.Context) {
+			var req struct {
+				OrderedIDs []string `json:"orderedIds"`
+			}
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			start := time.Now()
+			ordered, err := app.Config.Reorder(req.OrderedIDs)
+			status := "success"
+			errStr := ""
+			if err != nil {
+				status = "failed"
+				errStr = err.Error()
+			}
+			app.Audit.Record("global", "全局主机排序", "reorder_servers", fmt.Sprintf("%d 台主机", len(req.OrderedIDs)), "Web-User", status, time.Since(start), "", errStr)
+
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"message": "排序已保存", "data": ordered})
+		})
+
 		api.DELETE("/servers/:id", func(c *gin.Context) {
 			id := c.Param("id")
 			if err := app.Config.Delete(id); err != nil {

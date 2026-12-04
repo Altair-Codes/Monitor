@@ -1,7 +1,10 @@
 package config
 
 import (
+	"fmt"
+	"math/rand"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -143,5 +146,154 @@ func TestAttachmentPathsNormalizationAndUpdate(t *testing.T) {
 	after, _ := cm.Get("s1")
 	if after.Password != "secret" {
 		t.Fatalf("expected password preserved, got %q", after.Password)
+	}
+}
+
+func TestReorderPersistenceAndUpsertPreservesSortOrder(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "servers.json")
+	cm, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"a", "b", "c", "d"} {
+		_ = cm.Upsert(ServerConfig{ID: id, Name: "节点-" + id, Host: "10.0.0.1", Password: "pw-" + id})
+	}
+
+	// 只传部分有序 ID + 重复 ID + 不存在 ID，应正确顺延并落盘
+	ordered, err := cm.Reorder([]string{"c", "invalid-id", "a", "c"})
+	if err != nil {
+		t.Fatalf("Reorder failed: %v", err)
+	}
+	if len(ordered) != 4 {
+		t.Fatalf("expected 4 items after reorder, got %d", len(ordered))
+	}
+	gotIDs := []string{ordered[0].ID, ordered[1].ID, ordered[2].ID, ordered[3].ID}
+	wantIDs := []string{"c", "a", "b", "d"}
+	for i := range wantIDs {
+		if gotIDs[i] != wantIDs[i] || ordered[i].SortOrder != i+1 {
+			t.Fatalf("unexpected order at idx %d: got %v (sortOrder=%d), want %s", i, gotIDs, ordered[i].SortOrder, wantIDs[i])
+		}
+	}
+
+	// 编辑已有节点而不传 sortOrder，应保持排序位置不变；新增节点应追加到末尾
+	if err := cm.Upsert(ServerConfig{ID: "c", Name: "节点-c-已改名", Host: "10.0.0.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.Upsert(ServerConfig{ID: "e", Name: "节点-e", Host: "10.0.0.5"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重新从磁盘加载，验证持久化生效且顺序为 c, a, b, d, e
+	reloaded, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := reloaded.GetAll(true)
+	wantAfterReload := []string{"c", "a", "b", "d", "e"}
+	if len(all) != len(wantAfterReload) {
+		t.Fatalf("expected %d servers after reload, got %d", len(wantAfterReload), len(all))
+	}
+	for i, wantID := range wantAfterReload {
+		item := all[i].(SafeServerConfig)
+		if item.ID != wantID {
+			t.Fatalf("after reload idx %d got %s, want %s", i, item.ID, wantID)
+		}
+	}
+	sc, _ := reloaded.Get("c")
+	if sc.Password != "pw-c" || sc.Name != "节点-c-已改名" {
+		t.Fatalf("expected password & rename preserved, got %+v", sc)
+	}
+}
+
+func TestReorderConcurrencyStress(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "servers.json")
+	cm, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const hostCount = 40
+	baseIDs := make([]string, 0, hostCount)
+	for i := 0; i < hostCount; i++ {
+		id := fmt.Sprintf("host-%02d", i)
+		baseIDs = append(baseIDs, id)
+		if err := cm.Upsert(ServerConfig{
+			ID:       id,
+			Name:     fmt.Sprintf("压测节点-%02d", i),
+			Host:     fmt.Sprintf("192.0.2.%d", i+1),
+			Password: "pwd",
+			Group:    fmt.Sprintf("分组-%d", i%4),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const workers = 32
+	const iters = 30
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(seed int64) {
+			defer wg.Done()
+			rng := rand.New(rand.NewSource(seed))
+			for step := 0; step < iters; step++ {
+				switch step % 3 {
+				case 0:
+					perm := append([]string(nil), baseIDs...)
+					rng.Shuffle(len(perm), func(i, j int) { perm[i], perm[j] = perm[j], perm[i] })
+					res, rErr := cm.Reorder(perm)
+					if rErr != nil {
+						errCh <- rErr
+						return
+					}
+					if len(res) != hostCount {
+						errCh <- fmt.Errorf("reorder returned %d items, want %d", len(res), hostCount)
+						return
+					}
+				case 1:
+					all := cm.GetAll(true)
+					if len(all) != hostCount {
+						errCh <- fmt.Errorf("GetAll returned %d items, want %d", len(all), hostCount)
+						return
+					}
+				case 2:
+					pick := baseIDs[rng.Intn(len(baseIDs))]
+					if uErr := cm.Upsert(ServerConfig{ID: pick, Name: "压测节点-" + pick, Host: "192.0.2.99"}); uErr != nil {
+						errCh <- uErr
+						return
+					}
+				}
+			}
+		}(int64(w + 100))
+	}
+
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent reorder stress error: %v", e)
+	}
+
+	// 验证最终落盘的 JSON 无损且包含全部 40 个唯一节点
+	reloaded, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatalf("failed to reload json after stress test: %v", err)
+	}
+	all := reloaded.GetAll(true)
+	if len(all) != hostCount {
+		t.Fatalf("expected %d hosts after stress, got %d", hostCount, len(all))
+	}
+	seen := make(map[string]struct{}, hostCount)
+	for idx, raw := range all {
+		item := raw.(SafeServerConfig)
+		seen[item.ID] = struct{}{}
+		if item.SortOrder != idx+1 {
+			t.Fatalf("expected contiguous sortOrder %d at idx %d, got %d", idx+1, idx, item.SortOrder)
+		}
+	}
+	if len(seen) != hostCount {
+		t.Fatalf("expected %d unique host IDs, got %d", hostCount, len(seen))
 	}
 }

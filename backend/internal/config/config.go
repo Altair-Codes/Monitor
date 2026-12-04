@@ -35,6 +35,7 @@ type ServerConfig struct {
 	AttachmentPaths []AttachmentPath `json:"attachmentPaths,omitempty"`
 	Group           string           `json:"group,omitempty"`
 	Tags            []string         `json:"tags,omitempty"`
+	SortOrder       int              `json:"sortOrder,omitempty"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	UpdatedAt       time.Time        `json:"updatedAt"`
 }
@@ -54,6 +55,7 @@ type SafeServerConfig struct {
 	AttachmentPaths []AttachmentPath `json:"attachmentPaths,omitempty"`
 	Group           string           `json:"group,omitempty"`
 	Tags            []string         `json:"tags,omitempty"`
+	SortOrder       int              `json:"sortOrder,omitempty"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	UpdatedAt       time.Time        `json:"updatedAt"`
 }
@@ -80,6 +82,7 @@ func (s *ServerConfig) ToSafe() SafeServerConfig {
 		AttachmentPaths: s.AttachmentPaths,
 		Group:           s.Group,
 		Tags:            s.Tags,
+		SortOrder:       s.SortOrder,
 		CreatedAt:       s.CreatedAt,
 		UpdatedAt:       s.UpdatedAt,
 	}
@@ -225,6 +228,15 @@ func (cm *ConfigManager) sortedListUnlocked() []ServerConfig {
 		list = append(list, s)
 	}
 	sort.Slice(list, func(i, j int) bool {
+		hasOrderI := list[i].SortOrder > 0
+		hasOrderJ := list[j].SortOrder > 0
+		if hasOrderI != hasOrderJ {
+			// 已拖动自定义排序的主机优先按自定义顺序排列
+			return hasOrderI
+		}
+		if hasOrderI && list[i].SortOrder != list[j].SortOrder {
+			return list[i].SortOrder < list[j].SortOrder
+		}
 		gi := effectiveSortGroup(list[i])
 		gj := effectiveSortGroup(list[j])
 		if (gi == "") != (gj == "") {
@@ -248,7 +260,35 @@ func (cm *ConfigManager) saveUnlocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cm.filePath, data, 0600)
+	dir := filepath.Dir(cm.filePath)
+	tmpFile, err := os.CreateTemp(dir, ".servers.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(0600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, cm.filePath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func (cm *ConfigManager) Save() error {
@@ -286,12 +326,22 @@ func (cm *ConfigManager) Upsert(s ServerConfig) error {
 
 	s = normalizeServerConfig(s)
 	now := time.Now()
+	maxSortOrder := 0
+	for _, existingSrv := range cm.servers {
+		if existingSrv.SortOrder > maxSortOrder {
+			maxSortOrder = existingSrv.SortOrder
+		}
+	}
+
 	if s.ID == "" {
 		s.ID = fmt.Sprintf("srv-%d", now.UnixNano())
 		s.CreatedAt = now
+		if s.SortOrder <= 0 && maxSortOrder > 0 {
+			s.SortOrder = maxSortOrder + 1
+		}
 	} else if old, ok := cm.servers[s.ID]; ok {
 		s.CreatedAt = old.CreatedAt
-		// 保留已有密码/私钥（前端如果未更改传空，则沿用旧凭据）
+		// 保留已有密码/私钥与自定义排序（前端未修改传空或 0 时沿用旧值）
 		if s.Password == "" && old.Password != "" {
 			s.Password = old.Password
 		}
@@ -301,13 +351,81 @@ func (cm *ConfigManager) Upsert(s ServerConfig) error {
 		if s.Passphrase == "" && old.Passphrase != "" {
 			s.Passphrase = old.Passphrase
 		}
+		if s.SortOrder <= 0 && old.SortOrder > 0 {
+			s.SortOrder = old.SortOrder
+		}
 	} else {
 		s.CreatedAt = now
+		if s.SortOrder <= 0 && maxSortOrder > 0 {
+			s.SortOrder = maxSortOrder + 1
+		}
 	}
 
 	s.UpdatedAt = now
 	cm.servers[s.ID] = s
 	return cm.saveUnlocked()
+}
+
+// Reorder 按照 orderedIDs 持久化更新主机排序（局部筛选拖动时其余主机按原相对顺序自动顺延）
+func (cm *ConfigManager) Reorder(orderedIDs []string) ([]SafeServerConfig, error) {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
+	if len(cm.servers) == 0 {
+		return []SafeServerConfig{}, nil
+	}
+
+	fullOrder := make([]string, 0, len(cm.servers))
+	seen := make(map[string]struct{}, len(cm.servers))
+	matched := 0
+
+	for _, rawID := range orderedIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, ok := cm.servers[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		fullOrder = append(fullOrder, id)
+		matched++
+	}
+
+	if matched == 0 {
+		return nil, errors.New("未包含任何有效主机 ID")
+	}
+
+	// 将不在本次请求中的主机（如筛选态隐藏的主机）按当前顺序追加至末尾，确保零丢失
+	for _, existingSrv := range cm.sortedListUnlocked() {
+		if _, ok := seen[existingSrv.ID]; ok {
+			continue
+		}
+		seen[existingSrv.ID] = struct{}{}
+		fullOrder = append(fullOrder, existingSrv.ID)
+	}
+
+	now := time.Now()
+	for idx, id := range fullOrder {
+		srv := cm.servers[id]
+		srv.SortOrder = idx + 1
+		srv.UpdatedAt = now
+		cm.servers[id] = srv
+	}
+
+	if err := cm.saveUnlocked(); err != nil {
+		return nil, err
+	}
+
+	result := make([]SafeServerConfig, 0, len(fullOrder))
+	for _, id := range fullOrder {
+		srv := cm.servers[id]
+		result = append(result, srv.ToSafe())
+	}
+	return result, nil
 }
 
 func (cm *ConfigManager) Delete(id string) error {
@@ -398,6 +516,9 @@ func (cm *ConfigManager) ImportWithOptions(list []ServerConfig, mode string) (*I
 			}
 			if s.Passphrase == "" && old.Passphrase != "" {
 				s.Passphrase = old.Passphrase
+			}
+			if s.SortOrder <= 0 && old.SortOrder > 0 {
+				s.SortOrder = old.SortOrder
 			}
 			updated++
 		} else {
