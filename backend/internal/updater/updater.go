@@ -342,6 +342,14 @@ func (m *Manager) ApplyFrontendUpdate(ctx context.Context) (*ApplyResult, error)
 	if err != nil {
 		return nil, err
 	}
+	return m.applyFrontendLocked(ctx, manifest)
+}
+
+func (m *Manager) applyFrontendLocked(ctx context.Context, manifest *Manifest) (*ApplyResult, error) {
+	if strings.TrimSpace(m.dataDir) == "" {
+		return nil, errors.New("未配置 dataDir，无法写入前端热更新目录")
+	}
+
 	asset, ok := manifest.Assets["frontend"]
 	if !ok || strings.TrimSpace(asset.URL) == "" {
 		return nil, errors.New("当前版本未提供前端热更新包")
@@ -434,6 +442,14 @@ func (m *Manager) ApplyCoreUpdate(ctx context.Context) (*ApplyResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	return m.applyCoreLocked(ctx, manifest)
+}
+
+func (m *Manager) applyCoreLocked(ctx context.Context, manifest *Manifest) (*ApplyResult, error) {
+	if strings.TrimSpace(m.execPath) == "" {
+		return nil, errors.New("无法定位当前核心可执行文件路径")
+	}
+
 	platform := version.PlatformKey()
 	asset, ok := manifest.Assets[platform]
 	if !ok || strings.TrimSpace(asset.URL) == "" {
@@ -469,6 +485,24 @@ func (m *Manager) ApplyCoreUpdate(ctx context.Context) (*ApplyResult, error) {
 		return nil, fmt.Errorf("落盘核心更新文件失败: %w", err)
 	}
 
+	// 新版核心已内嵌最新前端：清理不高于新核心版本的旧 web-dist 覆盖目录，避免遮蔽或残留冗余目录
+	if webDir := m.WebDistDir(); webDir != "" {
+		if _, statErr := os.Stat(webDir); statErr == nil {
+			shouldRemove := true
+			if data, readErr := os.ReadFile(filepath.Join(webDir, "version.json")); readErr == nil {
+				var meta frontendVersionMeta
+				if jsonErr := json.Unmarshal(data, &meta); jsonErr == nil && strings.TrimSpace(meta.Version) != "" {
+					if CompareSemver(meta.Version, manifest.Version) > 0 {
+						shouldRemove = false
+					}
+				}
+			}
+			if shouldRemove {
+				_ = os.RemoveAll(webDir)
+			}
+		}
+	}
+
 	if m.onRequestRestart != nil {
 		go func() {
 			time.Sleep(350 * time.Millisecond)
@@ -482,6 +516,53 @@ func (m *Manager) ApplyCoreUpdate(ctx context.Context) (*ApplyResult, error) {
 		RestartRequired: true,
 		Message:         fmt.Sprintf("核心引擎 v%s 校验完成，正在自动重启生效...", strings.TrimPrefix(manifest.Version, "v")),
 	}, nil
+}
+
+// ApplyFullUpdate 智能一键升级：自动判断核心与前端版本，避免用户点击两次
+func (m *Manager) ApplyFullUpdate(ctx context.Context) (*ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	manifest, err := m.FetchManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	platform := version.PlatformKey()
+	_, hasCoreAsset := manifest.Assets[platform]
+	needCore := hasCoreAsset && strings.TrimSpace(manifest.Assets[platform].URL) != "" &&
+		CompareSemver(manifest.Version, version.Version) > 0
+
+	_, hasFrontendAsset := manifest.Assets["frontend"]
+	needFrontend := hasFrontendAsset && strings.TrimSpace(manifest.Assets["frontend"].URL) != "" &&
+		CompareSemver(manifest.FrontendVersion, m.CurrentFrontendVersion()) > 0
+
+	if !needCore && !needFrontend {
+		return &ApplyResult{
+			Target:          "all",
+			NewVersion:      version.Version,
+			RestartRequired: false,
+			Message:         "当前已是最新版本，无需更新",
+		}, nil
+	}
+
+	if needCore {
+		// 仅当纯前端版本严格高于新核心内嵌版本时才额外写入 web-dist 补丁
+		if needFrontend && CompareSemver(manifest.FrontendVersion, manifest.Version) > 0 {
+			if _, err := m.applyFrontendLocked(ctx, manifest); err != nil {
+				return nil, err
+			}
+		}
+		res, err := m.applyCoreLocked(ctx, manifest)
+		if err != nil {
+			return nil, err
+		}
+		res.Target = "all"
+		res.Message = fmt.Sprintf("核心引擎与前端界面 v%s 校验完成，正在自动热重启生效...", strings.TrimPrefix(manifest.Version, "v"))
+		return res, nil
+	}
+
+	return m.applyFrontendLocked(ctx, manifest)
 }
 
 func (m *Manager) RollbackFrontend() error {

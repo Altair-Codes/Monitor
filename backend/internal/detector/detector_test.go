@@ -2,6 +2,7 @@ package detector
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -178,5 +179,84 @@ nginx version: nginx/1.24.0
 	close(errCh)
 	for err := range errCh {
 		t.Fatal(err)
+	}
+}
+
+func TestParseDetectOutputBaotaAndEdgeCases(t *testing.T) {
+	// 场景1：Docker Nginx 与 宝塔宿主机 Nginx（worker argv 被改写 + 仅通过 PROC_EXES 与多 PID 识别）共存
+	rawCoexist := `===PORTS===
+tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=102,fd=6),("nginx",pid=101,fd=6))
+tcp LISTEN 0 511 [::]:443 [::]:* users:(("nginx",pid=102,fd=7))
+tcp LISTEN 0 511 0.0.0.0:8080 0.0.0.0:* users:(("docker-proxy",pid=900,fd=4))
+===DOCKER===
+abc123456789	edge-nginx	nginx:1.25-alpine	0.0.0.0:8080->80/tcp	Up 2 days
+===PROCS===
+ 101 nginx nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
+ 102 nginx nginx: worker process
+===PROC_EXES===
+101	/www/server/nginx/sbin/nginx
+102	/www/server/nginx/sbin/nginx
+===VERSIONS===
+nginx version: nginx/1.24.0
+===END===`
+
+	res1 := ParseDetectOutput(rawCoexist)
+	var dockerNgx, hostNgx *MiddlewareInfo
+	for i := range res1 {
+		if res1[i].Type == "nginx" && res1[i].DeployMode == "docker" {
+			dockerNgx = &res1[i]
+		}
+		if res1[i].Type == "nginx" && res1[i].DeployMode == "host" {
+			hostNgx = &res1[i]
+		}
+	}
+	if dockerNgx == nil {
+		t.Fatalf("expected docker nginx card, got %+v", res1)
+	}
+	if hostNgx == nil {
+		t.Fatalf("expected baota host nginx card alongside docker nginx, got %+v", res1)
+	}
+	if hostNgx.Source != "baota" || hostNgx.InstallDir != "/www/server/nginx" {
+		t.Fatalf("expected baota host nginx metadata, got source=%q installDir=%q", hostNgx.Source, hostNgx.InstallDir)
+	}
+	if !strings.Contains(hostNgx.Ports, "80") || !strings.Contains(hostNgx.Ports, "443") {
+		t.Fatalf("expected aggregated 80 and 443 ports on host nginx, got %q", hostNgx.Ports)
+	}
+
+	// 场景2：非 root 用户执行 ss -tulpn 无 users:(...) PID 信息，依赖 PROCS + PROC_EXES 兜底识别宝塔 Nginx/MySQL/Redis
+	rawNonRoot := `===PORTS===
+tcp LISTEN 0 511 *:80 *:*
+tcp LISTEN 0 511 [::]:443 [::]:*
+tcp LISTEN 0 128 127.0.0.1:3306 0.0.0.0:*
+tcp LISTEN 0 128 [::1]:6379 [::]:*
+===DOCKER===
+===PROCS===
+ 201 nginx nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
+ 202 mysqld /www/server/mysql/bin/mysqld --datadir=/www/server/data --port=3306
+ 203 redis-server /www/server/redis/src/redis-server 127.0.0.1:6379
+===PROC_EXES===
+201	/www/server/nginx/sbin/nginx
+202	/www/server/mysql/bin/mysqld
+203	/www/server/redis/src/redis-server
+===VERSIONS===
+nginx version: nginx/1.24.0
+===END===`
+
+	res2 := ParseDetectOutput(rawNonRoot)
+	found := make(map[string]MiddlewareInfo)
+	for _, m := range res2 {
+		found[m.Type] = m
+	}
+	for _, typ := range []string{"nginx", "mysql", "redis"} {
+		m, ok := found[typ]
+		if !ok {
+			t.Fatalf("expected %s to be detected in non-root ss mode, got %+v", typ, res2)
+		}
+		if m.Source != "baota" {
+			t.Fatalf("expected %s to have source=baota, got %+v", typ, m)
+		}
+	}
+	if !strings.Contains(found["nginx"].Ports, "80") || !strings.Contains(found["nginx"].Ports, "443") {
+		t.Fatalf("expected non-root host nginx to claim ports 80/443, got %q", found["nginx"].Ports)
 	}
 }

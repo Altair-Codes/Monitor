@@ -37,6 +37,7 @@
           <div class="alert-title">检查更新失败</div>
           <div class="alert-desc">{{ checkError }}</div>
         </div>
+        <el-button size="small" :loading="checking" @click="handleCheck(true)">重试</el-button>
       </div>
 
       <div v-else-if="checkResult" class="release-card">
@@ -49,16 +50,42 @@
               {{ formatTime(checkResult.publishedAt) }}
             </span>
           </div>
-          <el-button size="small" :loading="checking" @click="handleCheck">重新检测</el-button>
+          <el-button size="small" :loading="checking" @click="handleCheck(true)">重新检测</el-button>
         </div>
 
         <div v-if="checkResult.releaseNotes" class="release-notes">
           {{ checkResult.releaseNotes }}
         </div>
 
-        <!-- 双轨更新动作区 -->
+        <!-- 一站式主更新动作区 -->
         <div v-if="hasAnyUpdate" class="tracks-box">
-          <div v-if="checkResult.hasFrontendUpdate" class="track-row">
+          <div v-if="checkResult.hasCoreUpdate" class="track-row track-row-primary">
+            <div class="track-info">
+              <div class="track-title">一键更新至 v{{ checkResult.latestVersion }}</div>
+              <div class="track-desc">
+                <template v-if="hasSeparateFrontendPatch">
+                  下载核心引擎与最新前端界面补丁并校验 SHA256，自动热重启一次生效
+                </template>
+                <template v-else>
+                  下载核心引擎（已内嵌最新前端界面）并校验 SHA256，自动热重启一次生效
+                </template>
+                <span v-if="primaryPackageSize">
+                  · {{ primaryPackageSize }}
+                </span>
+              </div>
+            </div>
+            <el-button
+              type="primary"
+              size="small"
+              :loading="applyingTarget === 'all'"
+              :disabled="applyingTarget !== ''"
+              @click="handleApply('all')"
+            >
+              一键更新
+            </el-button>
+          </div>
+
+          <div v-else-if="checkResult.hasFrontendUpdate" class="track-row track-row-primary">
             <div class="track-info">
               <div class="track-title">前端界面热更新（v{{ checkResult.latestFrontendVersion }}）</div>
               <div class="track-desc">
@@ -75,39 +102,63 @@
               :disabled="applyingTarget !== ''"
               @click="handleApply('frontend')"
             >
-              秒级热更新
+              一键秒级热更新
             </el-button>
           </div>
 
-          <div v-if="checkResult.hasCoreUpdate" class="track-row">
-            <div class="track-info">
-              <div class="track-title">核心引擎更新（v{{ checkResult.latestVersion }}）</div>
-              <div class="track-desc">
-                下载 {{ checkResult.platform }} 核心并原子替换，桌面壳自动热重启生效
-                <span v-if="checkResult.coreAsset?.size">
-                  · {{ formatSize(checkResult.coreAsset.size) }}
-                </span>
+          <details v-if="checkResult.hasCoreUpdate && checkResult.hasFrontendUpdate" class="advanced-tracks">
+            <summary class="advanced-summary">高级选项：分项单独更新</summary>
+            <div class="advanced-list">
+              <div class="track-row">
+                <div class="track-info">
+                  <div class="track-title">仅热更新前端界面（v{{ checkResult.latestFrontendVersion }}）</div>
+                  <div class="track-desc">
+                    仅覆盖静态资源包，免重启快速生效
+                    <span v-if="checkResult.frontendAsset?.size">
+                      · {{ formatSize(checkResult.frontendAsset.size) }}
+                    </span>
+                  </div>
+                </div>
+                <el-button
+                  size="small"
+                  :loading="applyingTarget === 'frontend'"
+                  :disabled="applyingTarget !== ''"
+                  @click="handleApply('frontend')"
+                >
+                  仅更前端
+                </el-button>
+              </div>
+              <div class="track-row">
+                <div class="track-info">
+                  <div class="track-title">仅更新核心引擎（v{{ checkResult.latestVersion }}）</div>
+                  <div class="track-desc">
+                    下载 {{ checkResult.platform }} 核心并原子替换，自动热重启生效
+                    <span v-if="checkResult.coreAsset?.size">
+                      · {{ formatSize(checkResult.coreAsset.size) }}
+                    </span>
+                  </div>
+                </div>
+                <el-button
+                  size="small"
+                  :loading="applyingTarget === 'core'"
+                  :disabled="applyingTarget !== ''"
+                  @click="handleApply('core')"
+                >
+                  仅更核心
+                </el-button>
               </div>
             </div>
-            <el-button
-              type="primary"
-              size="small"
-              plain
-              :loading="applyingTarget === 'core'"
-              :disabled="applyingTarget !== ''"
-              @click="handleApply('core')"
-            >
-              更新并热重启
-            </el-button>
-          </div>
+          </details>
         </div>
       </div>
 
       <div v-else class="check-prompt-box">
-        <div class="prompt-text">点击下方按钮从 GitHub Releases 检查前端热更新与核心引擎新版本。</div>
-        <el-button type="primary" :loading="checking" @click="handleCheck">
+        <div class="prompt-text">
+          {{ checking ? '正在自动检查 GitHub Releases 最新版本...' : '点击下方按钮从 GitHub Releases 检查最新版本。' }}
+        </div>
+        <el-button type="primary" :loading="checking" @click="handleCheck(true)">
           <AppIcon name="update" :size="15" style="margin-right: 6px;" />
-          立即检查更新
+          {{ checking ? '正在检查...' : '立即检查更新' }}
         </el-button>
       </div>
     </div>
@@ -126,7 +177,7 @@
         </el-button>
         <div class="footer-right">
           <el-button @click="visible = false">关闭</el-button>
-          <el-button v-if="!checkResult" type="primary" :loading="checking" @click="handleCheck">检查更新</el-button>
+          <el-button v-if="!checkResult" type="primary" :loading="checking" @click="handleCheck(true)">检查更新</el-button>
         </div>
       </div>
     </template>
@@ -164,15 +215,34 @@ const visible = computed({
 
 const loadingInfo = ref(false)
 const checking = ref(false)
-const applyingTarget = ref<'' | 'frontend' | 'core'>('')
+const applyingTarget = ref<'' | 'all' | 'frontend' | 'core'>('')
 const rollingBack = ref(false)
 
 const info = ref<UpdateInfo | null>(null)
 const checkResult = ref<UpdateCheckResult | null>(null)
 const checkError = ref('')
 
+const normalizeVersion = (v?: string) => (v || '').trim().replace(/^v/i, '')
+
+const compareSemver = (a?: string, b?: string) => {
+  const pa = normalizeVersion(a).split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0)
+  const pb = normalizeVersion(b).split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    const va = pa[i] || 0
+    const vb = pb[i] || 0
+    if (va > vb) return 1
+    if (va < vb) return -1
+  }
+  return 0
+}
+
 const hasAnyUpdate = computed(() => {
   return Boolean(checkResult.value?.hasCoreUpdate || checkResult.value?.hasFrontendUpdate)
+})
+
+const hasSeparateFrontendPatch = computed(() => {
+  if (!checkResult.value?.hasFrontendUpdate || !checkResult.value?.latestVersion) return false
+  return compareSemver(checkResult.value.latestFrontendVersion, checkResult.value.latestVersion) > 0
 })
 
 const formatSize = (bytes: number) => {
@@ -181,6 +251,12 @@ const formatSize = (bytes: number) => {
   if (mb >= 1) return `${mb.toFixed(1)} MB`
   return `${Math.round(bytes / 1024)} KB`
 }
+
+const primaryPackageSize = computed(() => {
+  const coreBytes = checkResult.value?.coreAsset?.size || 0
+  const feBytes = hasSeparateFrontendPatch.value ? (checkResult.value?.frontendAsset?.size || 0) : 0
+  return formatSize(coreBytes + feBytes)
+})
 
 const formatTime = (iso: string) => {
   const d = new Date(iso)
@@ -200,13 +276,13 @@ const loadInfo = async () => {
   }
 }
 
-const handleCheck = async () => {
+const handleCheck = async (manual = true) => {
   checking.value = true
   checkError.value = ''
   try {
     const res: any = await checkUpdate()
     checkResult.value = res.data || null
-    if (!hasAnyUpdate.value) {
+    if (manual && !hasAnyUpdate.value) {
       ElMessage.success('当前已是最新版本')
     }
   } catch (err: any) {
@@ -216,33 +292,52 @@ const handleCheck = async () => {
   }
 }
 
-const waitForCoreRestartAndReload = async () => {
-  for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 300))
+const waitForCoreRestartAndReload = async (expectedVersion: string) => {
+  const targetVer = normalizeVersion(expectedVersion)
+  // 留出超过后端 350ms 退出延迟的窗口，防止首轮就打到尚未退出的旧进程
+  await new Promise((r) => setTimeout(r, 700))
+
+  let sawDisconnect = false
+  for (let i = 0; i < 45; i++) {
     try {
       const h: any = await checkHealth()
       if (h && h.status === 'ok') {
-        window.location.reload()
-        return
+        const runningVer = normalizeVersion(h.version)
+        if ((targetVer && runningVer === targetVer) || sawDisconnect) {
+          window.location.reload()
+          return
+        }
       }
     } catch (_) {
-      // 等待重启拉起中
+      sawDisconnect = true
     }
+    await new Promise((r) => setTimeout(r, 350))
   }
   ElMessage.warning('核心重启耗时较长，请稍后手动刷新页面')
 }
 
-const handleApply = async (target: 'frontend' | 'core') => {
+const handleApply = async (target: 'all' | 'frontend' | 'core') => {
   applyingTarget.value = target
+  const targetCoreVer = checkResult.value?.latestVersion || ''
   try {
-    const res: any = await applyUpdate(target)
+    let res: any
+    try {
+      res = await applyUpdate(target)
+    } catch (err: any) {
+      // 兼容尚未支持 target="all" 的旧版核心（core 包已内嵌最新前端）
+      if (target === 'all' && err?.response?.status === 400) {
+        res = await applyUpdate('core')
+      } else {
+        throw err
+      }
+    }
     const data: UpdateApplyResult = res.data
     ElMessage.success(data.message)
     emit('updated')
-    if (target === 'frontend') {
-      setTimeout(() => window.location.reload(), 450)
+    if (data.restartRequired) {
+      await waitForCoreRestartAndReload(data.newVersion || targetCoreVer)
     } else {
-      await waitForCoreRestartAndReload()
+      setTimeout(() => window.location.reload(), 450)
     }
   } catch (err: any) {
     ElMessage.error(`更新失败: ${err.message}`)
@@ -270,6 +365,7 @@ watch(
     if (open) {
       checkError.value = ''
       loadInfo()
+      handleCheck(false)
     }
   }
 )
@@ -420,6 +516,30 @@ watch(
   padding: 10px 12px;
   background: var(--bg-subtle);
   border-radius: var(--radius-sm);
+}
+
+.track-row-primary {
+  border: 1px solid var(--accent-primary-soft);
+  background: var(--bg-subtle);
+}
+
+.advanced-tracks {
+  margin-top: 2px;
+}
+
+.advanced-summary {
+  font-size: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
+
+.advanced-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .track-title {

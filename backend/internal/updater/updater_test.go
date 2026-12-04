@@ -310,3 +310,125 @@ func TestHasWebDistOverrideIgnoresOlderVersion(t *testing.T) {
 		t.Fatalf("expected CurrentFrontendVersion=1.1.6, got %s", got)
 	}
 }
+
+func TestApplyFullUpdateBranches(t *testing.T) {
+	origVer := version.Version
+	version.Version = "1.5.0"
+	defer func() { version.Version = origVer }()
+
+	frontendBytes := buildTestTarGz(t, map[string]string{
+		"index.html":    "<html><body>frontend-patch</body></html>",
+		"assets/app.js": "console.log('patch')",
+	})
+	feSum := sha256.Sum256(frontendBytes)
+	feSHA := hex.EncodeToString(feSum[:])
+
+	coreBytes := []byte("fake-core-v1.5.1")
+	coreSum := sha256.Sum256(coreBytes)
+	coreSHA := hex.EncodeToString(coreSum[:])
+
+	var mu atomic.Int32
+	var coreVersion atomic.Value
+	var feVersion atomic.Value
+	coreVersion.Store("1.5.1")
+	feVersion.Store("1.5.1")
+
+	var frontendDownloads atomic.Int32
+	var coreDownloads atomic.Int32
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			m := Manifest{
+				Version:         coreVersion.Load().(string),
+				FrontendVersion: feVersion.Load().(string),
+				Assets: map[string]AssetInfo{
+					"frontend": {
+						URL:    srv.URL + "/frontend.tar.gz",
+						SHA256: feSHA,
+						Size:   int64(len(frontendBytes)),
+					},
+					version.PlatformKey(): {
+						URL:    srv.URL + "/core.bin",
+						SHA256: coreSHA,
+						Size:   int64(len(coreBytes)),
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(m)
+		case "/frontend.tar.gz":
+			frontendDownloads.Add(1)
+			_, _ = w.Write(frontendBytes)
+		case "/core.bin":
+			coreDownloads.Add(1)
+			_, _ = w.Write(coreBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 分支1：同版本核心与前端均更新到 1.5.1 -> 仅下载核心并清理旧 web-dist，不重复下载前端
+	dataDir1 := t.TempDir()
+	execPath1 := filepath.Join(dataDir1, "monitor-core")
+	webDir1 := filepath.Join(dataDir1, "web-dist")
+	if err := os.MkdirAll(webDir1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(webDir1, "index.html"), []byte("old"), 0644)
+	_ = os.WriteFile(filepath.Join(webDir1, "version.json"), []byte(`{"version":"1.5.0"}`), 0644)
+
+	mgr1 := NewManager(dataDir1, execPath1, srv.URL+"/manifest.json", func() {
+		mu.Add(1)
+	})
+	res1, err := mgr1.ApplyFullUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("ApplyFullUpdate branch1 failed: %v", err)
+	}
+	if res1.Target != "all" || !res1.RestartRequired {
+		t.Fatalf("expected target=all restartRequired=true, got %+v", res1)
+	}
+	if frontendDownloads.Load() != 0 || coreDownloads.Load() != 1 {
+		t.Fatalf("expected 0 frontend downloads and 1 core download, got fe=%d core=%d", frontendDownloads.Load(), coreDownloads.Load())
+	}
+	if _, err := os.Stat(webDir1); !os.IsNotExist(err) {
+		t.Fatalf("expected stale web-dist to be cleaned after core update, err=%v", err)
+	}
+
+	// 分支2：仅前端更新 (core=1.5.0, frontend=1.5.1) -> 仅下载前端且免重启
+	frontendDownloads.Store(0)
+	coreDownloads.Store(0)
+	coreVersion.Store("1.5.0")
+	feVersion.Store("1.5.1")
+	dataDir2 := t.TempDir()
+	mgr2 := NewManager(dataDir2, filepath.Join(dataDir2, "monitor-core"), srv.URL+"/manifest.json", nil)
+	res2, err := mgr2.ApplyFullUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("ApplyFullUpdate branch2 failed: %v", err)
+	}
+	if res2.Target != "frontend" || res2.RestartRequired {
+		t.Fatalf("expected frontend-only update without restart, got %+v", res2)
+	}
+	if frontendDownloads.Load() != 1 || coreDownloads.Load() != 0 {
+		t.Fatalf("expected 1 frontend download and 0 core download, got fe=%d core=%d", frontendDownloads.Load(), coreDownloads.Load())
+	}
+
+	// 分支3：核心更新到 1.5.1 且前端热补丁高于核心 (1.5.2) -> 两者依次下载应用
+	frontendDownloads.Store(0)
+	coreDownloads.Store(0)
+	coreVersion.Store("1.5.1")
+	feVersion.Store("1.5.2")
+	dataDir3 := t.TempDir()
+	mgr3 := NewManager(dataDir3, filepath.Join(dataDir3, "monitor-core"), srv.URL+"/manifest.json", nil)
+	res3, err := mgr3.ApplyFullUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("ApplyFullUpdate branch3 failed: %v", err)
+	}
+	if res3.Target != "all" || !res3.RestartRequired {
+		t.Fatalf("expected target=all restartRequired=true, got %+v", res3)
+	}
+	if frontendDownloads.Load() != 1 || coreDownloads.Load() != 1 {
+		t.Fatalf("expected 1 frontend and 1 core download, got fe=%d core=%d", frontendDownloads.Load(), coreDownloads.Load())
+	}
+}

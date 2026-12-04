@@ -142,8 +142,8 @@ var Signatures = []ServiceSignature{
 		Category:    "Web 与反向代理",
 		DefaultPort: 80,
 		KnownPorts:  []int{80, 443, 8080, 8443},
-		ProcessKeys: []string{"nginx", "openresty"},
-		ImageKeys:   []string{"nginx", "openresty"},
+		ProcessKeys: []string{"nginx", "openresty", "tengine"},
+		ImageKeys:   []string{"nginx", "openresty", "tengine"},
 	},
 	{
 		Type:        "minio",
@@ -200,13 +200,27 @@ if command -v docker >/dev/null 2>&1; then
   docker ps --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}' 2>/dev/null
 fi
 echo "===PROCS==="
-ps -eo pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|memcached|minio|sqlservr|clickhouse|/www/server/)" | grep -vE "(grep|/www/server/panel/)" 2>/dev/null || true
+PROCS_OUT=$(ps -eww -o pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|tengine|memcached|minio|sqlservr|clickhouse|/www/server/)" | grep -vE "(grep|BT-Panel|BT-Task|/www/server/panel/pyenv)" 2>/dev/null || true)
+printf '%s\n' "$PROCS_OUT"
+echo "===PROC_EXES==="
+printf '%s\n' "$PROCS_OUT" | awk '{print $1}' | grep -E '^[0-9]+$' | head -n 80 | while IFS= read -r p; do
+  exe=$(readlink -f "/proc/$p/exe" 2>/dev/null || true)
+  if [ -n "$exe" ]; then
+    printf '%s\t%s\n' "$p" "$exe"
+  fi
+done
+echo "===BAOTA_BINS==="
+for b in /www/server/nginx/sbin/nginx /www/server/openresty/nginx/sbin/nginx /www/server/mysql/bin/mysqld /www/server/redis/src/redis-server /www/server/pgsql/bin/postgres /www/server/mongodb/bin/mongod /www/server/memcached/bin/memcached; do
+  if [ -x "$b" ]; then
+    echo "$b"
+  fi
+done
 echo "===VERSIONS==="
-if command -v mysql >/dev/null 2>&1; then mysql -V 2>/dev/null; elif [ -x /www/server/mysql/bin/mysqld ]; then /www/server/mysql/bin/mysqld -V 2>/dev/null; fi || true
-if command -v redis-server >/dev/null 2>&1; then redis-server -v 2>/dev/null; elif [ -x /www/server/redis/src/redis-server ]; then /www/server/redis/src/redis-server -v 2>/dev/null; fi || true
-if command -v psql >/dev/null 2>&1; then psql -V 2>/dev/null; elif [ -x /www/server/pgsql/bin/postgres ]; then /www/server/pgsql/bin/postgres -V 2>/dev/null; fi || true
-if command -v nginx >/dev/null 2>&1; then nginx -v 2>&1; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx -v 2>&1; elif [ -x /www/server/openresty/nginx/sbin/nginx ]; then /www/server/openresty/nginx/sbin/nginx -v 2>&1; fi || true
-if command -v mongod >/dev/null 2>&1; then mongod --version 2>/dev/null | head -n 1; elif [ -x /www/server/mongodb/bin/mongod ]; then /www/server/mongodb/bin/mongod --version 2>/dev/null | head -n 1; fi || true
+if [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx -v 2>&1; elif [ -x /www/server/openresty/nginx/sbin/nginx ]; then /www/server/openresty/nginx/sbin/nginx -v 2>&1; elif command -v nginx >/dev/null 2>&1; then nginx -v 2>&1; fi || true
+if [ -x /www/server/mysql/bin/mysqld ]; then /www/server/mysql/bin/mysqld -V 2>/dev/null; elif command -v mysql >/dev/null 2>&1; then mysql -V 2>/dev/null; fi || true
+if [ -x /www/server/redis/src/redis-server ]; then /www/server/redis/src/redis-server -v 2>/dev/null; elif command -v redis-server >/dev/null 2>&1; then redis-server -v 2>/dev/null; fi || true
+if [ -x /www/server/pgsql/bin/postgres ]; then /www/server/pgsql/bin/postgres -V 2>/dev/null; elif command -v psql >/dev/null 2>&1; then psql -V 2>/dev/null; fi || true
+if [ -x /www/server/mongodb/bin/mongod ]; then /www/server/mongodb/bin/mongod --version 2>/dev/null | head -n 1; elif command -v mongod >/dev/null 2>&1; then mongod --version 2>/dev/null | head -n 1; fi || true
 echo "===END==="
 `
 
@@ -215,6 +229,7 @@ type ListeningPort struct {
 	BindIP      string
 	Port        int
 	PID         string
+	AllPIDs     []string
 	ProcessName string
 	IsPublic    bool
 }
@@ -241,6 +256,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 	listeningPorts := parseListeningPorts(sections["PORTS"])
 	dockerContainers := parseDockerContainers(sections["DOCKER"])
 	pidCmdMap := parseProcessCommands(sections["PROCS"])
+	pidExeMap := parseProcExes(sections["PROC_EXES"])
 	versions := parseVersions(sections["VERSIONS"])
 
 	results := make([]MiddlewareInfo, 0)
@@ -248,6 +264,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 
 	// 1. 优先扫描 Docker 容器指纹 (容器运行模式)
 	dockerMatchedServices := make(map[string]bool) // 记录已由 Docker 承载的中间件类型
+	dockerClaimedPorts := make(map[int]bool)
 
 	for _, c := range dockerContainers {
 		for _, sig := range Signatures {
@@ -269,6 +286,10 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 				}
 				matchedKeys[key] = true
 				dockerMatchedServices[sig.Type] = true
+
+				for _, hp := range extractAllHostPorts(c.Ports) {
+					dockerClaimedPorts[hp] = true
+				}
 
 				port := sig.DefaultPort
 				bindAddr := "0.0.0.0"
@@ -306,20 +327,17 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 	}
 
 	// 2. 扫描宿主机监听端口 (物理/宿主机守护进程运行模式)
-	// 针对 Nginx 等多端口服务，支持聚合端口显示
-	var nginxItem *MiddlewareInfo
-	for i := range results {
-		if results[i].Type == "nginx" {
-			nginxItem = &results[i]
-			break
-		}
-	}
+	// 仅追踪宿主机 Nginx 索引，避免与 Docker Nginx 混并或因 append 扩容导致指针失效
+	hostNginxIdx := -1
 
 	for _, lp := range listeningPorts {
+		pids := collectLPIDs(lp)
 		lowerProc := strings.ToLower(lp.ProcessName)
-		cmdLine := pidCmdMap[lp.PID]
+		cmdLine := firstNonEmptyCmd(pids, pidCmdMap)
+		exePath := firstNonEmptyCmd(pids, pidExeMap)
 		lowerCmd := strings.ToLower(cmdLine)
-		serviceSource, installDir := detectServiceSource(cmdLine)
+		lowerExe := strings.ToLower(exePath)
+		serviceSource, installDir := resolveServiceSource(pids, pidCmdMap, pidExeMap)
 
 		// 过滤 Docker 端口转发代理进程与监控采集器 (如 postgres_export, node_exporter)
 		if strings.Contains(lowerProc, "docker") || strings.Contains(lowerProc, "export") || lowerProc == "alertmanager" || lowerProc == "prometheus" {
@@ -327,37 +345,47 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 		}
 
 		// 如果同一个宿主机进程 PID 已经存在卡片（例如 RabbitMQ 监听了 5672, 15672, 25672），则直接聚合端口
-		var existingPIDItem *MiddlewareInfo
-		for i := range results {
-			if results[i].DeployMode == "host" && results[i].PID == lp.PID && lp.PID != "" && lp.PID != "0" {
-				existingPIDItem = &results[i]
-				break
+		var existingPIDIdx = -1
+		if lp.PID != "" && lp.PID != "0" {
+			for i := range results {
+				if results[i].DeployMode == "host" && results[i].PID == lp.PID {
+					existingPIDIdx = i
+					break
+				}
 			}
 		}
-		if existingPIDItem != nil {
-			portStr := strconv.Itoa(lp.Port)
-			if !strings.Contains(existingPIDItem.Ports, portStr) {
-				existingPIDItem.Ports += ", " + portStr
-			}
-			if lp.IsPublic {
-				existingPIDItem.IsPublic = true
-			}
-			if existingPIDItem.Source == "" && serviceSource != "" {
-				existingPIDItem.Source = serviceSource
-				existingPIDItem.InstallDir = installDir
+		if existingPIDIdx != -1 {
+			appendUniquePort(&results[existingPIDIdx], lp.Port, lp.IsPublic)
+			if results[existingPIDIdx].Source == "" && serviceSource != "" {
+				results[existingPIDIdx].Source = serviceSource
+				results[existingPIDIdx].InstallDir = installDir
 			}
 			continue
 		}
 
-		// Nginx / OpenResty（含宝塔 Nginx/OpenResty）统一聚合为一个卡片并收集所有开放端口
-		isNginxProc := lowerProc == "nginx" || lowerProc == "openresty" ||
-			strings.Contains(lowerCmd, "/nginx") || strings.Contains(lowerCmd, "/openresty")
+		// Nginx / OpenResty / Tengine（含宝塔 Nginx/OpenResty）统一聚合为一个宿主机卡片并收集所有开放端口
+		isNginxProc := isNginxSignature(lowerProc, lowerCmd, lowerExe)
 		if isNginxProc {
-			if nginxItem == nil {
+			bestPID := lp.PID
+			if serviceSource == "" {
+				// 当 worker process 改写 argv 且读不到其自身 cmdline/exe 时，回查主/其他 nginx 进程补全宝塔来源与 master PID
+				if fallbackSrc, fallbackDir, fallbackPID := findNginxProcessFallback(pidCmdMap, pidExeMap); fallbackSrc != "" {
+					serviceSource = fallbackSrc
+					installDir = fallbackDir
+					if fallbackPID != "" {
+						bestPID = fallbackPID
+					}
+				}
+			}
+
+			if hostNginxIdx == -1 {
 				matchedKeys["nginx-host"] = true
 				procLabel := lp.ProcessName
 				if procLabel == "" {
 					procLabel = "nginx"
+				}
+				if bestPID == "" {
+					bestPID = firstPID(pids)
 				}
 				item := MiddlewareInfo{
 					ID:          "mw-nginx-host",
@@ -371,24 +399,18 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 					DeployMode:  "host",
 					Source:      serviceSource,
 					InstallDir:  installDir,
-					PID:         lp.PID,
+					PID:         bestPID,
 					Process:     procLabel,
 					Version:     versions["nginx"],
 					Status:      "running",
 				}
 				results = append(results, item)
-				nginxItem = &results[len(results)-1]
+				hostNginxIdx = len(results) - 1
 			} else {
-				portStr := strconv.Itoa(lp.Port)
-				if !strings.Contains(nginxItem.Ports, portStr) {
-					nginxItem.Ports += ", " + portStr
-				}
-				if lp.IsPublic {
-					nginxItem.IsPublic = true
-				}
-				if nginxItem.Source == "" && serviceSource != "" {
-					nginxItem.Source = serviceSource
-					nginxItem.InstallDir = installDir
+				appendUniquePort(&results[hostNginxIdx], lp.Port, lp.IsPublic)
+				if results[hostNginxIdx].Source == "" && serviceSource != "" {
+					results[hostNginxIdx].Source = serviceSource
+					results[hostNginxIdx].InstallDir = installDir
 				}
 			}
 			continue
@@ -399,7 +421,9 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 				continue // nginx 已在上方聚合处理
 			}
 
-			procMatched := matchesAnyProcess(lowerProc, sig.ProcessKeys) || matchesAnyProcess(lowerCmd, sig.ProcessKeys)
+			procMatched := matchesAnyProcess(lowerProc, sig.ProcessKeys) ||
+				matchesAnyProcess(lowerCmd, sig.ProcessKeys) ||
+				matchesAnyProcess(lowerExe, sig.ProcessKeys)
 
 			// 如果该类型已经在 Docker 容器中找到了，并且宿主机无独立专属进程名，则避免重复生成卡片
 			if dockerMatchedServices[sig.Type] && !procMatched {
@@ -421,6 +445,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 			}
 
 			if procMatched || (portMatched && !isGenericPort) {
+				// 同一宿主机服务若仅监听在多个地址（IPv4+IPv6）但无 PID（非 root ss），按 sig.Type+Port 去重并合并
 				key := fmt.Sprintf("%s-host-%d", sig.Type, lp.Port)
 				if matchedKeys[key] {
 					continue
@@ -431,6 +456,10 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 				procLabel := lp.ProcessName
 				if procLabel == "" && len(sig.ProcessKeys) > 0 {
 					procLabel = sig.ProcessKeys[0]
+				}
+				bestPID := lp.PID
+				if bestPID == "" {
+					bestPID = firstPID(pids)
 				}
 
 				item := MiddlewareInfo{
@@ -445,13 +474,144 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 					DeployMode:  "host",
 					Source:      serviceSource,
 					InstallDir:  installDir,
-					PID:         lp.PID,
+					PID:         bestPID,
 					Process:     procLabel,
 					Version:     ver,
 					Status:      "running",
 				}
 				results = append(results, item)
 			}
+		}
+	}
+
+	// 3. PROCS + PROC_EXES 兜底识别：解决非 root ss 无 PID 信息、IPv6/特殊端口或仅启动进程未被 PORTS 捕获的漏检问题
+	allProcPIDs := sortedPIDs(pidCmdMap, pidExeMap)
+
+	// 3.1 宿主机 Nginx / OpenResty / Tengine 进程兜底与宝塔属性回填
+	var fallbackNginxPID, fallbackNginxCmd, fallbackNginxSrc, fallbackNginxDir string
+	for _, pid := range allProcPIDs {
+		cmdLine := pidCmdMap[pid]
+		exePath := pidExeMap[pid]
+		if !isNginxSignature("", strings.ToLower(cmdLine), strings.ToLower(exePath)) {
+			continue
+		}
+		src, dir := resolveServiceSource([]string{pid}, pidCmdMap, pidExeMap)
+		if fallbackNginxPID == "" || (fallbackNginxSrc == "" && src != "") || strings.Contains(cmdLine, "master process") {
+			fallbackNginxPID = pid
+			fallbackNginxCmd = cmdLine
+			if src != "" {
+				fallbackNginxSrc = src
+				fallbackNginxDir = dir
+			}
+		}
+	}
+	if fallbackNginxPID != "" {
+		if hostNginxIdx != -1 {
+			if results[hostNginxIdx].Source == "" && fallbackNginxSrc != "" {
+				results[hostNginxIdx].Source = fallbackNginxSrc
+				results[hostNginxIdx].InstallDir = fallbackNginxDir
+			}
+			if results[hostNginxIdx].PID == "" {
+				results[hostNginxIdx].PID = fallbackNginxPID
+			}
+		} else {
+			matchedPorts, bindIP, isPub := findUnclaimedPorts(listeningPorts, dockerClaimedPorts, []int{80, 443, 888, 8080, 8443})
+			primaryPort := 80
+			portsText := "80"
+			if len(matchedPorts) > 0 {
+				primaryPort = matchedPorts[0]
+				portsText = joinInts(matchedPorts)
+			}
+			procName := "nginx"
+			if strings.Contains(strings.ToLower(fallbackNginxCmd), "openresty") {
+				procName = "openresty"
+			}
+			results = append(results, MiddlewareInfo{
+				ID:          "mw-nginx-host",
+				Type:        "nginx",
+				Name:        "Nginx / OpenResty",
+				Category:    "Web 与反向代理",
+				Port:        primaryPort,
+				Ports:       portsText,
+				BindAddress: bindIP,
+				IsPublic:    isPub,
+				DeployMode:  "host",
+				Source:      fallbackNginxSrc,
+				InstallDir:  fallbackNginxDir,
+				PID:         fallbackNginxPID,
+				Process:     procName,
+				Version:     versions["nginx"],
+				Status:      "running",
+			})
+			hostNginxIdx = len(results) - 1
+		}
+	}
+
+	// 3.2 其他宝塔宿主机服务进程兜底识别（MySQL/MariaDB, Redis, PostgreSQL, MongoDB, Memcached 等）与既有宿主机卡片来源回填
+	for _, sig := range Signatures {
+		if sig.Type == "nginx" {
+			continue
+		}
+		var procPID, procSrc, procDir string
+		for _, pid := range allProcPIDs {
+			lowerCmd := strings.ToLower(pidCmdMap[pid])
+			lowerExe := strings.ToLower(pidExeMap[pid])
+			if matchesAnyProcess(lowerCmd, sig.ProcessKeys) || matchesAnyProcess(lowerExe, sig.ProcessKeys) {
+				src, dir := resolveServiceSource([]string{pid}, pidCmdMap, pidExeMap)
+				if procPID == "" || (procSrc == "" && src != "") {
+					procPID = pid
+					if src != "" {
+						procSrc = src
+						procDir = dir
+					}
+				}
+			}
+		}
+		if procPID == "" {
+			continue
+		}
+
+		hasHostCard := false
+		for i := range results {
+			if results[i].DeployMode == "host" && results[i].Type == sig.Type {
+				hasHostCard = true
+				if results[i].Source == "" && procSrc != "" {
+					results[i].Source = procSrc
+					results[i].InstallDir = procDir
+				}
+				if results[i].PID == "" {
+					results[i].PID = procPID
+				}
+			}
+		}
+
+		// 仅对宿主机尚未建卡、且确认来自宝塔面板(/www/server/)的服务做兜底建卡，避免误报普通客户端命令
+		if !hasHostCard && procSrc == "baota" {
+			matchedPorts, bindIP, isPub := findUnclaimedPorts(listeningPorts, dockerClaimedPorts, sig.KnownPorts)
+			primaryPort := sig.DefaultPort
+			portsText := strconv.Itoa(sig.DefaultPort)
+			if len(matchedPorts) > 0 {
+				primaryPort = matchedPorts[0]
+				portsText = joinInts(matchedPorts)
+			}
+			procLabel := sig.ProcessKeys[0]
+			results = append(results, MiddlewareInfo{
+				ID:          fmt.Sprintf("mw-%s-%d", sig.Type, primaryPort),
+				Type:        sig.Type,
+				Name:        sig.Name,
+				Category:    sig.Category,
+				Port:        primaryPort,
+				Ports:       portsText,
+				BindAddress: bindIP,
+				IsPublic:    isPub,
+				DeployMode:  "host",
+				Source:      procSrc,
+				InstallDir:  procDir,
+				PID:         procPID,
+				Process:     procLabel,
+				Version:     versions[sig.Type],
+				Status:      "running",
+			})
 		}
 	}
 
@@ -498,8 +658,9 @@ func parseSections(out string) map[string][]string {
 }
 
 var (
-	reSSPort = regexp.MustCompile(`(?:\*|::|0\.0\.0\.0|127\.0\.0\.1|\[::\]|(?:\d{1,3}\.){3}\d{1,3}):(\d+)`)
-	reSSUser = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
+	reSSPort  = regexp.MustCompile(`^(.+):(\d+)$`)
+	reSSUser  = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
+	reSSPID   = regexp.MustCompile(`pid=(\d+)`)
 	reNetstat = regexp.MustCompile(`(\d+)/([^\s]+)`)
 )
 
@@ -524,9 +685,15 @@ func parseListeningPorts(lines []string) []ListeningPort {
 		}
 
 		var localAddr, pid, proc string
+		var allPIDs []string
 		for _, f := range fields {
-			if strings.Contains(f, ":") && reSSPort.MatchString(f) && localAddr == "" {
-				localAddr = f
+			if strings.Contains(f, ":") && !strings.HasPrefix(f, "users:") {
+				if m := reSSPort.FindStringSubmatch(f); len(m) == 3 {
+					if _, convErr := strconv.Atoi(m[2]); convErr == nil {
+						localAddr = f
+						break
+					}
+				}
 			}
 		}
 
@@ -534,36 +701,53 @@ func parseListeningPorts(lines []string) []ListeningPort {
 			continue
 		}
 
-		// 匹配进程信息
-		if userMatches := reSSUser.FindStringSubmatch(line); len(userMatches) >= 3 {
-			proc = userMatches[1]
-			pid = userMatches[2]
+		// 匹配进程信息（users:(...) 可能包含多个工作进程与主进程 PID，收集全部以防漏掉 master）
+		if userMatches := reSSUser.FindAllStringSubmatch(line, -1); len(userMatches) > 0 {
+			proc = userMatches[0][1]
+			pid = userMatches[0][2]
+			pidSet := make(map[string]bool)
+			for _, m := range userMatches {
+				if len(m) >= 3 && !pidSet[m[2]] {
+					pidSet[m[2]] = true
+					allPIDs = append(allPIDs, m[2])
+				}
+			}
+			for _, pm := range reSSPID.FindAllStringSubmatch(line, -1) {
+				if len(pm) >= 2 && !pidSet[pm[1]] {
+					pidSet[pm[1]] = true
+					allPIDs = append(allPIDs, pm[1])
+				}
+			}
 		} else if nsMatches := reNetstat.FindStringSubmatch(line); len(nsMatches) >= 3 {
 			pid = nsMatches[1]
 			proc = nsMatches[2]
+			allPIDs = []string{pid}
 		}
 
 		portMatches := reSSPort.FindStringSubmatch(localAddr)
-		if len(portMatches) < 2 {
+		if len(portMatches) < 3 {
 			continue
 		}
-		portNum, _ := strconv.Atoi(portMatches[1])
+		portNum, _ := strconv.Atoi(portMatches[2])
 		if portNum <= 0 {
 			continue
 		}
 
-		bindIP := "0.0.0.0"
-		if idx := strings.LastIndex(localAddr, ":"); idx != -1 {
-			bindIP = localAddr[:idx]
-		}
+		bindIP := portMatches[1]
 		bindIP = strings.Trim(bindIP, "[]")
+		if idx := strings.Index(bindIP, "%"); idx != -1 {
+			bindIP = bindIP[:idx]
+		}
+		if bindIP == "" {
+			bindIP = "0.0.0.0"
+		}
 
-		isPublic := bindIP == "0.0.0.0" || bindIP == "::" || bindIP == "*" || bindIP == ""
+		isPublic := bindIP == "0.0.0.0" || bindIP == "::" || bindIP == "*"
 		if ip := net.ParseIP(bindIP); ip != nil && !ip.IsLoopback() {
 			isPublic = true
 		}
 
-		key := fmt.Sprintf("%s-%d", proto, portNum)
+		key := fmt.Sprintf("%s-%d-%s", proto, portNum, pid)
 		if seen[key] {
 			continue
 		}
@@ -574,6 +758,7 @@ func parseListeningPorts(lines []string) []ListeningPort {
 			BindIP:      bindIP,
 			Port:        portNum,
 			PID:         pid,
+			AllPIDs:     allPIDs,
 			ProcessName: proc,
 			IsPublic:    isPublic,
 		})
@@ -648,6 +833,186 @@ func detectServiceSource(cmdLine string) (source string, installDir string) {
 		return "baota", btPrefix
 	}
 	return "baota", btPrefix + rest[:segEnd]
+}
+
+func parseProcExes(lines []string) map[string]string {
+	m := make(map[string]string, len(lines))
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		pid := strings.TrimSpace(parts[0])
+		exe := strings.TrimSpace(parts[1])
+		if pid != "" && exe != "" {
+			m[pid] = exe
+		}
+	}
+	return m
+}
+
+func collectLPIDs(lp ListeningPort) []string {
+	if len(lp.AllPIDs) > 0 {
+		return lp.AllPIDs
+	}
+	if lp.PID != "" {
+		return []string{lp.PID}
+	}
+	return nil
+}
+
+func firstNonEmptyCmd(pids []string, m map[string]string) string {
+	for _, p := range pids {
+		if v := m[p]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstPID(pids []string) string {
+	if len(pids) > 0 {
+		return pids[0]
+	}
+	return ""
+}
+
+func resolveServiceSource(pids []string, pidCmdMap, pidExeMap map[string]string) (string, string) {
+	for _, p := range pids {
+		if src, dir := detectServiceSource(pidExeMap[p]); src != "" {
+			return src, dir
+		}
+		if src, dir := detectServiceSource(pidCmdMap[p]); src != "" {
+			return src, dir
+		}
+	}
+	return "", ""
+}
+
+func isNginxSignature(lowerProc, lowerCmd, lowerExe string) bool {
+	return lowerProc == "nginx" || lowerProc == "openresty" || lowerProc == "tengine" ||
+		strings.Contains(lowerCmd, "/nginx") || strings.Contains(lowerCmd, "/openresty") || strings.Contains(lowerCmd, "/tengine") ||
+		strings.Contains(lowerCmd, "nginx:") ||
+		strings.Contains(lowerExe, "/nginx") || strings.Contains(lowerExe, "/openresty")
+}
+
+func findNginxProcessFallback(pidCmdMap, pidExeMap map[string]string) (src, dir, pid string) {
+	for _, p := range sortedPIDs(pidCmdMap, pidExeMap) {
+		cmdLine := pidCmdMap[p]
+		exePath := pidExeMap[p]
+		if !isNginxSignature("", strings.ToLower(cmdLine), strings.ToLower(exePath)) {
+			continue
+		}
+		s, d := resolveServiceSource([]string{p}, pidCmdMap, pidExeMap)
+		if s != "" {
+			if strings.Contains(cmdLine, "master process") || pid == "" {
+				src, dir, pid = s, d, p
+				if strings.Contains(cmdLine, "master process") {
+					return
+				}
+			}
+		}
+	}
+	return
+}
+
+func appendUniquePort(item *MiddlewareInfo, port int, isPublic bool) {
+	portStr := strconv.Itoa(port)
+	existing := strings.Split(item.Ports, ",")
+	found := false
+	for _, e := range existing {
+		if strings.TrimSpace(e) == portStr {
+			found = true
+			break
+		}
+	}
+	if !found {
+		if item.Ports == "" {
+			item.Ports = portStr
+		} else {
+			item.Ports += ", " + portStr
+		}
+	}
+	if isPublic {
+		item.IsPublic = true
+	}
+}
+
+func sortedPIDs(pidCmdMap, pidExeMap map[string]string) []string {
+	seen := make(map[string]bool)
+	pids := make([]string, 0, len(pidCmdMap)+len(pidExeMap))
+	for p := range pidCmdMap {
+		if !seen[p] {
+			seen[p] = true
+			pids = append(pids, p)
+		}
+	}
+	for p := range pidExeMap {
+		if !seen[p] {
+			seen[p] = true
+			pids = append(pids, p)
+		}
+	}
+	sort.Slice(pids, func(i, j int) bool {
+		ni, ei := strconv.Atoi(pids[i])
+		nj, ej := strconv.Atoi(pids[j])
+		if ei == nil && ej == nil {
+			return ni < nj
+		}
+		return pids[i] < pids[j]
+	})
+	return pids
+}
+
+func findUnclaimedPorts(listeningPorts []ListeningPort, dockerClaimedPorts map[int]bool, candidatePorts []int) ([]int, string, bool) {
+	candSet := make(map[int]bool, len(candidatePorts))
+	for _, p := range candidatePorts {
+		candSet[p] = true
+	}
+	var ports []int
+	seenPort := make(map[int]bool)
+	bindIP := "0.0.0.0"
+	isPublic := false
+	for _, lp := range listeningPorts {
+		if lp.ProcessName != "" || dockerClaimedPorts[lp.Port] || !candSet[lp.Port] {
+			continue
+		}
+		if !seenPort[lp.Port] {
+			seenPort[lp.Port] = true
+			ports = append(ports, lp.Port)
+			bindIP = lp.BindIP
+		}
+		if lp.IsPublic {
+			isPublic = true
+		}
+	}
+	return ports, bindIP, isPublic
+}
+
+func joinInts(nums []int) string {
+	parts := make([]string, 0, len(nums))
+	for _, n := range nums {
+		parts = append(parts, strconv.Itoa(n))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func extractAllHostPorts(portStr string) []int {
+	re := regexp.MustCompile(`(?::|\b)(\d+)->`)
+	all := re.FindAllStringSubmatch(portStr, -1)
+	res := make([]int, 0, len(all))
+	for _, m := range all {
+		if len(m) >= 2 {
+			if p, err := strconv.Atoi(m[1]); err == nil && p > 0 {
+				res = append(res, p)
+			}
+		}
+	}
+	return res
 }
 
 func parseVersions(lines []string) map[string]string {

@@ -40,15 +40,15 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 
 	switch serviceType {
 	case "nginx", "openresty":
-		cmd = `find /var/log/nginx /usr/local/nginx/logs /usr/local/openresty/nginx/logs /etc/nginx/logs /www/wwwlogs /www/server/nginx/logs /var/log -maxdepth 2 -type f \( -name "*access*.log" -o -name "*error*.log" -o -name "nginx*.log" \) 2>/dev/null | head -n 120 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+		cmd = `find /var/log/nginx /usr/local/nginx/logs /usr/local/openresty/nginx/logs /etc/nginx/logs /www/wwwlogs /www/server/nginx/logs /var/log -maxdepth 2 -type f \( -name "*access*.log" -o -name "*error*.log" -o -name "nginx*.log" \) 2>/dev/null | head -n 120 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	case "mysql", "mariadb":
-		cmd = `{ find /var/log/mysql /var/log/mariadb /var/lib/mysql /data /usr/local/mysql/data /www/server/data /www/server/mysql -maxdepth 3 -type f \( -name "*.err" -o -name "*mysqld*.log" -o -name "*mysql*.log" -o -name "*slow*.log" \) 2>/dev/null; ls -1 /var/log/mysqld.log /var/log/mysql.log 2>/dev/null; } | sort -u | head -n 120 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+		cmd = `{ find /var/log/mysql /var/log/mariadb /var/lib/mysql /data /usr/local/mysql/data /www/server/data /www/server/mysql -maxdepth 3 -type f \( -name "*.err" -o -name "*mysqld*.log" -o -name "*mysql*.log" -o -name "*slow*.log" \) 2>/dev/null; ls -1 /var/log/mysqld.log /var/log/mysql.log 2>/dev/null; } | sort -u | head -n 120 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	case "redis":
-		cmd = `find /var/log/redis /www/server/redis /var/log -maxdepth 2 -type f -name "*redis*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+		cmd = `find /var/log/redis /www/server/redis /var/log -maxdepth 2 -type f -name "*redis*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	case "postgresql":
-		cmd = `find /var/log/postgresql /www/server/pgsql /var/log -maxdepth 3 -type f \( -name "*postgres*.log" -o -name "*pg*.log" \) 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+		cmd = `find /var/log/postgresql /www/server/pgsql /var/log -maxdepth 3 -type f \( -name "*postgres*.log" -o -name "*pg*.log" \) 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	case "mongodb":
-		cmd = `find /var/log/mongodb /www/server/mongodb/log -maxdepth 2 -type f -name "*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+		cmd = `find /var/log/mongodb /www/server/mongodb/log -maxdepth 2 -type f -name "*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	default:
 		// 通用清理安全字符
 		cleanType := strings.Map(func(r rune) rune {
@@ -60,7 +60,7 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 		if cleanType == "" {
 			cleanType = "nginx"
 		}
-		cmd = fmt.Sprintf(`find /var/log /www/wwwlogs /www/server -maxdepth 3 -type f -name "*%s*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`, cleanType)
+		cmd = fmt.Sprintf(`find /var/log /www/wwwlogs /www/server -maxdepth 3 -type f -name "*%s*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`, cleanType)
 	}
 
 	out, err := d.pool.RunCommand(cfg, cmd, 10*time.Second)

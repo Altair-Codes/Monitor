@@ -42,14 +42,21 @@ type NginxFileContent struct {
 
 const nginxProbeScript = `
 echo "===NGINX_TEST==="
-NGX_BIN=$(command -v nginx 2>/dev/null || true)
+NGX_BIN=""
+for p in $(ps -eww -o args 2>/dev/null | awk '{print $1}' | grep -E '(^|/)(nginx|openresty)$' | sort -u); do
+  if [ -x "$p" ]; then NGX_BIN="$p"; break; fi
+done
 if [ -z "$NGX_BIN" ] && [ -x /www/server/nginx/sbin/nginx ]; then NGX_BIN="/www/server/nginx/sbin/nginx"; fi
 if [ -z "$NGX_BIN" ] && [ -x /www/server/openresty/nginx/sbin/nginx ]; then NGX_BIN="/www/server/openresty/nginx/sbin/nginx"; fi
+if [ -z "$NGX_BIN" ]; then NGX_BIN=$(command -v nginx 2>/dev/null || true); fi
 if [ -n "$NGX_BIN" ]; then "$NGX_BIN" -t 2>&1 || true; else echo "nginx binary not found"; fi
 echo "===NGINX_FILES==="
-find /etc/nginx /usr/local/nginx/conf /usr/local/openresty/nginx/conf /www/server/nginx/conf /www/server/openresty/nginx/conf /www/server/panel/vhost/nginx /www/server/panel/vhost/rewrite -maxdepth 4 -type f -name "*.conf" 2>/dev/null | sort -u | head -n 300 | while IFS= read -r f; do
-  if [ -f "$f" ]; then
-    ls -lh -- "$f" 2>/dev/null || echo "$f"
+{
+  find /www/server/nginx/conf /www/server/openresty/nginx/conf /www/server/panel/vhost/nginx /www/server/panel/vhost/rewrite -maxdepth 4 \( -type f -o -type l \) -name "*.conf" 2>/dev/null
+  find /etc/nginx /usr/local/nginx/conf /usr/local/openresty/nginx/conf -maxdepth 4 \( -type f -o -type l \) -name "*.conf" 2>/dev/null
+} | sort -u | head -n 500 | while IFS= read -r f; do
+  if [ -e "$f" ]; then
+    LC_ALL=C ls -lh -- "$f" 2>/dev/null || echo "$f"
   fi
 done
 echo "===END==="

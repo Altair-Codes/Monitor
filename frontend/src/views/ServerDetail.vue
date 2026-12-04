@@ -1173,7 +1173,16 @@
               />
             </div>
 
-            <div class="view-controls">
+            <div class="view-controls" style="display: flex; gap: 8px; align-items: center;">
+              <el-button
+                size="small"
+                type="warning"
+                plain
+                class="apple-btn"
+                @click="openNginxConfigs"
+              >
+                Nginx 配置
+              </el-button>
               <el-button
                 size="small"
                 type="primary"

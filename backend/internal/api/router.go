@@ -148,13 +148,20 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 				var req struct {
-					Target string `json:"target"` // "frontend" | "core"
+					Target string `json:"target"` // "all" | "frontend" | "core"
 				}
 				if err := c.ShouldBindJSON(&req); err != nil {
 					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 					return
 				}
 				switch req.Target {
+				case "all":
+					res, err := app.Updater.ApplyFullUpdate(c.Request.Context())
+					if err != nil {
+						c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusOK, gin.H{"data": res})
 				case "frontend":
 					res, err := app.Updater.ApplyFrontendUpdate(c.Request.Context())
 					if err != nil {
@@ -170,7 +177,7 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					}
 					c.JSON(http.StatusOK, gin.H{"data": res})
 				default:
-					c.JSON(http.StatusBadRequest, gin.H{"error": "无效的更新目标，仅支持 frontend 或 core"})
+					c.JSON(http.StatusBadRequest, gin.H{"error": "无效的更新目标，仅支持 all、frontend 或 core"})
 				}
 			})
 

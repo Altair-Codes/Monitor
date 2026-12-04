@@ -485,7 +485,7 @@ export interface UpdateCheckResult {
 }
 
 export interface UpdateApplyResult {
-  target: 'frontend' | 'core'
+  target: 'all' | 'frontend' | 'core'
   newVersion: string
   restartRequired: boolean
   message: string
@@ -493,7 +493,7 @@ export interface UpdateApplyResult {
 
 export const getUpdateInfo = () => apiClient.get('/api/update/info')
 export const checkUpdate = () => apiClient.get('/api/update/check')
-export const applyUpdate = (target: 'frontend' | 'core') => apiClient.post('/api/update/apply', { target })
+export const applyUpdate = (target: 'all' | 'frontend' | 'core') => apiClient.post('/api/update/apply', { target })
 export const rollbackFrontendUpdate = () => apiClient.post('/api/update/rollback-frontend')
 
 export interface AttachmentDirStat {
