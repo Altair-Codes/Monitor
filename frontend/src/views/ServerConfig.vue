@@ -141,6 +141,35 @@
         />
       </el-form-item>
 
+      <el-form-item label="附件存储目录">
+        <div class="paths-input-box">
+          <el-tag
+            v-for="(ap, idx) in (formData.attachmentPaths || [])"
+            :key="ap.path + '_' + idx"
+            closable
+            @close="removeAttachmentPath(idx)"
+          >
+            {{ ap.name ? `${ap.name} · ` : '' }}{{ settingsStore.maskPath(ap.path) }}
+          </el-tag>
+          <div class="new-path-row">
+            <el-input
+              v-model="newAttachmentName"
+              size="small"
+              placeholder="别名(可选，如 FastDFS主库)"
+              style="width: 155px;"
+            />
+            <el-input
+              v-model="newAttachmentPath"
+              size="small"
+              placeholder="输入绝对路径，例如 /dataext/fastdfs/store_path/data/"
+              style="width: 245px;"
+              @keyup.enter="addAttachmentPath"
+            />
+            <el-button size="small" type="primary" plain @click="addAttachmentPath">添加附件目录</el-button>
+          </div>
+        </div>
+      </el-form-item>
+
       <el-form-item label="连通性测试">
         <div class="test-connect-box">
           <el-button :loading="testing" type="info" plain @click="handleTestConnection">
@@ -213,6 +242,8 @@ const formRef = ref()
 const saving = ref(false)
 const testing = ref(false)
 const newPath = ref('')
+const newAttachmentName = ref('')
+const newAttachmentPath = ref('')
 const testResult = ref<{ success: boolean, latency?: string, error?: string } | null>(null)
 
 const groupSuggestions = computed(() => {
@@ -252,6 +283,7 @@ const formData = ref<Partial<ServerItem>>({
   passphrase: '',
   backupPaths: ['/data/backup', '/var/backups'],
   backupCommand: '',
+  attachmentPaths: [],
   group: '',
   tags: []
 })
@@ -267,10 +299,13 @@ watch(() => props.modelValue, (val) => {
   if (val) {
     testResult.value = null
     newPath.value = ''
+    newAttachmentName.value = ''
+    newAttachmentPath.value = ''
     if (props.editData) {
       formData.value = {
         ...props.editData,
         backupPaths: props.editData.backupPaths ? [...props.editData.backupPaths] : ['/data/backup'],
+        attachmentPaths: props.editData.attachmentPaths ? props.editData.attachmentPaths.map(item => ({ ...item })) : [],
         group: props.editData.group || '',
         tags: props.editData.tags ? [...props.editData.tags] : []
       }
@@ -286,6 +321,7 @@ watch(() => props.modelValue, (val) => {
         passphrase: '',
         backupPaths: ['/data/backup', '/var/backups'],
         backupCommand: '',
+        attachmentPaths: [],
         group: '',
         tags: []
       }
@@ -304,6 +340,26 @@ const addPath = () => {
 
 const removePath = (idx: number) => {
   formData.value.backupPaths?.splice(idx, 1)
+}
+
+const addAttachmentPath = () => {
+  const raw = newAttachmentPath.value.trim().replace(/\/+$/, '') || (newAttachmentPath.value.trim() === '/' ? '/' : '')
+  if (!raw) return
+  if (!raw.startsWith('/')) {
+    ElMessage.warning('附件存储目录必须是以 / 开头的绝对路径')
+    return
+  }
+  const list = formData.value.attachmentPaths || []
+  if (!list.some(item => item.path === raw)) {
+    list.push({ name: newAttachmentName.value.trim(), path: raw })
+    formData.value.attachmentPaths = list
+  }
+  newAttachmentName.value = ''
+  newAttachmentPath.value = ''
+}
+
+const removeAttachmentPath = (idx: number) => {
+  formData.value.attachmentPaths?.splice(idx, 1)
 }
 
 const handleTestConnection = async () => {

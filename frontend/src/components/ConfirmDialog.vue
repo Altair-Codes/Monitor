@@ -14,7 +14,7 @@
         <el-alert
           title="高危敏感运维操作警告"
           type="error"
-          description="该操作将对容器或镜像产生不可逆影响，请务必再次核实目标对象。"
+          description="该操作将对目标对象产生不可逆影响，请务必再次核实确认。"
           show-icon
           :closable="false"
         />
@@ -153,6 +153,8 @@ const actionLabel = computed(() => {
     case 'prune_volumes': return '清理未使用数据卷'
     case 'remove_volume': return '删除数据卷'
     case 'remove_network': return '删除网络'
+    case 'delete_file': return '删除文件'
+    case 'delete_dir': return '删除目录'
     case 'backup': return '执行备份任务'
     default: return '操作'
   }

@@ -1,5 +1,10 @@
 import apiClient, { getBridgeBaseUrl } from './client'
 
+export interface AttachmentPath {
+  name?: string
+  path: string
+}
+
 export interface ServerItem {
   id: string
   name: string
@@ -14,6 +19,7 @@ export interface ServerItem {
   hasKey?: boolean
   backupPaths: string[]
   backupCommand?: string
+  attachmentPaths?: AttachmentPath[]
   group?: string
   tags?: string[]
   createdAt?: string
@@ -485,3 +491,201 @@ export const getUpdateInfo = () => apiClient.get('/api/update/info')
 export const checkUpdate = () => apiClient.get('/api/update/check')
 export const applyUpdate = (target: 'frontend' | 'core') => apiClient.post('/api/update/apply', { target })
 export const rollbackFrontendUpdate = () => apiClient.post('/api/update/rollback-frontend')
+
+export interface AttachmentDirStat {
+  name: string
+  path: string
+  exists: boolean
+  sizeBytes: number
+  sizeHuman: string
+  sizeTimedOut: boolean
+  fileCount: number
+  recent24hCount: number
+  diskTotalBytes: number
+  diskUsedBytes: number
+  diskAvailBytes: number
+  diskUsagePercent: number
+  mountPoint: string
+}
+
+export interface AttachmentFileItem {
+  name: string
+  path: string
+  relPath: string
+  rootPath: string
+  type: 'dir' | 'file'
+  sizeBytes: number
+  sizeHuman: string
+  modTime: string
+  modTimeStr: string
+  ageHuman: string
+  isToday: boolean
+  ext: string
+}
+
+export interface AttachmentOverviewReport {
+  timestamp: string
+  directories: AttachmentDirStat[]
+  recentFiles: AttachmentFileItem[]
+  totalSizeBytes: number
+  totalSizeHuman: string
+  totalFiles: number
+  recent24hTotal: number
+}
+
+export interface AttachmentBrowseResult {
+  rootPath: string
+  currentPath: string
+  subPath: string
+  query: string
+  truncated: boolean
+  items: AttachmentFileItem[]
+}
+
+export const updateAttachmentPaths = (id: string, attachmentPaths: AttachmentPath[]) =>
+  apiClient.put(`/api/servers/${id}/attachments/paths`, { attachmentPaths })
+
+export const getAttachmentsOverview = (id: string, limit = 30) =>
+  apiClient.get(`/api/servers/${id}/attachments/overview`, { params: { limit } })
+
+export const browseAttachments = (
+  id: string,
+  params: { root: string; subpath?: string; q?: string; limit?: number }
+) => apiClient.get(`/api/servers/${id}/attachments/browse`, { params })
+
+const buildServerHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = {}
+  const activeServerConfig = sessionStorage.getItem('CURRENT_SERVER_SECRET')
+  if (activeServerConfig) {
+    headers['X-Server-Config'] = activeServerConfig
+  }
+  return headers
+}
+
+const downloadStreamBlob = async (
+  endpointUrl: string,
+  fallbackName: string
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const bridgeUrl = getBridgeBaseUrl()
+  const resp = await fetch(`${bridgeUrl}${endpointUrl}`, { headers: buildServerHeaders() })
+  if (!resp.ok) {
+    let errMsg = `下载失败 (HTTP ${resp.status})`
+    try {
+      const json = await resp.json()
+      if (json?.error) errMsg = json.error
+    } catch {
+      // 忽略非 JSON 错误体
+    }
+    throw new Error(errMsg)
+  }
+  const blob = await resp.blob()
+  const disp = resp.headers.get('content-disposition') || ''
+  let filename = fallbackName
+  const starMatch = disp.match(/filename\*=UTF-8''([^;]+)/i)
+  if (starMatch && starMatch[1]) {
+    try {
+      filename = decodeURIComponent(starMatch[1])
+    } catch {
+      // fallback
+    }
+  }
+  const contentType = resp.headers.get('content-type') || blob.type || 'application/octet-stream'
+  return { blob, filename, contentType }
+}
+
+export const fetchAttachmentBlob = async (
+  id: string,
+  root: string,
+  targetPath: string,
+  inline = false
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const qs = new URLSearchParams({
+    root,
+    path: targetPath,
+    inline: inline ? '1' : '0'
+  }).toString()
+  return downloadStreamBlob(
+    `/api/servers/${id}/attachments/download?${qs}`,
+    targetPath.split('/').pop() || 'attachment'
+  )
+}
+
+export interface ServerFileEntry {
+  name: string
+  path: string
+  type: 'dir' | 'file' | 'link'
+  mode: string
+  owner: string
+  sizeBytes: number
+  sizeHuman: string
+  modTime: string
+  modTimeStr: string
+  linkTarget?: string
+  ext: string
+  canDelete: boolean
+}
+
+export interface ServerFileListResult {
+  path: string
+  parentPath: string
+  showHidden: boolean
+  truncated: boolean
+  entries: ServerFileEntry[]
+}
+
+export const listServerFiles = (
+  id: string,
+  params: { path?: string; showHidden?: boolean; limit?: number }
+) =>
+  apiClient.get(`/api/servers/${id}/files/list`, {
+    params: {
+      path: params.path || '/',
+      showHidden: params.showHidden ? '1' : '0',
+      limit: params.limit || 500
+    }
+  })
+
+export const fetchServerFileBlob = async (
+  id: string,
+  targetPath: string,
+  inline = false
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const qs = new URLSearchParams({
+    path: targetPath,
+    inline: inline ? '1' : '0'
+  }).toString()
+  return downloadStreamBlob(
+    `/api/servers/${id}/files/download?${qs}`,
+    targetPath.split('/').pop() || 'file'
+  )
+}
+
+export const uploadServerFile = async (
+  id: string,
+  dir: string,
+  file: File,
+  overwrite = false
+): Promise<{ message: string; path: string; size: number }> => {
+  const bridgeUrl = getBridgeBaseUrl()
+  const form = new FormData()
+  form.append('dir', dir)
+  form.append('overwrite', overwrite ? '1' : '0')
+  form.append('file', file)
+
+  const resp = await fetch(`${bridgeUrl}/api/servers/${id}/files/upload`, {
+    method: 'POST',
+    headers: buildServerHeaders(),
+    body: form
+  })
+  const data = await resp.json().catch(() => ({}))
+  if (!resp.ok) {
+    throw new Error(data?.error || `上传失败 (HTTP ${resp.status})`)
+  }
+  return data
+}
+
+export const createServerDir = (id: string, dir: string, name: string) =>
+  apiClient.post(`/api/servers/${id}/files/mkdir`, { dir, name })
+
+export const deleteServerPath = (id: string, path: string, confirmName: string) =>
+  apiClient.post(`/api/servers/${id}/files/delete`, { path, confirmName })

@@ -154,6 +154,29 @@
         <button
           type="button"
           class="nav-item"
+          :class="{ active: activeTab === 'attachments' }"
+          @click="activeTab = 'attachments'"
+        >
+          <AppIcon name="folder" :size="16" />
+          <span class="nav-label">附件存储</span>
+          <span v-if="currentServer?.attachmentPaths?.length" class="nav-badge tabular-nums">
+            {{ currentServer.attachmentPaths.length }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'files' }"
+          @click="activeTab = 'files'"
+        >
+          <AppIcon name="document" :size="16" />
+          <span class="nav-label">文件管理</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
           :class="{ active: activeTab === 'terminal' }"
           @click="activeTab = 'terminal'"
         >
@@ -1358,6 +1381,22 @@
           </div>
         </section>
 
+        <!-- 5.5 附件存储管理 -->
+        <AttachmentStoragePanel
+          v-if="activeTab === 'attachments' && currentServer"
+          :server-id="currentServer.id"
+          :attachment-paths="currentServer.attachmentPaths"
+          @paths-updated="serverStore.loadServers()"
+        />
+
+        <!-- 5.6 服务器文件管理 -->
+        <ServerFileManagerPanel
+          v-if="activeTab === 'files' && currentServer"
+          :server-id="currentServer.id"
+          :attachment-paths="currentServer.attachmentPaths"
+          :backup-paths="currentServer.backupPaths"
+        />
+
         <!-- 6. Web SSH 终端 -->
         <section v-show="activeTab === 'terminal'" class="panel-section">
           <div class="panel-header">
@@ -1682,6 +1721,8 @@ import NginxConfigDrawer from '../components/NginxConfigDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
+import AttachmentStoragePanel from '../components/AttachmentStoragePanel.vue'
+import ServerFileManagerPanel from '../components/ServerFileManagerPanel.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 
 const handleHeaderMouseDown = (e: MouseEvent) => {
@@ -1719,6 +1760,8 @@ const VALID_DETAIL_TABS = new Set([
   'networks',
   'middlewares',
   'backups',
+  'attachments',
+  'files',
   'terminal'
 ])
 const resolveQueryTab = (q: any): string => {
