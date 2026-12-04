@@ -10,6 +10,9 @@ func TestShellQuoteAndMaskSensitiveEnv(t *testing.T) {
 	if got := shellQuote("hello 'world'"); got != `'hello '"'"'world'"'"''` {
 		t.Fatalf("unexpected shellQuote result: %s", got)
 	}
+	if got := safeArg("test-box\n$(id)"); got != `'test-box$(id)'` {
+		t.Fatalf("expected safeArg to strip newline and single-quote payload, got %s", got)
+	}
 	if got := maskSensitiveEnv("DB_PASSWORD=supersecret"); got != "DB_PASSWORD=***" {
 		t.Fatalf("expected password env masked, got %s", got)
 	}

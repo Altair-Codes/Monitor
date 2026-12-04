@@ -1,0 +1,182 @@
+package detector
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+)
+
+func TestParseDetectOutputBaotaServices(t *testing.T) {
+	raw := `===PORTS===
+tcp   LISTEN 0      511          0.0.0.0:80        0.0.0.0:*    users:(("nginx",pid=1012,fd=6))
+tcp   LISTEN 0      511          0.0.0.0:443       0.0.0.0:*    users:(("nginx",pid=1012,fd=7))
+tcp   LISTEN 0      128        127.0.0.1:3306      0.0.0.0:*    users:(("mysqld",pid=2048,fd=21))
+tcp   LISTEN 0      511        127.0.0.1:6379      0.0.0.0:*    users:(("redis-server",pid=3077,fd=6))
+tcp   LISTEN 0      1024       127.0.0.1:11211     0.0.0.0:*    users:(("memcached",pid=4099,fd=9))
+===DOCKER===
+===PROCS===
+ 1012 nginx           nginx: master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
+ 2048 mysqld          /www/server/mysql/bin/mysqld --defaults-file=/etc/my.cnf
+ 3077 redis-server    /www/server/redis/src/redis-server 127.0.0.1:6379
+ 4099 memcached       /www/server/memcached/bin/memcached -p 11211 -u root
+===VERSIONS===
+nginx version: nginx/1.24.0
+/www/server/mysql/bin/mysqld  Ver 8.0.36 for Linux on x86_64 (Source distribution)
+Redis server v=7.2.4 sha=00000000:0 malloc=jemalloc bits=64
+===END===`
+
+	list := ParseDetectOutput(raw)
+	if len(list) != 4 {
+		t.Fatalf("expected 4 baota middlewares, got %d: %+v", len(list), list)
+	}
+
+	byType := make(map[string]MiddlewareInfo, len(list))
+	for _, m := range list {
+		byType[m.Type] = m
+	}
+
+	ngx := byType["nginx"]
+	if ngx.Source != "baota" || ngx.InstallDir != "/www/server/nginx" || ngx.Ports != "80, 443" {
+		t.Fatalf("unexpected baota nginx info: %+v", ngx)
+	}
+	if ngx.Version != "nginx/1.24.0" {
+		t.Fatalf("expected nginx version, got %q", ngx.Version)
+	}
+
+	my := byType["mysql"]
+	if my.Source != "baota" || my.InstallDir != "/www/server/mysql" || my.Port != 3306 {
+		t.Fatalf("unexpected baota mysql info: %+v", my)
+	}
+
+	rd := byType["redis"]
+	if rd.Source != "baota" || rd.InstallDir != "/www/server/redis" || rd.Port != 6379 {
+		t.Fatalf("unexpected baota redis info: %+v", rd)
+	}
+
+	mc := byType["memcached"]
+	if mc.Source != "baota" || mc.InstallDir != "/www/server/memcached" || mc.Port != 11211 {
+		t.Fatalf("unexpected baota memcached info: %+v", mc)
+	}
+}
+
+func TestParseNginxConfigsOutputBaotaGrouping(t *testing.T) {
+	raw := `===NGINX_TEST===
+nginx: the configuration file /www/server/nginx/conf/nginx.conf syntax is ok
+nginx: configuration file /www/server/nginx/conf/nginx.conf test is successful
+===NGINX_FILES===
+-rw-r--r-- 1 root root 3.1K Dec  4 10:00 /www/server/nginx/conf/nginx.conf
+-rw-r--r-- 1 root root 1.8K Dec  4 10:02 /www/server/panel/vhost/nginx/shop.example.conf
+-rw-r--r-- 1 root root 420B Dec  4 10:05 /www/server/panel/vhost/rewrite/shop.example.conf
+===END===`
+
+	res := ParseNginxConfigsOutput(raw)
+	if !res.Syntax.Ok || res.MainConfig != "/www/server/nginx/conf/nginx.conf" {
+		t.Fatalf("unexpected nginx syntax/main: %+v", res)
+	}
+	if res.TotalFiles != 3 {
+		t.Fatalf("expected 3 config files, got %d", res.TotalFiles)
+	}
+	if res.Files[0].Group != "主配置文件" {
+		t.Fatalf("expected main config sorted first, got %q", res.Files[0].Group)
+	}
+	if res.Files[1].Group != "宝塔站点配置 (vhost)" {
+		t.Fatalf("expected baota vhost second, got %q", res.Files[1].Group)
+	}
+	if res.Files[2].Group != "宝塔伪静态 (rewrite)" {
+		t.Fatalf("expected baota rewrite third, got %q", res.Files[2].Group)
+	}
+}
+
+func TestSecurityPathValidationAndBypassPrevention(t *testing.T) {
+	// 1. Nginx 配置路径拦截 /etc/shadow、前缀碰撞、非 .conf、路径穿越
+	badNginx := []string{
+		"/etc/shadow",
+		"/etc/passwd",
+		"/etc/nginx-evil/hack.conf",
+		"/www/server/panel/vhost/nginx/../../shadow.conf",
+		"/www/server/nginx/sbin/nginx",
+		"relative/nginx.conf",
+		"/etc/nginx/evil\x00.conf",
+	}
+	for _, p := range badNginx {
+		if _, err := ValidateNginxConfigPath(p); err == nil {
+			t.Fatalf("expected ValidateNginxConfigPath(%q) rejected", p)
+		}
+	}
+
+	goodNginx := []string{
+		"/etc/nginx/nginx.conf",
+		"/www/server/nginx/conf/nginx.conf",
+		"/www/server/panel/vhost/nginx/0.default.conf",
+		"/www/server/panel/vhost/rewrite/demo.conf",
+	}
+	for _, p := range goodNginx {
+		if _, err := ValidateNginxConfigPath(p); err != nil {
+			t.Fatalf("expected ValidateNginxConfigPath(%q) allowed, got: %v", p, err)
+		}
+	}
+
+	// 2. HostLogs 路径拦截非日志后缀、前缀碰撞、数据目录密码文件
+	badLogs := []string{
+		"/www/server/data/ibdata1",
+		"/www/server/data/my.cnf",
+		"/data/app/configs/servers.json",
+		"/www/wwwlogs-evil/a.log",
+		"/var/log/../../etc/shadow.log",
+		"/etc/passwd",
+	}
+	for _, p := range badLogs {
+		if _, err := ValidateHostLogPath(p); err == nil {
+			t.Fatalf("expected ValidateHostLogPath(%q) rejected", p)
+		}
+	}
+
+	goodLogs := []string{
+		"/www/wwwlogs/shop.log",
+		"/www/wwwlogs/shop.error.log.1",
+		"/www/server/data/mysql-bin.err",
+		"/var/log/nginx/access.log",
+	}
+	for _, p := range goodLogs {
+		if _, err := ValidateHostLogPath(p); err != nil {
+			t.Fatalf("expected ValidateHostLogPath(%q) allowed, got: %v", p, err)
+		}
+	}
+}
+
+func TestDetectorConcurrentParseStress(t *testing.T) {
+	raw := `===PORTS===
+tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=101,fd=6))
+tcp LISTEN 0 128 127.0.0.1:3306 0.0.0.0:* users:(("mysqld",pid=202,fd=12))
+===DOCKER===
+===PROCS===
+ 101 nginx /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf
+ 202 mysqld /www/server/mysql/bin/mysqld --port=3306
+===VERSIONS===
+nginx version: nginx/1.24.0
+===END===`
+
+	const workers = 24
+	const iters = 50
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				res := ParseDetectOutput(raw)
+				if len(res) != 2 {
+					errCh <- fmt.Errorf("expected 2 results, got %d", len(res))
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}

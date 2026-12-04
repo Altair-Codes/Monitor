@@ -16,7 +16,7 @@ import (
 
 type MiddlewareInfo struct {
 	ID            string `json:"id"`
-	Type          string `json:"type"`          // "mysql", "redis", "postgresql", "rabbitmq", "elasticsearch", "kafka", "nacos", "nginx", "mongodb", "minio", "sqlserver", "clickhouse", "rocketmq"
+	Type          string `json:"type"`          // "mysql", "redis", "postgresql", "rabbitmq", "elasticsearch", "kafka", "nacos", "nginx", "mongodb", "minio", "sqlserver", "clickhouse", "rocketmq", "memcached"
 	Name          string `json:"name"`          // "MySQL", "Redis", "PostgreSQL", "RabbitMQ", "Elasticsearch", "Kafka", "Nacos", "Nginx", "MongoDB", "MinIO", "SQL Server", "ClickHouse", "RocketMQ"
 	Category      string `json:"category"`      // "关系型数据库", "键值缓存", "消息队列", "搜索引擎", "网关与注册中心", "对象存储", "NoSQL 数据库", "分析型数据库"
 	Port          int    `json:"port"`          // 主要端口
@@ -24,13 +24,15 @@ type MiddlewareInfo struct {
 	BindAddress   string `json:"bindAddress"`   // "0.0.0.0", "127.0.0.1", "::"
 	IsPublic      bool   `json:"isPublic"`      // 是否外网/局域网暴露
 	DeployMode    string `json:"deployMode"`    // "docker" or "host"
+	Source        string `json:"source,omitempty"`     // "baota" 表示宝塔面板安装部署的托管服务
+	InstallDir    string `json:"installDir,omitempty"` // 安装/运行目录（如 /www/server/nginx）
 	ContainerID   string `json:"containerId,omitempty"`
 	ContainerName string `json:"containerName,omitempty"`
 	Image         string `json:"image,omitempty"`
 	PID           string `json:"pid,omitempty"`
 	Process       string `json:"process,omitempty"`
 	Version       string `json:"version,omitempty"`
-	Status        string `json:"status"`        // "running"
+	Status        string `json:"status"` // "running"
 }
 
 type ServiceSignature struct {
@@ -170,6 +172,15 @@ var Signatures = []ServiceSignature{
 		ProcessKeys: []string{"sqlservr"},
 		ImageKeys:   []string{"mssql", "sqlserver"},
 	},
+	{
+		Type:        "memcached",
+		Name:        "Memcached",
+		Category:    "键值缓存",
+		DefaultPort: 11211,
+		KnownPorts:  []int{11211},
+		ProcessKeys: []string{"memcached"},
+		ImageKeys:   []string{"memcached"},
+	},
 }
 
 type Detector struct {
@@ -180,7 +191,7 @@ func NewDetector(pool *sshpool.Pool) *Detector {
 	return &Detector{pool: pool}
 }
 
-// 单次执行的极速嗅探脚本，汇聚端口监听、Docker 容器与关键进程
+// 单次执行的极速嗅探脚本，汇聚端口监听、Docker 容器、关键进程（兼容系统原生及宝塔 /www/server 路径）
 const detectBatchScript = `
 echo "===PORTS==="
 ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null
@@ -189,12 +200,13 @@ if command -v docker >/dev/null 2>&1; then
   docker ps --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}' 2>/dev/null
 fi
 echo "===PROCS==="
-ps -eo pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|minio|sqlservr|clickhouse)" | grep -v grep 2>/dev/null || true
+ps -eo pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|memcached|minio|sqlservr|clickhouse|/www/server/)" | grep -vE "(grep|/www/server/panel/)" 2>/dev/null || true
 echo "===VERSIONS==="
-mysql -V 2>/dev/null || true
-redis-server -v 2>/dev/null || true
-psql -V 2>/dev/null || true
-nginx -v 2>&1 || true
+if command -v mysql >/dev/null 2>&1; then mysql -V 2>/dev/null; elif [ -x /www/server/mysql/bin/mysqld ]; then /www/server/mysql/bin/mysqld -V 2>/dev/null; fi || true
+if command -v redis-server >/dev/null 2>&1; then redis-server -v 2>/dev/null; elif [ -x /www/server/redis/src/redis-server ]; then /www/server/redis/src/redis-server -v 2>/dev/null; fi || true
+if command -v psql >/dev/null 2>&1; then psql -V 2>/dev/null; elif [ -x /www/server/pgsql/bin/postgres ]; then /www/server/pgsql/bin/postgres -V 2>/dev/null; fi || true
+if command -v nginx >/dev/null 2>&1; then nginx -v 2>&1; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx -v 2>&1; elif [ -x /www/server/openresty/nginx/sbin/nginx ]; then /www/server/openresty/nginx/sbin/nginx -v 2>&1; fi || true
+if command -v mongod >/dev/null 2>&1; then mongod --version 2>/dev/null | head -n 1; elif [ -x /www/server/mongodb/bin/mongod ]; then /www/server/mongodb/bin/mongod --version 2>/dev/null | head -n 1; fi || true
 echo "===END==="
 `
 
@@ -220,10 +232,15 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("执行中间件雷达嗅探失败: %w", err)
 	}
+	return ParseDetectOutput(out), nil
+}
 
+// ParseDetectOutput 解析一次嗅探脚本输出并识别 Docker / 宿主机 / 宝塔托管服务
+func ParseDetectOutput(out string) []MiddlewareInfo {
 	sections := parseSections(out)
 	listeningPorts := parseListeningPorts(sections["PORTS"])
 	dockerContainers := parseDockerContainers(sections["DOCKER"])
+	pidCmdMap := parseProcessCommands(sections["PROCS"])
 	versions := parseVersions(sections["VERSIONS"])
 
 	results := make([]MiddlewareInfo, 0)
@@ -300,6 +317,9 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 
 	for _, lp := range listeningPorts {
 		lowerProc := strings.ToLower(lp.ProcessName)
+		cmdLine := pidCmdMap[lp.PID]
+		lowerCmd := strings.ToLower(cmdLine)
+		serviceSource, installDir := detectServiceSource(cmdLine)
 
 		// 过滤 Docker 端口转发代理进程与监控采集器 (如 postgres_export, node_exporter)
 		if strings.Contains(lowerProc, "docker") || strings.Contains(lowerProc, "export") || lowerProc == "alertmanager" || lowerProc == "prometheus" {
@@ -322,13 +342,23 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 			if lp.IsPublic {
 				existingPIDItem.IsPublic = true
 			}
+			if existingPIDItem.Source == "" && serviceSource != "" {
+				existingPIDItem.Source = serviceSource
+				existingPIDItem.InstallDir = installDir
+			}
 			continue
 		}
 
-		// Nginx 统一聚合为一个卡片并收集所有开放端口
-		if lowerProc == "nginx" {
+		// Nginx / OpenResty（含宝塔 Nginx/OpenResty）统一聚合为一个卡片并收集所有开放端口
+		isNginxProc := lowerProc == "nginx" || lowerProc == "openresty" ||
+			strings.Contains(lowerCmd, "/nginx") || strings.Contains(lowerCmd, "/openresty")
+		if isNginxProc {
 			if nginxItem == nil {
 				matchedKeys["nginx-host"] = true
+				procLabel := lp.ProcessName
+				if procLabel == "" {
+					procLabel = "nginx"
+				}
 				item := MiddlewareInfo{
 					ID:          "mw-nginx-host",
 					Type:        "nginx",
@@ -339,8 +369,10 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 					BindAddress: lp.BindIP,
 					IsPublic:    lp.IsPublic,
 					DeployMode:  "host",
+					Source:      serviceSource,
+					InstallDir:  installDir,
 					PID:         lp.PID,
-					Process:     lp.ProcessName,
+					Process:     procLabel,
 					Version:     versions["nginx"],
 					Status:      "running",
 				}
@@ -354,6 +386,10 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 				if lp.IsPublic {
 					nginxItem.IsPublic = true
 				}
+				if nginxItem.Source == "" && serviceSource != "" {
+					nginxItem.Source = serviceSource
+					nginxItem.InstallDir = installDir
+				}
 			}
 			continue
 		}
@@ -363,12 +399,13 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 				continue // nginx 已在上方聚合处理
 			}
 
+			procMatched := matchesAnyProcess(lowerProc, sig.ProcessKeys) || matchesAnyProcess(lowerCmd, sig.ProcessKeys)
+
 			// 如果该类型已经在 Docker 容器中找到了，并且宿主机无独立专属进程名，则避免重复生成卡片
-			if dockerMatchedServices[sig.Type] && !matchesAnyProcess(lowerProc, sig.ProcessKeys) {
+			if dockerMatchedServices[sig.Type] && !procMatched {
 				continue
 			}
 
-			procMatched := matchesAnyProcess(lowerProc, sig.ProcessKeys)
 			portMatched := false
 			for _, kp := range sig.KnownPorts {
 				if lp.Port == kp {
@@ -391,6 +428,10 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 				matchedKeys[key] = true
 
 				ver := versions[sig.Type]
+				procLabel := lp.ProcessName
+				if procLabel == "" && len(sig.ProcessKeys) > 0 {
+					procLabel = sig.ProcessKeys[0]
+				}
 
 				item := MiddlewareInfo{
 					ID:          fmt.Sprintf("mw-%s-%d", sig.Type, lp.Port),
@@ -402,8 +443,10 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 					BindAddress: lp.BindIP,
 					IsPublic:    lp.IsPublic,
 					DeployMode:  "host",
+					Source:      serviceSource,
+					InstallDir:  installDir,
 					PID:         lp.PID,
-					Process:     lp.ProcessName,
+					Process:     procLabel,
 					Version:     ver,
 					Status:      "running",
 				}
@@ -420,7 +463,7 @@ func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
 		return results[i].Name < results[j].Name
 	})
 
-	return results, nil
+	return results
 }
 
 func matchesAnyProcess(proc string, keys []string) bool {
@@ -566,18 +609,72 @@ func parseDockerContainers(lines []string) []DockerContainerInfo {
 	return list
 }
 
+func parseProcessCommands(lines []string) map[string]string {
+	m := make(map[string]string, len(lines))
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		pid := strings.TrimSpace(fields[0])
+		if pid == "" {
+			continue
+		}
+		// ps -eo pid,comm,args -> 保留 comm + 完整 args 方便识别路径与可执行文件
+		m[pid] = strings.Join(fields[1:], " ")
+	}
+	return m
+}
+
+func detectServiceSource(cmdLine string) (source string, installDir string) {
+	if cmdLine == "" {
+		return "", ""
+	}
+	const btPrefix = "/www/server/"
+	idx := strings.Index(cmdLine, btPrefix)
+	if idx < 0 {
+		return "", ""
+	}
+	rest := cmdLine[idx+len(btPrefix):]
+	segEnd := strings.IndexAny(rest, "/ \t")
+	if segEnd <= 0 {
+		if rest != "" {
+			return "baota", btPrefix + rest
+		}
+		return "baota", btPrefix
+	}
+	return "baota", btPrefix + rest[:segEnd]
+}
+
 func parseVersions(lines []string) map[string]string {
 	v := make(map[string]string)
 	for _, l := range lines {
 		l = strings.TrimSpace(l)
-		if strings.Contains(l, "mysql") || strings.Contains(l, "Distrib") {
-			v["mysql"] = l
+		lower := strings.ToLower(l)
+		if strings.Contains(lower, "mysql") || strings.Contains(lower, "mariadb") || strings.Contains(l, "Distrib") {
+			if _, ok := v["mysql"]; !ok {
+				v["mysql"] = l
+			}
 		} else if strings.Contains(l, "Redis server v=") {
-			v["redis"] = l
-		} else if strings.Contains(l, "psql") {
-			v["postgresql"] = l
+			if _, ok := v["redis"]; !ok {
+				v["redis"] = l
+			}
+		} else if strings.Contains(lower, "psql") || strings.Contains(lower, "postgres") {
+			if _, ok := v["postgresql"]; !ok {
+				v["postgresql"] = l
+			}
 		} else if strings.Contains(l, "nginx version:") {
-			v["nginx"] = strings.TrimPrefix(l, "nginx version: ")
+			if _, ok := v["nginx"]; !ok {
+				v["nginx"] = strings.TrimPrefix(l, "nginx version: ")
+			}
+		} else if strings.Contains(lower, "db version v") {
+			if _, ok := v["mongodb"]; !ok {
+				v["mongodb"] = l
+			}
 		}
 	}
 	return v

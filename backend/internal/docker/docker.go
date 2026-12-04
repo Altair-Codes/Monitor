@@ -378,14 +378,13 @@ func (dm *DockerManager) SaveImageBackup(cfg config.ServerConfig, imageTag, targ
 	return dm.pool.RunCommand(cfg, cmd, 120*time.Second)
 }
 
-// safeArg 防止命令拼接注入
+// safeArg 使用单引号严格转义并剥离换行/空字符，彻底防止命令拼接注入
 func safeArg(s string) string {
-	s = strings.ReplaceAll(s, ";", "")
-	s = strings.ReplaceAll(s, "&", "")
-	s = strings.ReplaceAll(s, "|", "")
-	s = strings.ReplaceAll(s, "$", "")
-	s = strings.ReplaceAll(s, "`", "")
-	s = strings.ReplaceAll(s, "\"", "")
-	s = strings.ReplaceAll(s, "'", "")
-	return strings.TrimSpace(s)
+	clean := strings.Map(func(r rune) rune {
+		if r == 0 || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, s)
+	return shellQuote(strings.TrimSpace(clean))
 }

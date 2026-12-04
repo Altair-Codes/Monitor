@@ -2,10 +2,12 @@ package detector
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"path/filepath"
+	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -37,12 +39,16 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 	var cmd string
 
 	switch serviceType {
-	case "nginx":
-		cmd = `find /var/log/nginx /usr/local/nginx/logs /etc/nginx/logs /var/log -maxdepth 2 -type f \( -name "*access*.log" -o -name "*error*.log" -o -name "nginx*.log" \) 2>/dev/null | xargs ls -lh 2>/dev/null || true`
+	case "nginx", "openresty":
+		cmd = `find /var/log/nginx /usr/local/nginx/logs /usr/local/openresty/nginx/logs /etc/nginx/logs /www/wwwlogs /www/server/nginx/logs /var/log -maxdepth 2 -type f \( -name "*access*.log" -o -name "*error*.log" -o -name "nginx*.log" \) 2>/dev/null | head -n 120 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
 	case "mysql", "mariadb":
-		cmd = `ls -lh /var/log/mysqld.log /var/log/mysql/*.log /var/log/mariadb/*.log /var/lib/mysql/*.err /var/log/mysql.log /data/mysql/*.err /usr/local/mysql/data/*.err /data/mysql*/*.err /data/mysql*/*.log 2>/dev/null || find /var/log /data /usr/local -maxdepth 3 -type f \( -name "*.err" -o -name "*mysqld*.log" -o -name "*mysql*.log" \) 2>/dev/null | xargs ls -lh 2>/dev/null || true`
+		cmd = `{ find /var/log/mysql /var/log/mariadb /var/lib/mysql /data /usr/local/mysql/data /www/server/data /www/server/mysql -maxdepth 3 -type f \( -name "*.err" -o -name "*mysqld*.log" -o -name "*mysql*.log" -o -name "*slow*.log" \) 2>/dev/null; ls -1 /var/log/mysqld.log /var/log/mysql.log 2>/dev/null; } | sort -u | head -n 120 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
 	case "redis":
-		cmd = `ls -lh /var/log/redis/*.log /var/log/redis.log 2>/dev/null || true`
+		cmd = `find /var/log/redis /www/server/redis /var/log -maxdepth 2 -type f -name "*redis*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+	case "postgresql":
+		cmd = `find /var/log/postgresql /www/server/pgsql /var/log -maxdepth 3 -type f \( -name "*postgres*.log" -o -name "*pg*.log" \) 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
+	case "mongodb":
+		cmd = `find /var/log/mongodb /www/server/mongodb/log -maxdepth 2 -type f -name "*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`
 	default:
 		// 通用清理安全字符
 		cleanType := strings.Map(func(r rune) rune {
@@ -54,7 +60,7 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 		if cleanType == "" {
 			cleanType = "nginx"
 		}
-		cmd = fmt.Sprintf(`find /var/log -maxdepth 2 -type f -name "*%s*.log" 2>/dev/null | xargs ls -lh 2>/dev/null || true`, cleanType)
+		cmd = fmt.Sprintf(`find /var/log /www/wwwlogs /www/server -maxdepth 3 -type f -name "*%s*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do ls -lh -- "$f" 2>/dev/null || true; done`, cleanType)
 	}
 
 	out, err := d.pool.RunCommand(cfg, cmd, 10*time.Second)
@@ -89,7 +95,7 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 			continue
 		}
 
-		fullPath := filepath.Clean(strings.Join(parts[pathIdx:], " "))
+		fullPath := path.Clean(strings.ReplaceAll(strings.Join(parts[pathIdx:], " "), "\\", "/"))
 		if seen[fullPath] {
 			continue
 		}
@@ -105,7 +111,7 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 		}
 
 		files = append(files, ServiceLogFile{
-			Name:      filepath.Base(fullPath),
+			Name:      path.Base(fullPath),
 			Path:      fullPath,
 			SizeHuman: sizeStr,
 			ModTime:   modTime,
@@ -131,9 +137,52 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 	return files, nil
 }
 
+var (
+	reLogFileSuffix = regexp.MustCompile(`(?i)(?:\.log|\.err|\.out|\.slow)(?:\.\d+)?$`)
+	allowedLogRoots = []string{
+		"/var/log",
+		"/usr/local/nginx/logs",
+		"/usr/local/openresty/nginx/logs",
+		"/etc/nginx/logs",
+		"/var/lib/mysql",
+		"/data",
+		"/www/wwwlogs",
+		"/www/server/data",
+		"/www/server/nginx/logs",
+		"/www/server/mysql",
+		"/www/server/redis",
+		"/www/server/pgsql",
+		"/www/server/mongodb/log",
+	}
+)
+
+// ValidateHostLogPath 严格校验宿主机日志绝对路径、文件后缀及目录边界
+func ValidateHostLogPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", errors.New("非法日志路径: 包含空字符")
+	}
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", errors.New("非法日志路径: 禁止包含上级目录跳转")
+		}
+	}
+	clean := path.Clean(norm)
+	if !strings.HasPrefix(clean, "/") {
+		return "", errors.New("非法日志路径: 必须为以 / 开头的绝对路径")
+	}
+	if !reLogFileSuffix.MatchString(path.Base(clean)) {
+		return "", errors.New("安全拦截: 仅允许追踪 .log / .err / .out / .slow 格式日志")
+	}
+	if !isWithinAllowedRoot(clean, allowedLogRoots) {
+		return "", errors.New("安全拦截: 禁止读取非标准日志目录下的文件")
+	}
+	return clean, nil
+}
+
 // StreamHostLogs 通过 WebSocket 实时流式读取宿主机日志 (tail -n <tail> -f <path>)
 // 当客户端断开、关闭弹窗或超时休眠时，立即触发 session.Close()，远端 sshd 自动以 SIGHUP 杀死 tail 进程，0 资源残留
-func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, path string, tail int) {
+func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, logPath string, tail int) {
 	ws, err := hostLogUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		log.Printf("宿主机实时日志 WebSocket 升级失败: %v", err)
@@ -149,23 +198,9 @@ func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, path 
 		return ws.WriteMessage(msgType, data)
 	}
 
-	path = filepath.Clean(strings.TrimSpace(path))
-	if !filepath.IsAbs(path) || strings.Contains(path, "..") {
-		_ = safeWrite(websocket.TextMessage, []byte("\r\n[安全拦截] 非法日志路径: 必须为标准绝对路径\r\n"))
-		return
-	}
-
-	// 路径安全校验
-	allowedPrefixes := []string{"/var/log", "/usr/local/", "/etc/nginx", "/var/lib/mysql", "/data"}
-	allowed := false
-	for _, p := range allowedPrefixes {
-		if strings.HasPrefix(path, p) {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		_ = safeWrite(websocket.TextMessage, []byte("\r\n[安全拦截] 禁止读取非标准日志目录下的文件\r\n"))
+	cleanPath, err := ValidateHostLogPath(logPath)
+	if err != nil {
+		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[安全拦截] %v\r\n", err)))
 		return
 	}
 
@@ -201,8 +236,14 @@ func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, path 
 		return
 	}
 
-	// 执行远程 tail -n tail -f
-	cmd := fmt.Sprintf("tail -n %d -f %s", tail, safeArg(path))
+	// 执行远程 readlink -f 校验后再追踪 tail -f，防止符号链接越权读出系统敏感文件
+	cmd := fmt.Sprintf(`REAL=$(readlink -f -- %s 2>/dev/null) || { echo "[错误] 日志文件不存在"; exit 1; }
+case "$REAL" in
+  /var/log/*|/usr/local/nginx/logs/*|/usr/local/openresty/nginx/logs/*|/etc/nginx/logs/*|/var/lib/mysql/*|/data/*|/www/wwwlogs/*|/www/server/data/*|/www/server/nginx/logs/*|/www/server/mysql/*|/www/server/redis/*|/www/server/pgsql/*|/www/server/mongodb/log/*) ;;
+  *) echo "[安全拦截] 符号链接指向非标准日志目录，已拒绝"; exit 1 ;;
+esac
+[ -f "$REAL" ] && [ -r "$REAL" ] || { echo "[错误] 目标不可读或非普通文件"; exit 1; }
+exec tail -n %d -f -- "$REAL"`, safeArg(cleanPath), tail)
 	if err := session.Start(cmd); err != nil {
 		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动 tail 追踪失败: %v\r\n", err)))
 		return

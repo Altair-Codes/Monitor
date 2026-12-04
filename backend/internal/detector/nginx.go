@@ -1,8 +1,9 @@
 package detector
 
 import (
+	"errors"
 	"fmt"
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -41,25 +42,42 @@ type NginxFileContent struct {
 
 const nginxProbeScript = `
 echo "===NGINX_TEST==="
-nginx -t 2>&1 || true
+NGX_BIN=$(command -v nginx 2>/dev/null || true)
+if [ -z "$NGX_BIN" ] && [ -x /www/server/nginx/sbin/nginx ]; then NGX_BIN="/www/server/nginx/sbin/nginx"; fi
+if [ -z "$NGX_BIN" ] && [ -x /www/server/openresty/nginx/sbin/nginx ]; then NGX_BIN="/www/server/openresty/nginx/sbin/nginx"; fi
+if [ -n "$NGX_BIN" ]; then "$NGX_BIN" -t 2>&1 || true; else echo "nginx binary not found"; fi
 echo "===NGINX_FILES==="
-find /etc/nginx /usr/local/nginx/conf /usr/local/openresty/nginx/conf -maxdepth 4 -type f -name "*.conf" 2>/dev/null | sort -u | while read -r f; do
+find /etc/nginx /usr/local/nginx/conf /usr/local/openresty/nginx/conf /www/server/nginx/conf /www/server/openresty/nginx/conf /www/server/panel/vhost/nginx /www/server/panel/vhost/rewrite -maxdepth 4 -type f -name "*.conf" 2>/dev/null | sort -u | head -n 300 | while IFS= read -r f; do
   if [ -f "$f" ]; then
-    ls -lh "$f" 2>/dev/null || echo "$f"
+    ls -lh -- "$f" 2>/dev/null || echo "$f"
   fi
 done
 echo "===END==="
 `
 
-var reMainConfig = regexp.MustCompile(`configuration file\s+(\S+)\s+(syntax is ok|test)`)
+var (
+	reMainConfig        = regexp.MustCompile(`configuration file\s+(\S+)\s+(syntax is ok|test)`)
+	allowedNginxRoots   = []string{
+		"/etc/nginx",
+		"/usr/local/nginx",
+		"/usr/local/openresty",
+		"/www/server/nginx",
+		"/www/server/openresty",
+		"/www/server/panel/vhost",
+	}
+)
 
-// GetNginxConfigs 智能探测目标服务器 Nginx 的配置文件拓扑树及 nginx -t 语法检测状态
+// GetNginxConfigs 智能探测目标服务器 Nginx 的配置文件拓扑树（含系统默认与宝塔面板目录）及 nginx -t 语法检测状态
 func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult, error) {
 	out, err := d.pool.RunCommand(cfg, nginxProbeScript, 15*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("探测 Nginx 配置拓扑失败: %w", err)
 	}
+	return ParseNginxConfigsOutput(out), nil
+}
 
+// ParseNginxConfigsOutput 解析 nginxProbeScript 输出并归类主配置、虚拟主机与宝塔配置树
+func ParseNginxConfigsOutput(out string) *NginxConfigsResult {
 	sections := parseSections(out)
 	testOut := strings.TrimSpace(strings.Join(sections["NGINX_TEST"], "\n"))
 	fileLines := sections["NGINX_FILES"]
@@ -70,7 +88,7 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 
 	var mainConfig string
 	if match := reMainConfig.FindStringSubmatch(testOut); len(match) > 1 {
-		mainConfig = match[1]
+		mainConfig = path.Clean(match[1])
 	}
 
 	// 2. 解析文件列表
@@ -86,7 +104,8 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 			continue
 		}
 
-		cleanPath := filepath.Clean(item.Path)
+		cleanPath := path.Clean(strings.ReplaceAll(item.Path, "\\", "/"))
+		item.Path = cleanPath
 		if seen[cleanPath] {
 			continue
 		}
@@ -96,6 +115,10 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 			if mainConfig == "" {
 				mainConfig = cleanPath
 			}
+		} else if strings.Contains(cleanPath, "/panel/vhost/rewrite/") {
+			item.Group = "宝塔伪静态 (rewrite)"
+		} else if strings.Contains(cleanPath, "/panel/vhost/nginx/") {
+			item.Group = "宝塔站点配置 (vhost)"
 		} else if strings.Contains(cleanPath, "/vhost/") || strings.HasSuffix(item.Dir, "/vhost") {
 			item.Group = "虚拟主机 (vhost)"
 		} else if strings.Contains(cleanPath, "/conf.d/") || strings.HasSuffix(item.Dir, "/conf.d") {
@@ -103,7 +126,7 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 		} else if strings.Contains(cleanPath, "/sites-") {
 			item.Group = "站点配置 (sites)"
 		} else {
-			parentDir := filepath.Base(item.Dir)
+			parentDir := path.Base(item.Dir)
 			if parentDir != "nginx" && parentDir != "conf" && parentDir != "." && parentDir != "/" {
 				item.Group = parentDir + " 目录"
 			} else {
@@ -114,7 +137,7 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 		files = append(files, item)
 	}
 
-	// 3. 排序策略：主配置置顶 -> 虚拟主机 -> 其它按名称升序
+	// 3. 排序策略：主配置置顶 -> 宝塔站点/虚拟主机 -> 其它按名称升序
 	sort.Slice(files, func(i, j int) bool {
 		g1, g2 := files[i].Group, files[j].Group
 		if g1 != g2 {
@@ -124,11 +147,10 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 			if g2 == "主配置文件" {
 				return false
 			}
-			if strings.HasPrefix(g1, "虚拟主机") {
-				return true
-			}
-			if strings.HasPrefix(g2, "虚拟主机") {
-				return false
+			isVhost1 := strings.Contains(g1, "vhost")
+			isVhost2 := strings.Contains(g2, "vhost")
+			if isVhost1 != isVhost2 {
+				return isVhost1
 			}
 			return g1 < g2
 		}
@@ -143,36 +165,73 @@ func (d *Detector) GetNginxConfigs(cfg config.ServerConfig) (*NginxConfigsResult
 		},
 		Files:      files,
 		TotalFiles: len(files),
-	}, nil
+	}
 }
 
-// GetNginxConfigContent 安全读取目标主机指定的 Nginx 配置文件内容
-func (d *Detector) GetNginxConfigContent(cfg config.ServerConfig, path string) (*NginxFileContent, error) {
-	path = filepath.Clean(strings.TrimSpace(path))
-	if !filepath.IsAbs(path) || strings.Contains(path, "..") {
-		return nil, fmt.Errorf("非法文件路径: 必须为标准绝对路径")
-	}
-	if !strings.HasSuffix(strings.ToLower(path), ".conf") {
-		return nil, fmt.Errorf("安全拦截: 仅允许读取 .conf 配置文件")
-	}
-
-	allowedPrefixes := []string{"/etc/nginx", "/usr/local/nginx", "/usr/local/openresty", "/var/www", "/etc/"}
-	allowed := false
-	for _, p := range allowedPrefixes {
-		if strings.HasPrefix(path, p) {
-			allowed = true
-			break
+func isWithinAllowedRoot(cleanPath string, roots []string) bool {
+	for _, root := range roots {
+		cleanRoot := path.Clean(root)
+		if cleanPath == cleanRoot || strings.HasPrefix(cleanPath, cleanRoot+"/") {
+			return true
 		}
 	}
-	if !allowed {
-		return nil, fmt.Errorf("安全拦截: 目标文件不在允许的 Nginx 配置目录范围内")
+	return false
+}
+
+// ValidateNginxConfigPath 严格校验 Nginx 配置文件绝对路径边界，防御跨目录读取与前缀碰撞
+func ValidateNginxConfigPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", errors.New("非法文件路径: 包含空字符")
+	}
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", errors.New("非法文件路径: 禁止包含上级目录跳转")
+		}
+	}
+	clean := path.Clean(norm)
+	if !strings.HasPrefix(clean, "/") {
+		return "", errors.New("非法文件路径: 必须为以 / 开头的绝对路径")
+	}
+	if !strings.HasSuffix(strings.ToLower(clean), ".conf") {
+		return "", errors.New("安全拦截: 仅允许读取 .conf 配置文件")
+	}
+	if !isWithinAllowedRoot(clean, allowedNginxRoots) {
+		return "", errors.New("安全拦截: 目标文件不在允许的 Nginx 配置目录范围内")
+	}
+	return clean, nil
+}
+
+// GetNginxConfigContent 安全读取目标主机指定的 Nginx 配置文件内容（含远端 readlink -f 软链逃逸校验）
+func (d *Detector) GetNginxConfigContent(cfg config.ServerConfig, targetPath string) (*NginxFileContent, error) {
+	cleanPath, err := ValidateNginxConfigPath(targetPath)
+	if err != nil {
+		return nil, err
 	}
 
-	// 限制读取最大 2MB 文本，避免大文件撑爆网络
-	cmd := fmt.Sprintf("head -c 2097152 %s 2>/dev/null", safeArg(path))
+	// 远端二次校验 readlink -f 真实路径，阻断软链接逃逸读取系统敏感文件
+	cmd := fmt.Sprintf(`REAL=$(readlink -f -- %s 2>/dev/null) || { echo "ERR:NOT_FOUND"; exit 0; }
+case "$REAL" in
+  /etc/nginx/*|/usr/local/nginx/*|/usr/local/openresty/*|/www/server/nginx/*|/www/server/openresty/*|/www/server/panel/vhost/*) ;;
+  *) echo "ERR:SYMLINK_ESCAPE"; exit 0 ;;
+esac
+[ -f "$REAL" ] && [ -r "$REAL" ] || { echo "ERR:NOT_READABLE"; exit 0; }
+head -c 2097152 -- "$REAL" 2>/dev/null`, safeArg(cleanPath))
+
 	out, err := d.pool.RunCommand(cfg, cmd, 10*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("读取配置文件失败: %w", err)
+	}
+	trimmed := strings.TrimSpace(out)
+	if strings.HasPrefix(trimmed, "ERR:") {
+		switch trimmed {
+		case "ERR:SYMLINK_ESCAPE":
+			return nil, errors.New("安全拦截: 检测到符号链接指向允许目录之外")
+		case "ERR:NOT_FOUND":
+			return nil, fmt.Errorf("配置文件不存在: %s", cleanPath)
+		default:
+			return nil, fmt.Errorf("配置文件不可读: %s", cleanPath)
+		}
 	}
 
 	lines := strings.Count(out, "\n")
@@ -181,7 +240,7 @@ func (d *Detector) GetNginxConfigContent(cfg config.ServerConfig, path string) (
 	}
 
 	return &NginxFileContent{
-		Path:    path,
+		Path:    cleanPath,
 		Content: out,
 		Lines:   lines,
 		Size:    int64(len(out)),
@@ -208,8 +267,8 @@ func parseLsConfLine(line string) NginxConfigFile {
 		p := parts[0]
 		return NginxConfigFile{
 			Path:      p,
-			Name:      filepath.Base(p),
-			Dir:       filepath.Dir(p),
+			Name:      path.Base(p),
+			Dir:       path.Dir(p),
 			SizeHuman: "-",
 			ModTime:   "-",
 		}
@@ -229,8 +288,8 @@ func parseLsConfLine(line string) NginxConfigFile {
 
 	return NginxConfigFile{
 		Path:      fullPath,
-		Name:      filepath.Base(fullPath),
-		Dir:       filepath.Dir(fullPath),
+		Name:      path.Base(fullPath),
+		Dir:       path.Dir(fullPath),
 		SizeHuman: sizeStr,
 		ModTime:   modTime,
 	}

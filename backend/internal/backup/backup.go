@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -46,38 +47,70 @@ func NewBackupManager(pool *sshpool.Pool) *BackupManager {
 	return &BackupManager{pool: pool}
 }
 
+func backupShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+// BuildScanScript 校验备份目录列表并生成单引号安全转义的远程扫描脚本
+func BuildScanScript(targetPaths []string) (string, []string, error) {
+	if len(targetPaths) == 0 {
+		targetPaths = []string{"/data/backup", "/var/backups", "/www/backup", "/backup"}
+	}
+
+	cleaned := make([]string, 0, len(targetPaths))
+	seen := make(map[string]struct{}, len(targetPaths))
+	for _, raw := range targetPaths {
+		p := strings.TrimSpace(raw)
+		if p == "" || strings.ContainsRune(p, '\x00') || strings.Contains(p, "..") {
+			continue
+		}
+		norm := path.Clean(strings.ReplaceAll(p, "\\", "/"))
+		if !strings.HasPrefix(norm, "/") {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		cleaned = append(cleaned, norm)
+	}
+	if len(cleaned) == 0 {
+		return "", nil, errors.New("未包含任何有效备份目录绝对路径")
+	}
+
+	var sb strings.Builder
+	sb.WriteString("for d in ")
+	for _, p := range cleaned {
+		sb.WriteString(backupShellQuote(p))
+		sb.WriteByte(' ')
+	}
+	sb.WriteString("; do\n")
+	sb.WriteString("  if [ -d \"$d\" ]; then\n")
+	sb.WriteString("    echo \"===DIR===$d\"\n")
+	sb.WriteString("    find \"$d\" -maxdepth 2 -type f -exec stat -c \"%n|%s|%Y\" {} + 2>/dev/null || ls -l --time-style=+%s \"$d\" 2>/dev/null\n")
+	sb.WriteString("  fi\n")
+	sb.WriteString("done\n")
+	return sb.String(), cleaned, nil
+}
+
 // ScanBackups 扫描配置中的备份路径并统计文件
 func (bm *BackupManager) ScanBackups(cfg config.ServerConfig, targetPaths []string) (*BackupReport, error) {
 	if len(targetPaths) == 0 {
 		targetPaths = cfg.BackupPaths
 	}
-	if len(targetPaths) == 0 {
-		// 默认检测常用备份路径
-		targetPaths = []string{"/data/backup", "/var/backups", "/backup"}
+	script, cleanedPaths, err := BuildScanScript(targetPaths)
+	if err != nil {
+		return nil, err
 	}
 
-	// 拼接扫描脚本
-	var sb strings.Builder
-	sb.WriteString("for d in ")
-	for _, p := range targetPaths {
-		sb.WriteString(fmt.Sprintf("\"%s\" ", strings.TrimSpace(p)))
-	}
-	sb.WriteString("; do\n")
-	sb.WriteString("  if [ -d \"$d\" ]; then\n")
-	sb.WriteString("    echo \"===DIR===$d\"\n")
-	// 尝试 stat，若不支持则降级 ls
-	sb.WriteString("    find \"$d\" -maxdepth 2 -type f -exec stat -c \"%n|%s|%Y\" {} + 2>/dev/null || ls -l --time-style=+%s \"$d\" 2>/dev/null\n")
-	sb.WriteString("  fi\n")
-	sb.WriteString("done\n")
-
-	out, err := bm.pool.RunCommand(cfg, sb.String(), 15*time.Second)
+	out, err := bm.pool.RunCommand(cfg, script, 15*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("执行备份文件扫描失败: %w", err)
 	}
 
 	report := &BackupReport{
 		Timestamp:    time.Now(),
-		PathsScanned: targetPaths,
+		PathsScanned: cleanedPaths,
 		Files:        make([]BackupFile, 0),
 	}
 
