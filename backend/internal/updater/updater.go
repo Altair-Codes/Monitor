@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -115,6 +116,9 @@ func NewManager(dataDir, execPath, manifestURL string, onRequestRestart func()) 
 			Timeout: 0,
 			Transport: &http.Transport{
 				Proxy:                 resolveSystemProxyFunc(),
+				DisableKeepAlives:     true, // 禁用长连接复用，彻底规避代理节点回收空闲连接导致的 EOF 断连
+				ForceAttemptHTTP2:     false,
+				IdleConnTimeout:       15 * time.Second,
 				TLSHandshakeTimeout:   15 * time.Second,
 				ResponseHeaderTimeout: 30 * time.Second,
 			},
@@ -167,6 +171,31 @@ func getDarwinSystemProxy() *url.URL {
 	}
 	darwinProxyCached = parseScutilProxyOutput(string(out))
 	return darwinProxyCached
+}
+
+func invalidateSystemProxyCache() {
+	darwinProxyMu.Lock()
+	darwinProxyExpires = time.Time{}
+	darwinProxyMu.Unlock()
+}
+
+func isRetryableNetErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "tls handshake timeout") ||
+		strings.Contains(msg, "connection refused")
 }
 
 func parseScutilProxyOutput(out string) *url.URL {
@@ -259,43 +288,97 @@ func (m *Manager) GetInfo() UpdateInfo {
 }
 
 func (m *Manager) FetchManifest(ctx context.Context) (*Manifest, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+	retryDelays := []time.Duration{350 * time.Millisecond, 800 * time.Millisecond}
+	var lastErr error
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, m.manifestURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "MultiServerMonitor/"+version.Version)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Timeout") {
-			return nil, fmt.Errorf("连接 GitHub Releases 超时（请确认已开启代理或网络畅通）: %w", err)
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("获取更新清单失败: %w", err)
-	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, errors.New("当前仓库尚未发布包含 manifest.json 的正式 Release，请等待发版流水线完成后再试")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("更新清单接口返回异常状态码: %d", resp.StatusCode)
+		reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, m.manifestURL, nil)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "MultiServerMonitor/"+version.Version)
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := m.httpClient.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			if attempt < len(retryDelays) && isRetryableNetErr(err) {
+				m.httpClient.CloseIdleConnections()
+				invalidateSystemProxyCache()
+				select {
+				case <-time.After(retryDelays[attempt]):
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			break
+		}
+
+		if resp.StatusCode == http.StatusNotFound {
+			_ = resp.Body.Close()
+			cancel()
+			return nil, errors.New("当前仓库尚未发布包含 manifest.json 的正式 Release，请等待发版流水线完成后再试")
+		}
+		if resp.StatusCode >= 500 && attempt < len(retryDelays) {
+			lastErr = fmt.Errorf("更新清单接口返回异常状态码: %d", resp.StatusCode)
+			_ = resp.Body.Close()
+			cancel()
+			m.httpClient.CloseIdleConnections()
+			select {
+			case <-time.After(retryDelays[attempt]):
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			cancel()
+			return nil, fmt.Errorf("更新清单接口返回异常状态码: %d", resp.StatusCode)
+		}
+
+		var manifest Manifest
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&manifest)
+		_ = resp.Body.Close()
+		cancel()
+		if decErr != nil {
+			lastErr = decErr
+			if attempt < len(retryDelays) && isRetryableNetErr(decErr) {
+				m.httpClient.CloseIdleConnections()
+				invalidateSystemProxyCache()
+				select {
+				case <-time.After(retryDelays[attempt]):
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return nil, fmt.Errorf("解析更新清单失败: %w", decErr)
+		}
+		if strings.TrimSpace(manifest.Version) == "" {
+			return nil, errors.New("更新清单缺少 version 字段")
+		}
+		if strings.TrimSpace(manifest.FrontendVersion) == "" {
+			manifest.FrontendVersion = manifest.Version
+		}
+		return &manifest, nil
 	}
 
-	var manifest Manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&manifest); err != nil {
-		return nil, fmt.Errorf("解析更新清单失败: %w", err)
+	if errors.Is(lastErr, context.DeadlineExceeded) || strings.Contains(lastErr.Error(), "Timeout") {
+		return nil, fmt.Errorf("连接 GitHub Releases 超时（请确认已开启代理或网络畅通）: %w", lastErr)
 	}
-	if strings.TrimSpace(manifest.Version) == "" {
-		return nil, errors.New("更新清单缺少 version 字段")
+	if isRetryableNetErr(lastErr) && strings.Contains(strings.ToLower(lastErr.Error()), "eof") {
+		return nil, fmt.Errorf("获取更新清单失败：代理或网络连接被远端中断 (EOF)，请点击重试或检查代理节点 (%w)", lastErr)
 	}
-	if strings.TrimSpace(manifest.FrontendVersion) == "" {
-		manifest.FrontendVersion = manifest.Version
-	}
-	return &manifest, nil
+	return nil, fmt.Errorf("获取更新清单失败: %w", lastErr)
 }
 
 func (m *Manager) CheckUpdate(ctx context.Context) (*CheckResult, error) {
@@ -367,7 +450,7 @@ func (m *Manager) applyFrontendLocked(ctx context.Context, manifest *Manifest) (
 	tmpArchivePath := tmpArchive.Name()
 	defer os.Remove(tmpArchivePath)
 
-	if err := m.downloadAndVerify(ctx, asset.URL, asset.SHA256, tmpArchive); err != nil {
+	if err := m.downloadFileAndVerify(ctx, asset.URL, asset.SHA256, tmpArchive); err != nil {
 		_ = tmpArchive.Close()
 		return nil, err
 	}
@@ -466,7 +549,7 @@ func (m *Manager) applyCoreLocked(ctx context.Context, manifest *Manifest) (*App
 		return nil, fmt.Errorf("创建核心更新临时文件失败: %w", err)
 	}
 
-	if err := m.downloadAndVerify(ctx, asset.URL, asset.SHA256, outFile); err != nil {
+	if err := m.downloadFileAndVerify(ctx, asset.URL, asset.SHA256, outFile); err != nil {
 		_ = outFile.Close()
 		_ = os.Remove(tmpPath)
 		return nil, err
@@ -578,6 +661,43 @@ func (m *Manager) RollbackFrontend() error {
 		return fmt.Errorf("回退内置前端失败: %w", err)
 	}
 	return nil
+}
+
+func (m *Manager) downloadFileAndVerify(ctx context.Context, downloadURL, expectedSHA256 string, dst *os.File) error {
+	retryDelays := []time.Duration{400 * time.Millisecond, 900 * time.Millisecond}
+	var lastErr error
+
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt > 0 {
+			if _, seekErr := dst.Seek(0, io.SeekStart); seekErr != nil {
+				return seekErr
+			}
+			if truncErr := dst.Truncate(0); truncErr != nil {
+				return truncErr
+			}
+		}
+
+		err := m.downloadAndVerify(ctx, downloadURL, expectedSHA256, dst)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt < len(retryDelays) && isRetryableNetErr(err) {
+			m.httpClient.CloseIdleConnections()
+			invalidateSystemProxyCache()
+			select {
+			case <-time.After(retryDelays[attempt]):
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		break
+	}
+	return lastErr
 }
 
 func (m *Manager) downloadAndVerify(ctx context.Context, url, expectedSHA256 string, dst io.Writer) error {

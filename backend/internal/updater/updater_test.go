@@ -435,3 +435,40 @@ func TestApplyFullUpdateBranches(t *testing.T) {
 		t.Fatalf("expected updater httpClient.Timeout == 0 to avoid truncating large binary downloads, got %v", mgr3.httpClient.Timeout)
 	}
 }
+
+func TestFetchManifestRetriesOnEOF(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n <= 2 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("ResponseWriter does not implement http.Hijacker")
+			}
+			conn, _, err := hj.Hijack()
+			if err == nil && conn != nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Manifest{
+			Version:         "1.7.1",
+			FrontendVersion: "1.7.1",
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(t.TempDir(), "", srv.URL+"/manifest.json", nil)
+	tr, ok := mgr.httpClient.Transport.(*http.Transport)
+	if !ok || !tr.DisableKeepAlives {
+		t.Fatal("expected DisableKeepAlives == true to avoid stale proxy connections")
+	}
+
+	m, err := mgr.FetchManifest(context.Background())
+	if err != nil {
+		t.Fatalf("expected FetchManifest to succeed after EOF retries, got: %v", err)
+	}
+	if m.Version != "1.7.1" || attempts.Load() != 3 {
+		t.Fatalf("unexpected manifest/attempts: version=%q attempts=%d", m.Version, attempts.Load())
+	}
+}

@@ -108,7 +108,7 @@
         </el-button>
         <div class="footer-right">
           <el-button @click="visible = false">关闭</el-button>
-          <el-button v-if="!checkResult" type="primary" :loading="checking" @click="handleCheck(true)">检查更新</el-button>
+          <el-button v-if="!checkResult && !checkError" type="primary" :loading="checking" @click="handleCheck(true)">检查更新</el-button>
         </div>
       </div>
     </template>
