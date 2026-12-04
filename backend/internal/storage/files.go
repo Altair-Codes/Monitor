@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -91,6 +92,76 @@ func ValidateDeletablePath(targetPath, confirmName string) (string, error) {
 		return "", fmt.Errorf("双重确认名称不匹配：需输入 [%s] 才可执行删除", base)
 	}
 	return clean, nil
+}
+
+var (
+	reChmodMode = regexp.MustCompile(`^[0-7]{3,4}$`)
+	reOwnerSpec = regexp.MustCompile(`^[a-zA-Z0-9._-]+(:[a-zA-Z0-9._-]*)?$`)
+)
+
+// ValidateMutablePath 校验文件/目录重命名与权限修改路径（禁止 / 及一级顶层系统目录）
+func ValidateMutablePath(targetPath string) (string, error) {
+	clean, err := ValidateAbsoluteDirPath(targetPath)
+	if err != nil {
+		return "", err
+	}
+	if clean == "/" {
+		return "", errors.New("安全保护：禁止直接修改系统根目录或一级顶层目录")
+	}
+	trimmed := strings.TrimPrefix(clean, "/")
+	segs := strings.Split(trimmed, "/")
+	if len(segs) <= 1 {
+		return "", errors.New("安全保护：禁止直接修改系统根目录或一级顶层目录")
+	}
+	return clean, nil
+}
+
+// ValidateChmodMode 校验八进制权限字符串（仅允许 3~4 位 0-7 数字，如 644 / 0755）
+func ValidateChmodMode(mode string) (string, error) {
+	clean := strings.TrimSpace(mode)
+	if !reChmodMode.MatchString(clean) {
+		return "", fmt.Errorf("非法权限模式 [%s]：仅支持 3~4 位八进制数字（例如 644、755）", clean)
+	}
+	return clean, nil
+}
+
+// ValidateOwnerSpec 校验属主规格（允许为空，非空时匹配 user 或 user:group）
+func ValidateOwnerSpec(owner string) (string, error) {
+	clean := strings.TrimSpace(owner)
+	if clean == "" {
+		return "", nil
+	}
+	if !reOwnerSpec.MatchString(clean) {
+		return "", fmt.Errorf("非法属主格式 [%s]：仅支持 user 或 user:group 格式", clean)
+	}
+	return clean, nil
+}
+
+// ValidateBatchDownloadPaths 校验批量打包下载基准目录与单层文件名列表
+func ValidateBatchDownloadPaths(baseDir string, names []string) (string, []string, error) {
+	cleanBase, err := ValidateAbsoluteDirPath(baseDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(names) == 0 {
+		return "", nil, errors.New("请至少选择一个文件或目录进行打包下载")
+	}
+	if len(names) > 200 {
+		return "", nil, errors.New("单次批量下载最多支持 200 项，请分批勾选")
+	}
+	seen := make(map[string]bool, len(names))
+	cleaned := make([]string, 0, len(names))
+	for _, raw := range names {
+		cleanName, err := ValidateUploadFileName(raw)
+		if err != nil {
+			return "", nil, fmt.Errorf("非法选中项 [%s]: %w", raw, err)
+		}
+		if !seen[cleanName] {
+			seen[cleanName] = true
+			cleaned = append(cleaned, cleanName)
+		}
+	}
+	return cleanBase, cleaned, nil
 }
 
 // ListDirectory 读取服务器指定目录下的第一层文件与子目录
@@ -497,4 +568,209 @@ rm -rf -- %s && echo "OK"`,
 		return "", fmt.Errorf("删除失败: %s", line)
 	}
 	return cleanTarget, nil
+}
+
+// RenamePath 安全重命名同级目录或文件（禁止覆盖已存在目标与一级顶层目录）
+func (am *AttachmentManager) RenamePath(cfg config.ServerConfig, targetPath, newName string) (string, error) {
+	cleanTarget, err := ValidateMutablePath(targetPath)
+	if err != nil {
+		return "", err
+	}
+	cleanNewName, err := ValidateUploadFileName(newName)
+	if err != nil {
+		return "", err
+	}
+	newPath := path.Join(path.Dir(cleanTarget), cleanNewName)
+	if newPath == cleanTarget {
+		return cleanTarget, nil
+	}
+
+	qOld := shellQuote(cleanTarget)
+	qNew := shellQuote(newPath)
+	cmd := fmt.Sprintf(
+		`if [ ! -e %s ] && [ ! -L %s ]; then echo "ERR:NOT_FOUND"; exit 0; fi
+if [ -e %s ] || [ -L %s ]; then echo "ERR:EXISTS"; exit 0; fi
+ERR_MSG=$(mv -n -- %s %s 2>&1) || { echo "ERR:MV:$ERR_MSG"; exit 0; }
+echo "OK"`,
+		qOld, qOld, qNew, qNew, qOld, qNew,
+	)
+
+	out, err := am.pool.RunCommand(cfg, cmd, 15*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("重命名请求执行失败: %w", err)
+	}
+	trimmed := strings.TrimSpace(out)
+	switch {
+	case trimmed == "OK":
+		return newPath, nil
+	case trimmed == "ERR:NOT_FOUND":
+		return "", fmt.Errorf("原文件或目录 [%s] 不存在", cleanTarget)
+	case trimmed == "ERR:EXISTS":
+		return "", fmt.Errorf("目标名称 [%s] 已存在，请更换其他名称", cleanNewName)
+	case strings.HasPrefix(trimmed, "ERR:MV:"):
+		detail := strings.TrimPrefix(trimmed, "ERR:MV:")
+		if strings.Contains(detail, "Permission denied") || strings.Contains(detail, "Operation not permitted") {
+			return "", fmt.Errorf("重命名失败：当前 SSH 账号无写权限（%s）", detail)
+		}
+		return "", fmt.Errorf("重命名失败: %s", detail)
+	default:
+		return "", fmt.Errorf("重命名失败: %s", trimmed)
+	}
+}
+
+// UpdatePermissions 安全修改目标文件/目录的 Unix 权限位与属主（支持可选递归）
+func (am *AttachmentManager) UpdatePermissions(cfg config.ServerConfig, targetPath, mode, owner string, recursive bool) error {
+	cleanTarget, err := ValidateMutablePath(targetPath)
+	if err != nil {
+		return err
+	}
+	cleanMode := ""
+	if strings.TrimSpace(mode) != "" {
+		cleanMode, err = ValidateChmodMode(mode)
+		if err != nil {
+			return err
+		}
+	}
+	cleanOwner, err := ValidateOwnerSpec(owner)
+	if err != nil {
+		return err
+	}
+	if cleanMode == "" && cleanOwner == "" {
+		return errors.New("请至少指定权限模式（mode）或属主（owner）")
+	}
+
+	qTarget := shellQuote(cleanTarget)
+	rFlag := ""
+	if recursive {
+		rFlag = "-R "
+	}
+
+	var steps []string
+	if cleanMode != "" {
+		steps = append(steps, fmt.Sprintf(`ERR_MSG=$(chmod %s%s -- %s 2>&1) || { echo "ERR:PERM:$ERR_MSG"; exit 0; }`, rFlag, shellQuote(cleanMode), qTarget))
+	}
+	if cleanOwner != "" {
+		steps = append(steps, fmt.Sprintf(`ERR_MSG=$(chown %s%s -- %s 2>&1) || { echo "ERR:PERM:$ERR_MSG"; exit 0; }`, rFlag, shellQuote(cleanOwner), qTarget))
+	}
+
+	cmd := fmt.Sprintf(
+		`if [ ! -e %s ] && [ ! -L %s ]; then echo "ERR:NOT_FOUND"; exit 0; fi
+%s
+echo "OK"`,
+		qTarget, qTarget, strings.Join(steps, "\n"),
+	)
+
+	out, err := am.pool.RunCommand(cfg, cmd, 30*time.Second)
+	if err != nil {
+		return fmt.Errorf("执行权限分配命令失败: %w", err)
+	}
+	trimmed := strings.TrimSpace(out)
+	switch {
+	case trimmed == "OK":
+		return nil
+	case trimmed == "ERR:NOT_FOUND":
+		return fmt.Errorf("目标 [%s] 不存在", cleanTarget)
+	case strings.HasPrefix(trimmed, "ERR:PERM:"):
+		detail := strings.TrimPrefix(trimmed, "ERR:PERM:")
+		if strings.Contains(detail, "Operation not permitted") || strings.Contains(detail, "Permission denied") {
+			return fmt.Errorf("权限分配被拒绝：当前 SSH 用户（非 root 或权限不足）无法执行修改（%s）", detail)
+		}
+		return fmt.Errorf("权限分配失败: %s", detail)
+	default:
+		return fmt.Errorf("权限分配失败: %s", trimmed)
+	}
+}
+
+// StreamBatchDownload 通过 SSH tar 管道流式打包并下载多选文件与目录（不在远端生成临时文件，上限 1GB）
+func (am *AttachmentManager) StreamBatchDownload(cfg config.ServerConfig, baseDir string, names []string, c *gin.Context) (int64, error) {
+	cleanBase, cleanNames, err := ValidateBatchDownloadPaths(baseDir, names)
+	if err != nil {
+		return 0, err
+	}
+
+	quotedNames := make([]string, 0, len(cleanNames))
+	for _, n := range cleanNames {
+		quotedNames = append(quotedNames, shellQuote(n))
+	}
+	joinedQuoted := strings.Join(quotedNames, " ")
+	qBase := shellQuote(cleanBase)
+
+	preCmd := fmt.Sprintf(
+		`command -v tar >/dev/null 2>&1 || { echo "ERR:NO_TAR"; exit 0; }
+[ -d %s ] || { echo "ERR:BASE_NOT_FOUND"; exit 0; }
+cd -- %s || { echo "ERR:BASE_NOT_READABLE"; exit 0; }
+for item in %s; do
+  [ -e "$item" ] || [ -L "$item" ] || { echo "ERR:MISSING:$item"; exit 0; }
+  [ -r "$item" ] || { echo "ERR:UNREADABLE:$item"; exit 0; }
+done
+TOTAL_KB=$(du -skc -- %s 2>/dev/null | tail -n 1 | awk '{print $1}')
+echo "OK|${TOTAL_KB:-0}"`,
+		qBase, qBase, joinedQuoted, joinedQuoted,
+	)
+
+	preOut, err := am.pool.RunCommand(cfg, preCmd, 20*time.Second)
+	if err != nil {
+		return 0, fmt.Errorf("检查批量下载项失败: %w", err)
+	}
+	preLine := strings.TrimSpace(preOut)
+	if strings.HasPrefix(preLine, "ERR:") {
+		switch {
+		case preLine == "ERR:NO_TAR":
+			return 0, errors.New("目标服务器未安装 tar 工具，无法批量打包下载")
+		case preLine == "ERR:BASE_NOT_FOUND":
+			return 0, fmt.Errorf("基准目录 [%s] 不存在", cleanBase)
+		case preLine == "ERR:BASE_NOT_READABLE":
+			return 0, fmt.Errorf("无权限进入目录 [%s]", cleanBase)
+		case strings.HasPrefix(preLine, "ERR:MISSING:"):
+			return 0, fmt.Errorf("选中项 [%s] 不存在或已被移除", strings.TrimPrefix(preLine, "ERR:MISSING:"))
+		case strings.HasPrefix(preLine, "ERR:UNREADABLE:"):
+			return 0, fmt.Errorf("当前 SSH 账号无权限读取 [%s]", strings.TrimPrefix(preLine, "ERR:UNREADABLE:"))
+		default:
+			return 0, errors.New(preLine)
+		}
+	}
+	if strings.HasPrefix(preLine, "OK|") {
+		kbStr := strings.TrimPrefix(preLine, "OK|")
+		if totalKB, parseErr := strconv.ParseInt(strings.TrimSpace(kbStr), 10, 64); parseErr == nil && totalKB > 1048576 {
+			return 0, fmt.Errorf("选中项总大小约 %.2f GB，超过单次批量打包 1 GB 上限，请分批下载", float64(totalKB)/1048576.0)
+		}
+	}
+
+	client, err := am.pool.GetClient(cfg)
+	if err != nil {
+		return 0, err
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return 0, fmt.Errorf("创建批量下载 SSH 会话失败: %w", err)
+	}
+	defer session.Close()
+
+	stdoutPipe, err := session.StdoutPipe()
+	if err != nil {
+		return 0, fmt.Errorf("建立批量下载数据管道失败: %w", err)
+	}
+	var errBuf bytes.Buffer
+	session.Stderr = &errBuf
+
+	tarCmd := fmt.Sprintf("tar -czf - -C %s -- %s", qBase, joinedQuoted)
+	if err := session.Start(tarCmd); err != nil {
+		return 0, fmt.Errorf("启动远程打包流失败: %w", err)
+	}
+
+	archiveName := fmt.Sprintf("files-%s.tar.gz", time.Now().Format("20060102-150405"))
+	c.Header("Content-Type", "application/gzip")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(archiveName)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Status(200)
+
+	written, copyErr := io.Copy(c.Writer, stdoutPipe)
+	waitErr := session.Wait()
+	if copyErr != nil {
+		return written, copyErr
+	}
+	if waitErr != nil {
+		return written, fmt.Errorf("批量打包流传输异常: %v (%s)", waitErr, strings.TrimSpace(errBuf.String()))
+	}
+	return written, nil
 }

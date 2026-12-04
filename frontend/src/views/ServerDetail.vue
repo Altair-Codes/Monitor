@@ -12,6 +12,37 @@
       </div>
 
       <div class="topbar-right">
+        <!-- 非“系统与性能监控”页签下悬浮显示实时遥测胶囊；切回监控总览时科技感高斯模糊隐退 -->
+        <Transition name="hud-glass">
+          <button
+            v-if="metrics && activeTab !== 'metrics'"
+            type="button"
+            class="topbar-hud-pill tabular-nums"
+            title="点击切换到系统与性能监控视图"
+            @click="activeTab = 'metrics'"
+          >
+            <span class="hud-item">
+              <span class="hud-dot" :class="getHudToneClass(metrics.cpu.usagePercent)"></span>
+              <span class="hud-k">CPU</span>
+              <span class="hud-v">{{ Math.round(metrics.cpu.usagePercent) }}%</span>
+            </span>
+            <span class="hud-sep"></span>
+            <span
+              class="hud-item"
+              :title="`内存 ${formatHudBytes(metrics.memory.usedBytes)} / ${formatHudBytes(metrics.memory.totalBytes)}`"
+            >
+              <span class="hud-dot" :class="getHudToneClass(metrics.memory.usagePercent)"></span>
+              <span class="hud-k">内存</span>
+              <span class="hud-v">{{ Math.round(metrics.memory.usagePercent) }}%</span>
+            </span>
+            <span class="hud-sep hud-uptime-part"></span>
+            <span class="hud-item hud-uptime-part" :title="`持续运行: ${metrics.uptimeStr || '-'}`">
+              <span class="hud-k">运行</span>
+              <span class="hud-v hud-uptime-val">{{ metrics.uptimeStr || '-' }}</span>
+            </span>
+          </button>
+        </Transition>
+
         <button
           type="button"
           class="privacy-pill"
@@ -1411,9 +1442,10 @@
           @paths-updated="serverStore.loadServers()"
         />
 
-        <!-- 5.6 服务器文件管理 -->
+        <!-- 5.6 服务器文件管理（保留实例实现记忆目录与多页签切换不重置） -->
         <ServerFileManagerPanel
-          v-if="activeTab === 'files' && currentServer"
+          v-if="filesTabActivated && currentServer"
+          v-show="activeTab === 'files'"
           :server-id="currentServer.id"
           :attachment-paths="currentServer.attachmentPaths"
           :backup-paths="currentServer.backupPaths"
@@ -1792,6 +1824,16 @@ const resolveQueryTab = (q: any): string => {
 }
 
 const activeTab = ref(resolveQueryTab(route.query.tab))
+const filesTabActivated = ref(activeTab.value === 'files')
+watch(
+  activeTab,
+  (tab) => {
+    if (tab === 'files') {
+      filesTabActivated.value = true
+    }
+  },
+  { immediate: true }
+)
 watch(
   () => route.query.tab,
   (q) => {
@@ -2843,14 +2885,26 @@ const triggerDeleteNetwork = (net: NetworkInfo) => {
   showConfirmModal.value = true
 }
 
+const getHudToneClass = (pct: number) => {
+  if (pct >= 85) return 'tone-danger'
+  if (pct >= 70) return 'tone-warn'
+  return 'tone-ok'
+}
+
+const formatHudBytes = (bytes?: number) => {
+  if (!bytes || bytes <= 0) return '0 B'
+  const gb = bytes / (1024 * 1024 * 1024)
+  if (gb >= 1) return `${gb.toFixed(1)} GB`
+  return `${Math.round(bytes / (1024 * 1024))} MB`
+}
+
 const setupPolling = () => {
   if (pollTimer) clearInterval(pollTimer)
   if (refreshInterval.value > 0) {
     pollTimer = setInterval(() => {
       if (isUnmounted) return
-      if (activeTab.value === 'metrics') {
-        fetchMetrics()
-      } else if (activeTab.value === 'containers') {
+      fetchMetrics()
+      if (activeTab.value === 'containers') {
         if (!isFetchingContainers && isDockerInstalled.value) {
           fetchContainers(autoTelemetry.value)
         }
@@ -3179,6 +3233,104 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* 顶部科技感实时遥测 HUD 胶囊 & 高斯模糊隐退过渡 */
+.topbar-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(56, 139, 253, 0.28);
+  background: linear-gradient(135deg, rgba(240, 247, 255, 0.8), rgba(246, 250, 255, 0.62));
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 10px rgba(15, 23, 42, 0.06);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.topbar-hud-pill:hover {
+  border-color: rgba(0, 113, 227, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(0, 113, 227, 0.14);
+  transform: translateY(-0.5px);
+}
+
+.hud-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hud-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.hud-dot.tone-ok {
+  background: #1f883d;
+  box-shadow: 0 0 6px rgba(31, 136, 61, 0.45);
+}
+
+.hud-dot.tone-warn {
+  background: #d97706;
+  box-shadow: 0 0 6px rgba(217, 119, 6, 0.45);
+}
+
+.hud-dot.tone-danger {
+  background: #cf222e;
+  box-shadow: 0 0 6px rgba(207, 34, 46, 0.55);
+}
+
+.hud-k {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.hud-v {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.hud-uptime-val {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-sep {
+  width: 1px;
+  height: 11px;
+  background: rgba(100, 116, 139, 0.24);
+}
+
+.hud-glass-enter-active,
+.hud-glass-leave-active {
+  transition:
+    opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform, filter;
+}
+
+.hud-glass-enter-from,
+.hud-glass-leave-to {
+  opacity: 0;
+  transform: translateY(-5px) scale(0.94);
+  filter: blur(10px);
+}
+
+@media (max-width: 1220px) {
+  .hud-uptime-part {
+    display: none;
+  }
 }
 
 .privacy-pill {

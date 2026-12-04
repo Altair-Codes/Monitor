@@ -1388,6 +1388,100 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				}
 				c.JSON(http.StatusOK, gin.H{"message": "目标已安全删除", "path": cleanTarget})
 			})
+
+			filesGroup.POST("/rename", func(c *gin.Context) {
+				var req struct {
+					Path    string `json:"path"`
+					NewName string `json:"newName"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				newPath, err := app.Storage.RenamePath(cfg, req.Path, req.NewName)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "rename_file", req.Path, "Web-User", status, time.Since(start), newPath, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "重命名成功", "path": newPath})
+			})
+
+			filesGroup.POST("/chmod", func(c *gin.Context) {
+				var req struct {
+					Path      string `json:"path"`
+					Mode      string `json:"mode"`
+					Owner     string `json:"owner"`
+					Recursive bool   `json:"recursive"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				err = app.Storage.UpdatePermissions(cfg, req.Path, req.Mode, req.Owner, req.Recursive)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				summary := fmt.Sprintf("mode=%s owner=%s recursive=%v", req.Mode, req.Owner, req.Recursive)
+				app.Audit.Record(cfg.ID, cfg.Name, "chmod_file", req.Path, "Web-User", status, time.Since(start), summary, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "权限设置已应用"})
+			})
+
+			filesGroup.POST("/batch-download", func(c *gin.Context) {
+				var req struct {
+					BaseDir string   `json:"baseDir"`
+					Names   []string `json:"names"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				written, err := app.Storage.StreamBatchDownload(cfg, req.BaseDir, req.Names, c)
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "batch_download_files", req.BaseDir, "Web-User", "failed", time.Since(start), fmt.Sprintf("%d items", len(req.Names)), err.Error())
+					if !c.Writer.Written() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					}
+					return
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "batch_download_files", req.BaseDir, "Web-User", "success", time.Since(start), fmt.Sprintf("%d items (%d bytes)", len(req.Names), written), "")
+			})
 		}
 
 		// 6. Web SSH 终端 (WebSocket)

@@ -7,14 +7,10 @@
     class="update-center-dialog"
   >
     <div v-loading="loadingInfo" class="update-body">
-      <!-- 当前运行版本摘要 -->
+      <!-- 当前运行版本摘要（统一单行版本标识） -->
       <div class="version-summary-grid">
         <div class="summary-cell">
-          <span class="cell-label">核心引擎版本</span>
-          <span class="cell-val tabular-nums">v{{ info?.version || '1.0.0' }}</span>
-        </div>
-        <div class="summary-cell">
-          <span class="cell-label">前端界面版本</span>
+          <span class="cell-label">当前版本</span>
           <span class="cell-val tabular-nums">
             v{{ info?.frontendVersion || info?.version || '1.0.0' }}
             <span v-if="info?.hasWebOverride" class="override-badge">热更新覆盖中</span>
@@ -57,18 +53,13 @@
           {{ checkResult.releaseNotes }}
         </div>
 
-        <!-- 一站式主更新动作区 -->
+        <!-- 统一的一键热更新动作区（不区分核心/前端） -->
         <div v-if="hasAnyUpdate" class="tracks-box">
-          <div v-if="checkResult.hasCoreUpdate" class="track-row track-row-primary">
+          <div class="track-row track-row-primary">
             <div class="track-info">
-              <div class="track-title">一键更新至 v{{ checkResult.latestVersion }}</div>
+              <div class="track-title">发现新版本 v{{ latestUnifiedVersion }}</div>
               <div class="track-desc">
-                <template v-if="hasSeparateFrontendPatch">
-                  下载核心引擎与最新前端界面补丁并校验 SHA256，自动热重启一次生效
-                </template>
-                <template v-else>
-                  下载核心引擎（已内嵌最新前端界面）并校验 SHA256，自动热重启一次生效
-                </template>
+                自动校验 SHA256 并一次性完成热更新生效
                 <span v-if="primaryPackageSize">
                   · {{ primaryPackageSize }}
                 </span>
@@ -77,78 +68,13 @@
             <el-button
               type="primary"
               size="small"
-              :loading="applyingTarget === 'all'"
+              :loading="applyingTarget !== ''"
               :disabled="applyingTarget !== ''"
-              @click="handleApply('all')"
+              @click="handleOneClickUpdate"
             >
-              一键更新
+              一键热更新
             </el-button>
           </div>
-
-          <div v-else-if="checkResult.hasFrontendUpdate" class="track-row track-row-primary">
-            <div class="track-info">
-              <div class="track-title">前端界面热更新（v{{ checkResult.latestFrontendVersion }}）</div>
-              <div class="track-desc">
-                下载静态资源包并校验 SHA256，免重启应用秒级刷新生效
-                <span v-if="checkResult.frontendAsset?.size">
-                  · {{ formatSize(checkResult.frontendAsset.size) }}
-                </span>
-              </div>
-            </div>
-            <el-button
-              type="primary"
-              size="small"
-              :loading="applyingTarget === 'frontend'"
-              :disabled="applyingTarget !== ''"
-              @click="handleApply('frontend')"
-            >
-              一键秒级热更新
-            </el-button>
-          </div>
-
-          <details v-if="checkResult.hasCoreUpdate && checkResult.hasFrontendUpdate" class="advanced-tracks">
-            <summary class="advanced-summary">高级选项：分项单独更新</summary>
-            <div class="advanced-list">
-              <div class="track-row">
-                <div class="track-info">
-                  <div class="track-title">仅热更新前端界面（v{{ checkResult.latestFrontendVersion }}）</div>
-                  <div class="track-desc">
-                    仅覆盖静态资源包，免重启快速生效
-                    <span v-if="checkResult.frontendAsset?.size">
-                      · {{ formatSize(checkResult.frontendAsset.size) }}
-                    </span>
-                  </div>
-                </div>
-                <el-button
-                  size="small"
-                  :loading="applyingTarget === 'frontend'"
-                  :disabled="applyingTarget !== ''"
-                  @click="handleApply('frontend')"
-                >
-                  仅更前端
-                </el-button>
-              </div>
-              <div class="track-row">
-                <div class="track-info">
-                  <div class="track-title">仅更新核心引擎（v{{ checkResult.latestVersion }}）</div>
-                  <div class="track-desc">
-                    下载 {{ checkResult.platform }} 核心并原子替换，自动热重启生效
-                    <span v-if="checkResult.coreAsset?.size">
-                      · {{ formatSize(checkResult.coreAsset.size) }}
-                    </span>
-                  </div>
-                </div>
-                <el-button
-                  size="small"
-                  :loading="applyingTarget === 'core'"
-                  :disabled="applyingTarget !== ''"
-                  @click="handleApply('core')"
-                >
-                  仅更核心
-                </el-button>
-              </div>
-            </div>
-          </details>
         </div>
       </div>
 
@@ -253,10 +179,28 @@ const formatSize = (bytes: number) => {
 }
 
 const primaryPackageSize = computed(() => {
-  const coreBytes = checkResult.value?.coreAsset?.size || 0
-  const feBytes = hasSeparateFrontendPatch.value ? (checkResult.value?.frontendAsset?.size || 0) : 0
-  return formatSize(coreBytes + feBytes)
+  if (checkResult.value?.hasCoreUpdate) {
+    const coreBytes = checkResult.value?.coreAsset?.size || 0
+    const feBytes = hasSeparateFrontendPatch.value ? (checkResult.value?.frontendAsset?.size || 0) : 0
+    return formatSize(coreBytes + feBytes)
+  }
+  return formatSize(checkResult.value?.frontendAsset?.size || 0)
 })
+
+const latestUnifiedVersion = computed(() => {
+  if (checkResult.value?.hasCoreUpdate) {
+    return checkResult.value.latestVersion
+  }
+  return checkResult.value?.latestFrontendVersion || checkResult.value?.latestVersion || ''
+})
+
+const handleOneClickUpdate = () => {
+  if (checkResult.value?.hasCoreUpdate) {
+    handleApply('all')
+  } else {
+    handleApply('frontend')
+  }
+}
 
 const formatTime = (iso: string) => {
   const d = new Date(iso)
@@ -380,7 +324,7 @@ watch(
 
 .version-summary-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   padding: 14px;
   background: var(--bg-subtle);

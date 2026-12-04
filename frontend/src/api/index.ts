@@ -691,5 +691,49 @@ export const uploadServerFile = async (
 export const createServerDir = (id: string, dir: string, name: string) =>
   apiClient.post(`/api/servers/${id}/files/mkdir`, { dir, name })
 
+export const renameServerPath = (id: string, path: string, newName: string) =>
+  apiClient.post(`/api/servers/${id}/files/rename`, { path, newName })
+
+export const chmodServerPath = (
+  id: string,
+  payload: { path: string; mode?: string; owner?: string; recursive?: boolean }
+) => apiClient.post(`/api/servers/${id}/files/chmod`, payload)
+
+export const batchDownloadServerFiles = async (
+  id: string,
+  baseDir: string,
+  names: string[]
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const bridgeUrl = getBridgeBaseUrl()
+  const resp = await fetch(`${bridgeUrl}/api/servers/${id}/files/batch-download`, {
+    method: 'POST',
+    headers: buildServerHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ baseDir, names })
+  })
+  if (!resp.ok) {
+    let errMsg = `批量下载失败 (HTTP ${resp.status})`
+    try {
+      const json = await resp.json()
+      if (json?.error) errMsg = json.error
+    } catch {
+      // 忽略非 JSON 错误体
+    }
+    throw new Error(errMsg)
+  }
+  const blob = await resp.blob()
+  const disp = resp.headers.get('content-disposition') || ''
+  let filename = 'files.tar.gz'
+  const starMatch = disp.match(/filename\*=UTF-8''([^;]+)/i)
+  if (starMatch && starMatch[1]) {
+    try {
+      filename = decodeURIComponent(starMatch[1])
+    } catch {
+      // fallback
+    }
+  }
+  const contentType = resp.headers.get('content-type') || blob.type || 'application/gzip'
+  return { blob, filename, contentType }
+}
+
 export const deleteServerPath = (id: string, path: string, confirmName: string) =>
   apiClient.post(`/api/servers/${id}/files/delete`, { path, confirmName })

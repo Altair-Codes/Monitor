@@ -88,3 +88,90 @@ func TestParseDirectoryListOutput(t *testing.T) {
 		t.Fatalf("expected top-level /etc marked CanDelete=false, got: %+v", rootRes.Entries)
 	}
 }
+
+func TestValidateMutablePath(t *testing.T) {
+	blocked := []string{
+		"/",
+		"/etc",
+		"/www",
+		"/dataext/",
+		"/www/server/../..",
+		"relative/file",
+		"/tmp/bad\x00name",
+		"",
+	}
+	for _, p := range blocked {
+		if _, err := ValidateMutablePath(p); err == nil {
+			t.Fatalf("expected mutable path %q to be blocked", p)
+		}
+	}
+
+	allowed := []string{
+		"/www/wwwroot",
+		"/www/server/nginx/conf/nginx.conf",
+		"/dataext/fastdfs/data/test.png",
+	}
+	for _, p := range allowed {
+		if _, err := ValidateMutablePath(p); err != nil {
+			t.Fatalf("expected mutable path %q to be allowed, got: %v", p, err)
+		}
+	}
+}
+
+func TestValidateChmodModeAndOwnerSpec(t *testing.T) {
+	goodModes := []string{"644", "755", "0755", " 600 "}
+	for _, m := range goodModes {
+		if _, err := ValidateChmodMode(m); err != nil {
+			t.Fatalf("expected mode %q valid, got: %v", m, err)
+		}
+	}
+	badModes := []string{"", "75", "888", "75555", "755;id", "$(whoami)", "rwxr-xr-x"}
+	for _, m := range badModes {
+		if _, err := ValidateChmodMode(m); err == nil {
+			t.Fatalf("expected invalid mode %q rejected", m)
+		}
+	}
+
+	goodOwners := []string{"", "root", "www:www", "mysql:mysql", "ubuntu.user:www-data", "nginx:"}
+	for _, o := range goodOwners {
+		if _, err := ValidateOwnerSpec(o); err != nil {
+			t.Fatalf("expected owner %q valid, got: %v", o, err)
+		}
+	}
+	badOwners := []string{"root;rm -rf /", "$(id)", "www www", "root:group:extra", "bad/user"}
+	for _, o := range badOwners {
+		if _, err := ValidateOwnerSpec(o); err == nil {
+			t.Fatalf("expected invalid owner %q rejected", o)
+		}
+	}
+}
+
+func TestValidateBatchDownloadPaths(t *testing.T) {
+	if _, _, err := ValidateBatchDownloadPaths("/www", nil); err == nil {
+		t.Fatal("expected empty selection to fail")
+	}
+	if _, _, err := ValidateBatchDownloadPaths("relative", []string{"a.txt"}); err == nil {
+		t.Fatal("expected relative baseDir to fail")
+	}
+	if _, _, err := ValidateBatchDownloadPaths("/www", []string{"../etc/passwd"}); err == nil {
+		t.Fatal("expected path traversal entry to fail")
+	}
+	if _, _, err := ValidateBatchDownloadPaths("/www", []string{"sub/file.txt"}); err == nil {
+		t.Fatal("expected nested slash entry to fail")
+	}
+	overLimit := make([]string, 201)
+	for i := range overLimit {
+		overLimit[i] = fmt.Sprintf("f-%d.txt", i)
+	}
+	if _, _, err := ValidateBatchDownloadPaths("/www", overLimit); err == nil {
+		t.Fatal("expected >200 entries to be rejected")
+	}
+
+	base, names, err := ValidateBatchDownloadPaths("/www/wwwroot/", []string{"index.html", "assets", "index.html"})
+	if err != nil {
+		t.Fatalf("expected valid batch list, got: %v", err)
+	}
+	if base != "/www/wwwroot" || len(names) != 2 {
+		t.Fatalf("unexpected deduped result base=%q names=%v", base, names)
+	}
+}

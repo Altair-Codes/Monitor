@@ -702,7 +702,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="220" fixed="right">
+            <el-table-column label="操作" width="242" fixed="right" align="right">
               <template #default="{ row }">
                 <div class="table-actions" @click.stop>
                   <el-button size="small" type="primary" plain @click="goToDetail(row.id)">控制台</el-button>
@@ -1964,7 +1964,14 @@ onBeforeUnmount(() => {
 .table-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  white-space: nowrap;
+  padding-right: 4px;
+}
+
+.table-actions :deep(.el-button + .el-button) {
+  margin-left: 0 !important;
 }
 
 :deep(.clickable-host-row) {

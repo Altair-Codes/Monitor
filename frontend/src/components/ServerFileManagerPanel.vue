@@ -4,7 +4,7 @@
       <div>
         <h1 class="panel-title">服务器文件管理</h1>
         <p class="panel-subtitle">
-          直接读取服务器任意目录，支持文件上传、流式下载、在线预览、新建文件夹与双重确认安全删除
+          直接读取服务器任意目录，支持多目录工作区记忆、上传下载、批量打包、重命名、权限分配与安全删除
         </p>
       </div>
       <div class="view-controls">
@@ -19,6 +19,42 @@
           刷新
         </el-button>
       </div>
+    </div>
+
+    <!-- 多目录工作区标签页（带目录记忆） -->
+    <div class="workspace-tabs-bar" role="tablist" aria-label="多目录工作区">
+      <div class="workspace-tabs-scroll">
+        <button
+          v-for="tab in tabs"
+          :key="tab.id"
+          type="button"
+          class="ws-tab"
+          :class="{ active: tab.id === activeTabId }"
+          :title="settingsStore.maskPath(tab.path)"
+          @click="switchWorkspaceTab(tab.id)"
+          @auxclick.middle="tabs.length > 1 && closeWorkspaceTab(tab.id)"
+        >
+          <AppIcon name="folder" :size="13" class="ws-tab-icon" />
+          <span class="ws-tab-label">{{ formatTabTitle(tab.path) }}</span>
+          <span
+            v-if="tabs.length > 1"
+            class="ws-tab-close"
+            title="关闭此目录页签"
+            @click.stop="closeWorkspaceTab(tab.id)"
+          >
+            ×
+          </span>
+        </button>
+      </div>
+      <button
+        type="button"
+        class="ws-tab-add"
+        :disabled="tabs.length >= 10"
+        title="新开一个独立的目录浏览标签页（最多 10 个）"
+        @click="addWorkspaceTab(currentPath)"
+      >
+        + 新开目录
+      </button>
     </div>
 
     <!-- 快捷目录书签栏 -->
@@ -73,7 +109,7 @@
       </div>
 
       <label class="hidden-toggle">
-        <el-switch v-model="showHidden" size="small" @change="fetchDir" />
+        <el-switch v-model="showHidden" size="small" @change="handleShowHiddenChange" />
         <span>显示隐藏文件</span>
       </label>
     </div>
@@ -99,16 +135,46 @@
       </span>
     </div>
 
+    <!-- 多选批量操作条 -->
+    <transition name="batch-bar-fade">
+      <div v-if="selectedEntries.length > 0" class="batch-action-bar">
+        <div class="batch-info tabular-nums">
+          <span class="batch-dot"></span>
+          <span>已勾选 <strong>{{ selectedEntries.length }}</strong> 个文件 / 目录</span>
+        </div>
+        <div class="batch-actions">
+          <el-button
+            size="small"
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="batchDownloading"
+            @click="handleBatchDownload"
+          >
+            <AppIcon name="download" :size="13" style="margin-right: 4px;" />
+            批量打包下载 (.tar.gz)
+          </el-button>
+          <el-button size="small" class="apple-btn" :disabled="batchDownloading" @click="clearSelection">
+            取消选择
+          </el-button>
+        </div>
+      </div>
+    </transition>
+
     <!-- 目录内容表格 -->
     <div class="surface-box table-wrap">
       <el-table
+        ref="tableRef"
         :data="filteredEntries"
+        row-key="path"
         v-loading="loading"
         stripe
         style="width: 100%;"
         empty-text="该目录为空或无匹配的文件/文件夹"
+        @selection-change="handleSelectionChange"
       >
-        <el-table-column prop="name" label="名称" min-width="250" show-overflow-tooltip>
+        <el-table-column type="selection" width="44" />
+
+        <el-table-column prop="name" label="名称" min-width="230" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="file-name-cell">
               <AppIcon
@@ -120,7 +186,8 @@
               <span
                 class="mono-val file-title-text"
                 :class="{ clickable: row.type === 'dir' || isPreviewable(row) }"
-                @click="handleRowPrimaryClick(row)"
+                :title="row.type === 'dir' ? '点击进入目录，Ctrl/Cmd+点击在新标签页打开' : row.name"
+                @click="handleRowPrimaryClick(row, $event)"
               >
                 {{ row.name }}
               </span>
@@ -130,40 +197,48 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="sizeHuman" label="大小" width="105">
+
+        <el-table-column prop="sizeHuman" label="大小" width="96">
           <template #default="{ row }">
             <span class="tabular-nums">{{ row.type === 'dir' ? '目录' : row.sizeHuman }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="mode" label="权限 / 属主" width="175" show-overflow-tooltip>
+
+        <el-table-column prop="mode" label="权限 / 属主" width="180" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="mono-val font-muted">{{ row.mode }} · {{ row.owner }}</span>
+            <button
+              type="button"
+              class="perm-cell-btn mono-val"
+              :disabled="!row.canDelete"
+              :title="row.canDelete ? '点击分配权限 (chmod / chown)' : '系统保护：一级根目录不可直接修改权限'"
+              @click="openChmodModal(row)"
+            >
+              <span>{{ row.mode }} · {{ row.owner }}</span>
+            </button>
           </template>
         </el-table-column>
-        <el-table-column prop="modTimeStr" label="修改时间" width="168">
+
+        <el-table-column prop="modTimeStr" label="修改时间" width="164">
           <template #default="{ row }">
             <span class="tabular-nums">{{ row.modTimeStr }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="240" fixed="right">
+
+        <el-table-column label="操作" width="248" fixed="right" align="right">
           <template #default="{ row }">
             <div class="action-buttons">
               <template v-if="row.type === 'dir'">
                 <el-button size="small" type="primary" plain @click="navigateTo(row.path)">
                   打开
                 </el-button>
-                <el-button size="small" plain @click="copyFullPath(row)">
-                  路径
-                </el-button>
                 <el-button
                   size="small"
-                  type="danger"
                   plain
                   :disabled="!row.canDelete"
-                  :title="row.canDelete ? '双重确认删除该目录' : '系统保护：禁止直接删除一级根目录'"
-                  @click="triggerDoubleConfirmDelete(row)"
+                  :title="row.canDelete ? '重命名目录' : '系统保护：禁止重命名一级根目录'"
+                  @click="openRenameModal(row)"
                 >
-                  删除
+                  重命名
                 </el-button>
               </template>
               <template v-else>
@@ -179,17 +254,32 @@
                 >
                   下载
                 </el-button>
-                <el-button
-                  size="small"
-                  type="danger"
-                  plain
-                  :disabled="!row.canDelete"
-                  :title="row.canDelete ? '双重确认删除该文件' : '系统保护'"
-                  @click="triggerDoubleConfirmDelete(row)"
-                >
-                  删除
-                </el-button>
               </template>
+
+              <el-dropdown trigger="click" @command="(cmd: string) => handleRowMoreCommand(cmd, row)">
+                <el-button size="small" plain>
+                  更多 ▾
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="row.type === 'dir'" command="open_tab">
+                      在新标签页打开
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="row.type !== 'dir'" command="rename" :disabled="!row.canDelete">
+                      重命名
+                    </el-dropdown-item>
+                    <el-dropdown-item command="chmod" :disabled="!row.canDelete">
+                      分配权限 / 属主
+                    </el-dropdown-item>
+                    <el-dropdown-item command="copy_path">
+                      复制完整路径
+                    </el-dropdown-item>
+                    <el-dropdown-item command="delete" divided :disabled="!row.canDelete">
+                      <span class="danger-menu-text">安全删除（双重确认）</span>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </template>
         </el-table-column>
@@ -261,17 +351,15 @@
       </template>
     </el-dialog>
 
-    <!-- 新建文件夹弹窗 -->
-    <el-dialog v-model="showMkdirDialog" title="在当前目录新建文件夹" width="460px" destroy-on-close>
-      <el-form label-width="90px">
-        <el-form-item label="父目录">
-          <span class="mono-val">{{ settingsStore.maskPath(currentPath) }}</span>
-        </el-form-item>
+    <!-- 新建文件夹弹窗（已移除冗余父目录行并修复标签折行） -->
+    <el-dialog v-model="showMkdirDialog" title="新建文件夹" width="440px" destroy-on-close>
+      <el-form label-width="102px" class="compact-modal-form" @submit.prevent>
         <el-form-item label="文件夹名称" required>
           <el-input
             v-model="newDirName"
             placeholder="例如 backup-2026"
             clearable
+            autofocus
             @keyup.enter="executeMkdir"
           />
         </el-form-item>
@@ -287,6 +375,110 @@
             @click="executeMkdir"
           >
             确认创建
+          </el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <!-- 重命名弹窗 -->
+    <el-dialog v-model="showRenameDialog" title="重命名" width="440px" destroy-on-close>
+      <el-form label-width="96px" class="compact-modal-form" @submit.prevent>
+        <el-form-item label="原名称">
+          <span class="mono-val font-muted">{{ renameTarget?.name }}</span>
+        </el-form-item>
+        <el-form-item label="新名称" required>
+          <el-input
+            v-model="renameNewName"
+            placeholder="输入新的文件或文件夹名称"
+            clearable
+            @keyup.enter="executeRename"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <span class="dialog-footer">
+          <el-button class="apple-btn" :disabled="renaming" @click="showRenameDialog = false">取消</el-button>
+          <el-button
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="renaming"
+            :disabled="!renameNewName.trim() || renameNewName.trim() === renameTarget?.name"
+            @click="executeRename"
+          >
+            确认重命名
+          </el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <!-- 权限分配弹窗 (chmod / chown) -->
+    <el-dialog v-model="showChmodDialog" title="分配权限与属主 (chmod / chown)" width="520px" destroy-on-close>
+      <div v-if="chmodTarget" class="chmod-dialog-body">
+        <div class="chmod-target-banner">
+          <span class="lbl">目标路径：</span>
+          <span class="mono-val val">{{ settingsStore.maskPath(chmodTarget.path) }}</span>
+        </div>
+
+        <div class="perm-matrix">
+          <div class="perm-matrix-head">
+            <span>权限角色</span>
+            <span>读取 (r=4)</span>
+            <span>写入 (w=2)</span>
+            <span>执行 (x=1)</span>
+          </div>
+          <div v-for="(roleLabel, idx) in ['所有者 (Owner)', '所属组 (Group)', '其他人 (Other)']" :key="roleLabel" class="perm-matrix-row">
+            <span class="role-name">{{ roleLabel }}</span>
+            <el-checkbox v-model="permBits[idx].r" @change="syncModeFromBits">r</el-checkbox>
+            <el-checkbox v-model="permBits[idx].w" @change="syncModeFromBits">w</el-checkbox>
+            <el-checkbox v-model="permBits[idx].x" @change="syncModeFromBits">x</el-checkbox>
+          </div>
+        </div>
+
+        <el-form label-width="102px" class="compact-modal-form" @submit.prevent>
+          <el-form-item label="八进制权限">
+            <div class="mode-input-row">
+              <el-input
+                v-model="chmodModeInput"
+                maxlength="4"
+                style="width: 110px;"
+                class="mono-val"
+                @input="syncBitsFromMode"
+              />
+              <div class="preset-chips">
+                <button type="button" class="preset-btn" @click="applyModePreset('755')">755</button>
+                <button type="button" class="preset-btn" @click="applyModePreset('644')">644</button>
+                <button type="button" class="preset-btn" @click="applyModePreset('600')">600</button>
+                <button type="button" class="preset-btn" @click="applyModePreset('777')">777</button>
+              </div>
+            </div>
+          </el-form-item>
+
+          <el-form-item label="属主 : 属组">
+            <el-input
+              v-model="chmodOwnerInput"
+              placeholder="例如 www:www 或 root:root（留空则不修改）"
+              clearable
+            />
+          </el-form-item>
+
+          <el-form-item v-if="chmodTarget.type === 'dir'" label="递归设置">
+            <el-checkbox v-model="chmodRecursive">
+              同时应用到该目录下的全部子目录与文件 (-R)
+            </el-checkbox>
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <span class="dialog-footer">
+          <el-button class="apple-btn" :disabled="chmodSaving" @click="showChmodDialog = false">取消</el-button>
+          <el-button
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="chmodSaving"
+            :disabled="!chmodModeInput.trim() && !chmodOwnerInput.trim()"
+            @click="executeChmod"
+          >
+            应用权限
           </el-button>
         </span>
       </template>
@@ -358,8 +550,21 @@ import {
   fetchServerFileBlob,
   uploadServerFile,
   createServerDir,
+  renameServerPath,
+  chmodServerPath,
+  batchDownloadServerFiles,
   deleteServerPath
 } from '../api'
+
+interface FileWorkspaceTab {
+  id: string
+  path: string
+  pathInput: string
+  showHidden: boolean
+  filterQuery: string
+  result: ServerFileListResult | null
+  loading: boolean
+}
 
 const props = defineProps<{
   serverId: string
@@ -369,13 +574,55 @@ const props = defineProps<{
 
 const settingsStore = useSettingsStore()
 
-const currentPath = ref('/')
-const pathInput = ref('/')
-const showHidden = ref(false)
-const filterQuery = ref('')
-const loading = ref(false)
-const result = ref<ServerFileListResult | null>(null)
+let tabSeq = 1
+const makeTab = (path = '/', showHidden = false, id?: string): FileWorkspaceTab => ({
+  id: id || `ws-${Date.now()}-${tabSeq++}`,
+  path,
+  pathInput: path,
+  showHidden,
+  filterQuery: '',
+  result: null,
+  loading: false
+})
+
+const tabs = ref<FileWorkspaceTab[]>([makeTab('/')])
+const activeTabId = ref(tabs.value[0].id)
+
+const activeTab = computed<FileWorkspaceTab>(() => {
+  return tabs.value.find(t => t.id === activeTabId.value) || tabs.value[0]
+})
+
+const currentPath = computed({
+  get: () => activeTab.value.path,
+  set: (v: string) => {
+    activeTab.value.path = v
+  }
+})
+const pathInput = computed({
+  get: () => activeTab.value.pathInput,
+  set: (v: string) => {
+    activeTab.value.pathInput = v
+  }
+})
+const showHidden = computed({
+  get: () => activeTab.value.showHidden,
+  set: (v: boolean) => {
+    activeTab.value.showHidden = v
+  }
+})
+const filterQuery = computed({
+  get: () => activeTab.value.filterQuery,
+  set: (v: string) => {
+    activeTab.value.filterQuery = v
+  }
+})
+const loading = computed(() => activeTab.value.loading)
+const result = computed(() => activeTab.value.result)
+
+const tableRef = ref<any>(null)
+const selectedEntries = ref<ServerFileEntry[]>([])
 const downloadingPath = ref('')
+const batchDownloading = ref(false)
 
 // 上传
 const showUploadDialog = ref(false)
@@ -390,6 +637,25 @@ const showMkdirDialog = ref(false)
 const newDirName = ref('')
 const creatingDir = ref(false)
 
+// 重命名
+const showRenameDialog = ref(false)
+const renameTarget = ref<ServerFileEntry | null>(null)
+const renameNewName = ref('')
+const renaming = ref(false)
+
+// 权限分配
+const showChmodDialog = ref(false)
+const chmodTarget = ref<ServerFileEntry | null>(null)
+const chmodModeInput = ref('755')
+const chmodOwnerInput = ref('')
+const chmodRecursive = ref(false)
+const chmodSaving = ref(false)
+const permBits = ref([
+  { r: true, w: true, x: true },
+  { r: true, w: false, x: true },
+  { r: true, w: false, x: true }
+])
+
 // 预览
 const showPreviewDialog = ref(false)
 const previewLoading = ref(false)
@@ -403,6 +669,63 @@ const previewText = ref('')
 const showDeleteConfirm = ref(false)
 const deleting = ref(false)
 const deleteTarget = ref<ServerFileEntry | null>(null)
+
+const storageKeyForServer = (serverId: string) => `monitor_file_workspaces_v1:${serverId}`
+
+const saveWorkspacesToStorage = () => {
+  if (!props.serverId) return
+  try {
+    const payload = {
+      activeTabId: activeTabId.value,
+      tabs: tabs.value.map(t => ({
+        id: t.id,
+        path: t.path,
+        showHidden: t.showHidden
+      }))
+    }
+    localStorage.setItem(storageKeyForServer(props.serverId), JSON.stringify(payload))
+  } catch {
+    // 忽略浏览器存储配额异常
+  }
+}
+
+const restoreWorkspacesFromStorage = (serverId: string) => {
+  try {
+    const raw = localStorage.getItem(storageKeyForServer(serverId))
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
+        const restored = parsed.tabs
+          .slice(0, 10)
+          .map((item: any) => {
+            const p = typeof item?.path === 'string' && item.path.startsWith('/') ? item.path : '/'
+            return makeTab(p, Boolean(item?.showHidden), typeof item?.id === 'string' ? item.id : undefined)
+          })
+        if (restored.length > 0) {
+          tabs.value = restored
+          const hit = restored.find((t: FileWorkspaceTab) => t.id === parsed.activeTabId)
+          activeTabId.value = hit ? hit.id : restored[0].id
+          return
+        }
+      }
+    }
+  } catch {
+    // 解析失败回落根目录
+  }
+  const initial = makeTab('/')
+  tabs.value = [initial]
+  activeTabId.value = initial.id
+}
+
+const formatTabTitle = (p: string) => {
+  if (!p || p === '/') return '根目录 /'
+  if (settingsStore.hideSensitive) {
+    const segs = p.split('/').filter(Boolean)
+    return segs.length > 1 ? `•••/${segs[segs.length - 1]}` : segs[0] || '/'
+  }
+  const segs = p.split('/').filter(Boolean)
+  return segs[segs.length - 1] || '/'
+}
 
 const quickBookmarks = computed(() => {
   const seen = new Set<string>()
@@ -449,32 +772,95 @@ const isPreviewable = (item: ServerFileEntry) => {
   return IMAGE_EXTS.has((item.ext || '').toLowerCase()) || TEXT_EXTS.has((item.ext || '').toLowerCase())
 }
 
-const fetchDir = async () => {
+const clearSelection = () => {
+  selectedEntries.value = []
+  tableRef.value?.clearSelection?.()
+}
+
+const handleSelectionChange = (rows: ServerFileEntry[]) => {
+  selectedEntries.value = rows || []
+}
+
+const fetchDirForTab = async (tab: FileWorkspaceTab) => {
   if (!props.serverId) return
-  loading.value = true
+  tab.loading = true
   try {
     const res: any = await listServerFiles(props.serverId, {
-      path: currentPath.value,
-      showHidden: showHidden.value,
+      path: tab.path,
+      showHidden: tab.showHidden,
       limit: 500
     })
-    result.value = res.data || null
+    tab.result = res.data || null
     if (res.data?.path) {
-      currentPath.value = res.data.path
-      pathInput.value = res.data.path
+      tab.path = res.data.path
+      tab.pathInput = res.data.path
     }
+    saveWorkspacesToStorage()
   } catch (err: any) {
     ElMessage.error(`读取目录失败: ${err.message}`)
   } finally {
-    loading.value = false
+    tab.loading = false
   }
+}
+
+const fetchDir = async () => {
+  clearSelection()
+  await fetchDirForTab(activeTab.value)
+}
+
+const switchWorkspaceTab = async (tabId: string) => {
+  const target = tabs.value.find(t => t.id === tabId)
+  if (!target) return
+  activeTabId.value = target.id
+  clearSelection()
+  saveWorkspacesToStorage()
+  if (!target.result && !target.loading) {
+    await fetchDirForTab(target)
+  }
+}
+
+const addWorkspaceTab = async (startPath = '/') => {
+  if (tabs.value.length >= 10) {
+    ElMessage.warning('最多同时开启 10 个目录标签页')
+    return
+  }
+  const newTab = makeTab(startPath || '/', activeTab.value.showHidden)
+  tabs.value.push(newTab)
+  activeTabId.value = newTab.id
+  clearSelection()
+  saveWorkspacesToStorage()
+  await fetchDirForTab(newTab)
+}
+
+const closeWorkspaceTab = async (tabId: string) => {
+  if (tabs.value.length <= 1) return
+  const idx = tabs.value.findIndex(t => t.id === tabId)
+  if (idx === -1) return
+  const closingActive = activeTabId.value === tabId
+  tabs.value.splice(idx, 1)
+  if (closingActive) {
+    const nextTab = tabs.value[Math.min(idx, tabs.value.length - 1)]
+    activeTabId.value = nextTab.id
+    clearSelection()
+    if (!nextTab.result && !nextTab.loading) {
+      await fetchDirForTab(nextTab)
+    }
+  }
+  saveWorkspacesToStorage()
 }
 
 const navigateTo = (target: string) => {
   const clean = target.trim() || '/'
-  currentPath.value = clean === '/' ? '/' : clean.replace(/\/+$/, '')
-  pathInput.value = currentPath.value
-  filterQuery.value = ''
+  const normalized = clean === '/' ? '/' : clean.replace(/\/+$/, '')
+  activeTab.value.path = normalized
+  activeTab.value.pathInput = normalized
+  activeTab.value.filterQuery = ''
+  saveWorkspacesToStorage()
+  fetchDir()
+}
+
+const handleShowHiddenChange = () => {
+  saveWorkspacesToStorage()
   fetchDir()
 }
 
@@ -495,8 +881,12 @@ const jumpToInputPath = () => {
   navigateTo(raw)
 }
 
-const handleRowPrimaryClick = (row: ServerFileEntry) => {
+const handleRowPrimaryClick = (row: ServerFileEntry, ev?: MouseEvent) => {
   if (row.type === 'dir') {
+    if (ev && (ev.metaKey || ev.ctrlKey)) {
+      addWorkspaceTab(row.path)
+      return
+    }
     navigateTo(row.path)
   } else if (isPreviewable(row)) {
     handlePreviewFile(row)
@@ -531,6 +921,28 @@ const handleDownloadFile = async (row: ServerFileEntry) => {
     ElMessage.error(`下载失败: ${err.message}`)
   } finally {
     downloadingPath.value = ''
+  }
+}
+
+const handleBatchDownload = async () => {
+  if (!props.serverId || selectedEntries.value.length === 0 || batchDownloading.value) return
+  batchDownloading.value = true
+  try {
+    const names = selectedEntries.value.map(e => e.name)
+    const { blob, filename } = await batchDownloadServerFiles(props.serverId, currentPath.value, names)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+    ElMessage.success(`已打包下载 ${names.length} 项 (${filename})`)
+  } catch (err: any) {
+    ElMessage.error(`批量下载失败: ${err.message}`)
+  } finally {
+    batchDownloading.value = false
   }
 }
 
@@ -645,6 +1057,142 @@ const executeMkdir = async () => {
   }
 }
 
+// 重命名
+const openRenameModal = (row: ServerFileEntry) => {
+  if (!row.canDelete) {
+    ElMessage.warning('系统保护：禁止重命名根目录或一级顶层目录')
+    return
+  }
+  renameTarget.value = row
+  renameNewName.value = row.name
+  showRenameDialog.value = true
+}
+
+const executeRename = async () => {
+  if (!renameTarget.value || renaming.value) return
+  const nextName = renameNewName.value.trim()
+  if (!nextName || nextName === renameTarget.value.name) return
+  renaming.value = true
+  try {
+    await renameServerPath(props.serverId, renameTarget.value.path, nextName)
+    ElMessage.success(`已重命名为 [${nextName}]`)
+    showRenameDialog.value = false
+    renameTarget.value = null
+    await fetchDir()
+  } catch (err: any) {
+    ElMessage.error(`重命名失败: ${err.message}`)
+  } finally {
+    renaming.value = false
+  }
+}
+
+// 权限分配解析与联动
+const parseSymbolicModeToOctal = (symbolic: string): string => {
+  // 例如 drwxr-xr-x -> 取第 1..9 位
+  const s = (symbolic || '').trim()
+  if (s.length < 10) return '755'
+  const rwx = s.slice(1, 10)
+  let out = ''
+  for (let i = 0; i < 3; i++) {
+    const chunk = rwx.slice(i * 3, i * 3 + 3)
+    let val = 0
+    if (chunk[0] === 'r') val += 4
+    if (chunk[1] === 'w') val += 2
+    if (chunk[2] === 'x' || chunk[2] === 's' || chunk[2] === 't' || chunk[2] === 'S' || chunk[2] === 'T') {
+      if (chunk[2] === 'x' || chunk[2] === 's' || chunk[2] === 't') val += 1
+    }
+    out += String(val)
+  }
+  return out
+}
+
+const syncBitsFromMode = () => {
+  const digits = chmodModeInput.value.replace(/[^0-7]/g, '').slice(-3).padStart(3, '0')
+  for (let i = 0; i < 3; i++) {
+    const v = parseInt(digits[i], 10) || 0
+    permBits.value[i] = {
+      r: (v & 4) !== 0,
+      w: (v & 2) !== 0,
+      x: (v & 1) !== 0
+    }
+  }
+}
+
+const syncModeFromBits = () => {
+  chmodModeInput.value = permBits.value
+    .map(b => String((b.r ? 4 : 0) + (b.w ? 2 : 0) + (b.x ? 1 : 0)))
+    .join('')
+}
+
+const applyModePreset = (preset: string) => {
+  chmodModeInput.value = preset
+  syncBitsFromMode()
+}
+
+const openChmodModal = (row: ServerFileEntry) => {
+  if (!row.canDelete) {
+    ElMessage.warning('系统保护：禁止直接修改系统根目录或一级顶层目录权限')
+    return
+  }
+  chmodTarget.value = row
+  chmodModeInput.value = parseSymbolicModeToOctal(row.mode)
+  chmodOwnerInput.value = row.owner || ''
+  chmodRecursive.value = false
+  syncBitsFromMode()
+  showChmodDialog.value = true
+}
+
+const executeChmod = async () => {
+  if (!chmodTarget.value || chmodSaving.value) return
+  const modeStr = chmodModeInput.value.trim()
+  const rawOwner = chmodOwnerInput.value.trim()
+  // 仅当用户输入与原 owner 不同时发送 owner，防止非 root 用户只改 chmod 时触发 chown 报错
+  const sendOwner = rawOwner && rawOwner !== (chmodTarget.value.owner || '').trim() ? rawOwner : ''
+  if (!modeStr && !sendOwner) {
+    ElMessage.info('权限与属主未发生变化')
+    showChmodDialog.value = false
+    return
+  }
+  chmodSaving.value = true
+  try {
+    await chmodServerPath(props.serverId, {
+      path: chmodTarget.value.path,
+      mode: modeStr || undefined,
+      owner: sendOwner || undefined,
+      recursive: chmodTarget.value.type === 'dir' ? chmodRecursive.value : false
+    })
+    ElMessage.success('权限设置已应用')
+    showChmodDialog.value = false
+    chmodTarget.value = null
+    await fetchDir()
+  } catch (err: any) {
+    ElMessage.error(`权限分配失败: ${err.message}`)
+  } finally {
+    chmodSaving.value = false
+  }
+}
+
+// 更多操作下拉命令分发
+const handleRowMoreCommand = (cmd: string, row: ServerFileEntry) => {
+  switch (cmd) {
+    case 'open_tab':
+      addWorkspaceTab(row.path)
+      break
+    case 'rename':
+      openRenameModal(row)
+      break
+    case 'chmod':
+      openChmodModal(row)
+      break
+    case 'copy_path':
+      copyFullPath(row)
+      break
+    case 'delete':
+      triggerDoubleConfirmDelete(row)
+      break
+  }
+}
+
 // 双重确认删除
 const triggerDoubleConfirmDelete = (row: ServerFileEntry) => {
   if (!row.canDelete) {
@@ -680,11 +1228,11 @@ const formatLocalBytes = (bytes: number) => {
 
 watch(
   () => props.serverId,
-  () => {
-    const defaultStart = '/'
-    currentPath.value = defaultStart
-    pathInput.value = defaultStart
-    fetchDir()
+  (newId) => {
+    if (!newId) return
+    clearSelection()
+    restoreWorkspacesFromStorage(newId)
+    fetchDirForTab(activeTab.value)
   },
   { immediate: true }
 )
@@ -726,6 +1274,103 @@ defineExpose({ refresh: fetchDir })
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 多目录工作区标签栏 */
+.workspace-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+
+.workspace-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  max-width: 180px;
+  transition: all 0.14s ease;
+}
+
+.ws-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.ws-tab.active {
+  background: var(--accent-soft, rgba(0, 113, 227, 0.12));
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.ws-tab-icon {
+  flex-shrink: 0;
+}
+
+.ws-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-tab-close {
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.65;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.ws-tab-close:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.ws-tab-add {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--accent-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.ws-tab-add:hover:not(:disabled) {
+  background: var(--accent-soft, rgba(0, 113, 227, 0.08));
+}
+
+.ws-tab-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .bookmark-bar {
@@ -844,6 +1489,51 @@ defineExpose({ refresh: fetchDir })
   color: var(--ink-muted);
 }
 
+/* 批量下载操作条 */
+.batch-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  margin-bottom: 10px;
+  background: linear-gradient(135deg, rgba(0, 113, 227, 0.08), rgba(56, 189, 248, 0.06));
+  border: 1px solid rgba(0, 113, 227, 0.24);
+  border-radius: var(--radius-md);
+}
+
+.batch-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.batch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+}
+
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-bar-fade-enter-active,
+.batch-bar-fade-leave-active {
+  transition: all 0.2s ease;
+}
+
+.batch-bar-fade-enter-from,
+.batch-bar-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
 .file-name-cell {
   display: flex;
   align-items: center;
@@ -880,10 +1570,132 @@ defineExpose({ refresh: fetchDir })
   color: var(--ink-muted);
 }
 
+.perm-cell-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.perm-cell-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+  color: var(--accent-primary);
+}
+
+.perm-cell-btn:disabled {
+  cursor: default;
+  opacity: 0.78;
+}
+
 .action-buttons {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.action-buttons :deep(.el-button + .el-button) {
+  margin-left: 0 !important;
+}
+
+.danger-menu-text {
+  color: var(--status-danger, #cf222e);
+}
+
+.compact-modal-form :deep(.el-form-item__label) {
+  white-space: nowrap;
+}
+
+.chmod-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chmod-target-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  word-break: break-all;
+}
+
+.chmod-target-banner .lbl {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.chmod-target-banner .val {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.perm-matrix {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.perm-matrix-head,
+.perm-matrix-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+
+.perm-matrix-head {
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.perm-matrix-row {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.role-name {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.mode-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.preset-chips {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.preset-btn {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.preset-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
 }
 
 .upload-target-row {
