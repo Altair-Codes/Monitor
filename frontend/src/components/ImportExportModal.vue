@@ -396,7 +396,8 @@ const exportTargetServers = computed(() => {
       tags: s.tags || [],
       backupPaths: s.backupPaths || [],
       backupCommand: s.backupCommand || '',
-      attachmentPaths: s.attachmentPaths || []
+      attachmentPaths: s.attachmentPaths || [],
+      sortOrder: s.sortOrder || 0
     }
     if (exportSecurityMode.value === 'full') {
       if (s.password) item.password = s.password

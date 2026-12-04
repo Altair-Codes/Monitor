@@ -22,6 +22,7 @@ export interface ServerItem {
   attachmentPaths?: AttachmentPath[]
   group?: string
   tags?: string[]
+  sortOrder?: number
   createdAt?: string
   updatedAt?: string
 }
@@ -134,6 +135,7 @@ export const getServers = (safe = true) => apiClient.get(`/api/servers?safe=${sa
 export const getServer = (id: string) => apiClient.get(`/api/servers/${id}`)
 export const saveServer = (data: Partial<ServerItem>) => apiClient.post('/api/servers', data)
 export const deleteServer = (id: string) => apiClient.delete(`/api/servers/${id}`)
+export const reorderServers = (orderedIds: string[]) => apiClient.put('/api/servers/reorder', { orderedIds })
 export const testConnection = (data: Partial<ServerItem>) => apiClient.post('/api/servers/test', data)
 export interface ImportServersPayload {
   mode: 'merge' | 'replace'

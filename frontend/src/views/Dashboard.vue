@@ -208,17 +208,33 @@
           <el-empty description="没有符合当前搜索、分组或状态条件的主机" />
         </div>
 
-        <!-- 模式 1：卡片网格视图（支持自动按分组归类成区块） -->
+        <!-- 模式 1：卡片网格视图（支持自动按分组归类与拖动排序） -->
         <div v-else-if="dashboardViewMode === 'cards'" v-loading="loading" class="cards-workspace">
           <template v-if="shouldShowGroupSections">
             <section v-for="grp in groupedFilteredServers" :key="grp.name" class="group-section">
-              <div class="group-section-header" @click="toggleGroupCollapse(grp.name)">
+              <div
+                class="group-section-header"
+                draggable="true"
+                :class="{
+                  'is-group-dragging': draggingGroupName === grp.name,
+                  'is-group-drag-over': dragOverGroupName === grp.name && draggingGroupName !== grp.name
+                }"
+                @dragstart="onGroupDragStart($event, grp.name)"
+                @dragover.prevent="onGroupDragOver($event, grp.name)"
+                @drop.prevent="onGroupDrop($event, grp.name)"
+                @dragend="onGroupDragEnd"
+                @click="handleGroupHeaderClick(grp.name)"
+              >
                 <div class="gsh-left">
+                  <span class="drag-handle group-drag-handle" title="拖动调整业务分组顺序" @click.stop>
+                    <AppIcon name="grip" :size="13" />
+                  </span>
                   <AppIcon :name="collapsedGroups[grp.name] ? 'chevron-right' : 'chevron-down'" :size="14" />
                   <AppIcon name="folder" :size="15" class="gsh-folder-icon" />
                   <span class="gsh-title">{{ grp.name }}</span>
                   <span class="gsh-count tabular-nums">{{ grp.onlineCount }}/{{ grp.servers.length }} 在线</span>
                 </div>
+                <span class="gsh-drag-hint">可拖动分组/卡片排序</span>
               </div>
 
               <div v-show="!collapsedGroups[grp.name]" class="server-grid">
@@ -226,10 +242,22 @@
                   v-for="s in grp.servers"
                   :key="s.id"
                   class="server-card"
-                  @click="goToDetail(s.id)"
+                  draggable="true"
+                  :class="{
+                    'is-dragging': draggingHostId === s.id,
+                    'is-drag-over': dragOverHostId === s.id && draggingHostId !== s.id
+                  }"
+                  @dragstart="onHostDragStart($event, s)"
+                  @dragover.prevent="onHostDragOver($event, s)"
+                  @drop.prevent="onHostDrop($event, s)"
+                  @dragend="onHostDragEnd"
+                  @click="handleCardClick(s.id)"
                 >
                   <div class="card-header">
                     <div class="header-left min-w-0-safe">
+                      <span class="drag-handle" title="按住拖动调整排序" @click.stop>
+                        <AppIcon name="grip" :size="13" />
+                      </span>
                       <span
                         class="status-dot"
                         :class="{
@@ -371,10 +399,22 @@
               v-for="s in orderedFilteredServers"
               :key="s.id"
               class="server-card"
-              @click="goToDetail(s.id)"
+              draggable="true"
+              :class="{
+                'is-dragging': draggingHostId === s.id,
+                'is-drag-over': dragOverHostId === s.id && draggingHostId !== s.id
+              }"
+              @dragstart="onHostDragStart($event, s)"
+              @dragover.prevent="onHostDragOver($event, s)"
+              @drop.prevent="onHostDrop($event, s)"
+              @dragend="onHostDragEnd"
+              @click="handleCardClick(s.id)"
             >
               <div class="card-header">
                 <div class="header-left min-w-0-safe">
+                  <span class="drag-handle" title="按住拖动调整排序" @click.stop>
+                    <AppIcon name="grip" :size="13" />
+                  </span>
                   <span
                     class="status-dot"
                     :class="{
@@ -510,15 +550,37 @@
           </div>
         </div>
 
-        <!-- 模式 2：紧凑列表视图 -->
-        <div v-else-if="dashboardViewMode === 'list'" v-loading="loading" class="surface-table-card">
+        <!-- 模式 2：紧凑列表视图（支持拖动行排序） -->
+        <div
+          v-else-if="dashboardViewMode === 'list'"
+          v-loading="loading"
+          class="surface-table-card"
+          @dragover.prevent="onListContainerDragOver"
+          @drop.prevent="onListContainerDrop"
+        >
           <el-table
             :data="orderedFilteredServers"
+            row-key="id"
             stripe
             style="width: 100%;"
-            row-class-name="clickable-host-row"
-            @row-click="(row: ServerItem) => goToDetail(row.id)"
+            :row-class-name="getListRowClass"
+            @row-click="(row: ServerItem) => handleCardClick(row.id)"
           >
+            <el-table-column width="42" align="center">
+              <template #default="{ row }">
+                <div
+                  class="list-drag-handle"
+                  draggable="true"
+                  title="按住拖动调整顺序"
+                  @click.stop
+                  @dragstart="onHostDragStart($event, row)"
+                  @dragend="onHostDragEnd"
+                >
+                  <AppIcon name="grip" :size="14" />
+                </div>
+              </template>
+            </el-table-column>
+
             <el-table-column label="主机名称" min-width="180" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="list-host-cell">
@@ -720,10 +782,22 @@
                     :key="s.id"
                     type="button"
                     class="rail-item"
-                    :class="{ active: selectedServer?.id === s.id }"
+                    draggable="true"
+                    :class="{
+                      active: selectedServer?.id === s.id,
+                      'is-dragging': draggingHostId === s.id,
+                      'is-drag-over': dragOverHostId === s.id && draggingHostId !== s.id
+                    }"
+                    @dragstart="onHostDragStart($event, s)"
+                    @dragover.prevent="onHostDragOver($event, s)"
+                    @drop.prevent="onHostDrop($event, s)"
+                    @dragend="onHostDragEnd"
                     @click="selectedServerId = s.id"
                   >
                     <div class="rail-item-top">
+                      <span class="drag-handle rail-grip" title="拖动调整顺序" @click.stop>
+                        <AppIcon name="grip" :size="11" />
+                      </span>
                       <span
                         class="status-dot"
                         :class="{
@@ -970,6 +1044,7 @@ import UpdateModal from '../components/UpdateModal.vue'
 import ImportExportModal from '../components/ImportExportModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
+import { reorderSubsetIds, reorderGroupSections } from '../utils/reorder'
 
 const router = useRouter()
 const serverStore = useServerStore()
@@ -991,6 +1066,12 @@ const activeGroupFilter = ref<string>('all')
 const hostSearch = ref('')
 const selectedServerId = ref('')
 const collapsedGroups = ref<Record<string, boolean>>({})
+
+const draggingHostId = ref('')
+const dragOverHostId = ref('')
+const draggingGroupName = ref('')
+const dragOverGroupName = ref('')
+let lastDragEndAt = 0
 
 const setDashboardViewMode = (mode: DashboardViewMode) => {
   settingsStore.setDashboardViewMode(mode)
@@ -1065,6 +1146,10 @@ const filteredServers = computed(() => {
   )
 })
 
+const hasCustomSortOrder = computed(() => {
+  return serverStore.servers.some(s => (s.sortOrder || 0) > 0)
+})
+
 const groupedFilteredServers = computed(() => {
   const map = new Map<string, ServerItem[]>()
   for (const s of filteredServers.value) {
@@ -1073,21 +1158,163 @@ const groupedFilteredServers = computed(() => {
     arr.push(s)
     map.set(g, arr)
   }
-  return Array.from(map.entries())
-    .sort(([a], [b]) => {
+
+  const entries = Array.from(map.entries())
+  if (!hasCustomSortOrder.value) {
+    entries.sort(([a], [b]) => {
       if (a === '未分组') return 1
       if (b === '未分组') return -1
       return a.localeCompare(b, 'zh-CN')
     })
-    .map(([name, servers]) => {
-      const sorted = [...servers].sort((x, y) => x.name.localeCompare(y.name, 'zh-CN'))
-      return {
-        name,
-        servers: sorted,
-        onlineCount: sorted.filter(item => serverStatus.value[item.id]?.online).length
-      }
-    })
+  }
+
+  return entries.map(([name, servers]) => {
+    const ordered = hasCustomSortOrder.value
+      ? servers
+      : [...servers].sort((x, y) => x.name.localeCompare(y.name, 'zh-CN'))
+    return {
+      name,
+      servers: ordered,
+      onlineCount: ordered.filter(item => serverStatus.value[item.id]?.online).length
+    }
+  })
 })
+
+const handleCardClick = (id: string) => {
+  if (Date.now() - lastDragEndAt < 250) return
+  goToDetail(id)
+}
+
+const handleGroupHeaderClick = (name: string) => {
+  if (Date.now() - lastDragEndAt < 250) return
+  toggleGroupCollapse(name)
+}
+
+const commitServerReorder = async (nextOrder: string[] | null, successTip: string) => {
+  if (!nextOrder || nextOrder.length === 0) return
+  try {
+    await serverStore.reorderServers(nextOrder)
+    ElMessage.success(successTip)
+  } catch (err: any) {
+    ElMessage.error(`保存排序失败: ${err.message}`)
+  }
+}
+
+const onHostDragStart = (e: DragEvent, s: ServerItem) => {
+  draggingGroupName.value = ''
+  dragOverGroupName.value = ''
+  draggingHostId.value = s.id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', s.id)
+  }
+}
+
+const onHostDragOver = (e: DragEvent, target: ServerItem) => {
+  if (!draggingHostId.value) return
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'move'
+  }
+  dragOverHostId.value = target.id
+}
+
+const onHostDrop = async (e: DragEvent, target: ServerItem) => {
+  const fromId = draggingHostId.value || e.dataTransfer?.getData('text/plain') || ''
+  onHostDragEnd()
+  if (!fromId || fromId === target.id) return
+
+  const draggedSrv = serverStore.servers.find(item => item.id === fromId)
+  if (!draggedSrv) return
+
+  if (dashboardViewMode.value === 'cards' && shouldShowGroupSections.value) {
+    if (resolveServerGroup(draggedSrv) !== resolveServerGroup(target)) {
+      ElMessage.info('按分组归类模式下仅支持组内调整主机顺序，可通过拖动分组标题调整组间顺序')
+      return
+    }
+  }
+
+  const allIds = serverStore.servers.map(item => item.id)
+  const visibleIds = orderedFilteredServers.value.map(item => item.id)
+  const nextIds = reorderSubsetIds(allIds, visibleIds, fromId, target.id)
+  await commitServerReorder(nextIds, '主机排序已更新')
+}
+
+const onHostDragEnd = () => {
+  lastDragEndAt = Date.now()
+  draggingHostId.value = ''
+  dragOverHostId.value = ''
+}
+
+const onGroupDragStart = (e: DragEvent, groupName: string) => {
+  draggingHostId.value = ''
+  dragOverHostId.value = ''
+  draggingGroupName.value = groupName
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', `group:${groupName}`)
+  }
+}
+
+const onGroupDragOver = (e: DragEvent, targetGroup: string) => {
+  if (!draggingGroupName.value) return
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'move'
+  }
+  dragOverGroupName.value = targetGroup
+}
+
+const onGroupDrop = async (_e: DragEvent, targetGroup: string) => {
+  const fromGroup = draggingGroupName.value
+  onGroupDragEnd()
+  if (!fromGroup || fromGroup === targetGroup) return
+
+  const baseOrder = orderedFilteredServers.value.length === serverStore.servers.length
+    ? orderedFilteredServers.value
+    : serverStore.servers
+  const nextIds = reorderGroupSections(baseOrder, resolveServerGroup, fromGroup, targetGroup)
+  await commitServerReorder(nextIds, `分组 [${fromGroup}] 排序已更新`)
+}
+
+const onGroupDragEnd = () => {
+  lastDragEndAt = Date.now()
+  draggingGroupName.value = ''
+  dragOverGroupName.value = ''
+}
+
+const getListRowClass = ({ row }: { row: ServerItem }) => {
+  const classes = ['clickable-host-row']
+  if (draggingHostId.value === row.id) classes.push('is-list-dragging')
+  if (dragOverHostId.value === row.id && draggingHostId.value !== row.id) classes.push('is-list-drag-over')
+  return classes.join(' ')
+}
+
+const resolveListDropRow = (e: DragEvent): ServerItem | null => {
+  const tr = (e.target as HTMLElement | null)?.closest('tr.el-table__row')
+  if (!tr || !tr.parentElement) return null
+  const rows = Array.from(tr.parentElement.querySelectorAll(':scope > tr.el-table__row'))
+  const idx = rows.indexOf(tr)
+  if (idx < 0 || idx >= orderedFilteredServers.value.length) return null
+  return orderedFilteredServers.value[idx]
+}
+
+const onListContainerDragOver = (e: DragEvent) => {
+  if (!draggingHostId.value) return
+  const target = resolveListDropRow(e)
+  if (!target) return
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'move'
+  }
+  dragOverHostId.value = target.id
+}
+
+const onListContainerDrop = async (e: DragEvent) => {
+  const target = resolveListDropRow(e)
+  if (!target) {
+    onHostDragEnd()
+    return
+  }
+  await onHostDrop(e, target)
+}
 
 const orderedFilteredServers = computed(() => {
   if (!settingsStore.groupByCategory) {
@@ -1744,6 +1971,36 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.list-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--ink-muted);
+  cursor: grab;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.list-drag-handle:hover {
+  color: var(--ink-primary);
+  background: var(--bg-subtle);
+}
+
+.list-drag-handle:active {
+  cursor: grabbing;
+}
+
+:deep(.is-list-dragging) {
+  opacity: 0.48;
+}
+
+:deep(.is-list-drag-over td) {
+  box-shadow: inset 0 2px 0 var(--accent-primary) !important;
+  background: var(--accent-primary-soft) !important;
+}
+
 /* 集群指挥舱模式 */
 .cockpit-stage {
   display: flex;
@@ -1865,6 +2122,24 @@ onBeforeUnmount(() => {
 .rail-item.active {
   background: var(--accent-primary-soft);
   box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
+.rail-item.is-dragging {
+  opacity: 0.45;
+}
+
+.rail-item.is-drag-over {
+  box-shadow: inset 0 2px 0 var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.rail-grip {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.rail-item:hover .rail-grip {
+  opacity: 1;
 }
 
 .rail-item-top {
@@ -2106,6 +2381,38 @@ onBeforeUnmount(() => {
   transform: translateY(-2px);
   box-shadow: var(--shadow-hover);
   border-color: var(--border-strong);
+}
+
+.server-card.is-dragging {
+  opacity: 0.45;
+  transform: scale(0.985);
+}
+
+.server-card.is-drag-over {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.22), var(--shadow-hover);
+}
+
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-muted);
+  cursor: grab;
+  opacity: 0.55;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+
+.server-card:hover .drag-handle,
+.group-section-header:hover .drag-handle,
+.drag-handle:hover {
+  opacity: 1;
+  color: var(--ink-primary);
+}
+
+.drag-handle:active {
+  cursor: grabbing;
 }
 
 .card-header {
@@ -2397,6 +2704,26 @@ onBeforeUnmount(() => {
 
 .group-section-header:hover {
   border-color: var(--border-strong);
+}
+
+.group-section-header.is-group-dragging {
+  opacity: 0.48;
+}
+
+.group-section-header.is-group-drag-over {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.18);
+}
+
+.gsh-drag-hint {
+  font-size: 11px;
+  color: var(--ink-muted);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.group-section-header:hover .gsh-drag-hint {
+  opacity: 1;
 }
 
 .gsh-left {
