@@ -111,11 +111,12 @@ func NewManager(dataDir, execPath, manifestURL string, onRequestRestart func()) 
 		execPath:    execPath,
 		manifestURL: manifestURL,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			// 不设置全局固定 Timeout，避免截断 20MB+ 核心安装包下载，具体超时由每次请求的 context 控制
+			Timeout: 0,
 			Transport: &http.Transport{
 				Proxy:                 resolveSystemProxyFunc(),
 				TLSHandshakeTimeout:   15 * time.Second,
-				ResponseHeaderTimeout: 20 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
 			},
 		},
 		onRequestRestart: onRequestRestart,
@@ -258,7 +259,7 @@ func (m *Manager) GetInfo() UpdateInfo {
 }
 
 func (m *Manager) FetchManifest(ctx context.Context) (*Manifest, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, m.manifestURL, nil)
@@ -580,7 +581,7 @@ func (m *Manager) RollbackFrontend() error {
 }
 
 func (m *Manager) downloadAndVerify(ctx context.Context, url, expectedSHA256 string, dst io.Writer) error {
-	reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)

@@ -59,7 +59,12 @@
             <div class="track-info">
               <div class="track-title">发现新版本 v{{ latestUnifiedVersion }}</div>
               <div class="track-desc">
-                自动校验 SHA256 并一次性完成热更新生效
+                <template v-if="applyingTarget !== ''">
+                  正在从 GitHub 下载更新包并校验，请耐心等待...
+                </template>
+                <template v-else>
+                  自动校验 SHA256 并一次性完成热更新生效
+                </template>
                 <span v-if="primaryPackageSize">
                   · {{ primaryPackageSize }}
                 </span>
@@ -72,7 +77,7 @@
               :disabled="applyingTarget !== ''"
               @click="handleOneClickUpdate"
             >
-              一键热更新
+              {{ applyingTarget !== '' ? '正在下载更新...' : '一键热更新' }}
             </el-button>
           </div>
         </div>
@@ -465,25 +470,6 @@ watch(
 .track-row-primary {
   border: 1px solid var(--accent-primary-soft);
   background: var(--bg-subtle);
-}
-
-.advanced-tracks {
-  margin-top: 2px;
-}
-
-.advanced-summary {
-  font-size: 12px;
-  color: var(--ink-muted);
-  cursor: pointer;
-  user-select: none;
-  padding: 2px 0;
-}
-
-.advanced-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
 }
 
 .track-title {

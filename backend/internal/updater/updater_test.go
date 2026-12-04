@@ -431,4 +431,7 @@ func TestApplyFullUpdateBranches(t *testing.T) {
 	if frontendDownloads.Load() != 1 || coreDownloads.Load() != 1 {
 		t.Fatalf("expected 1 frontend and 1 core download, got fe=%d core=%d", frontendDownloads.Load(), coreDownloads.Load())
 	}
+	if mgr3.httpClient.Timeout != 0 {
+		t.Fatalf("expected updater httpClient.Timeout == 0 to avoid truncating large binary downloads, got %v", mgr3.httpClient.Timeout)
+	}
 }

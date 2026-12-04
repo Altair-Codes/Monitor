@@ -492,8 +492,9 @@ export interface UpdateApplyResult {
 }
 
 export const getUpdateInfo = () => apiClient.get('/api/update/info')
-export const checkUpdate = () => apiClient.get('/api/update/check')
-export const applyUpdate = (target: 'all' | 'frontend' | 'core') => apiClient.post('/api/update/apply', { target })
+export const checkUpdate = () => apiClient.get('/api/update/check', { timeout: 30000 })
+export const applyUpdate = (target: 'all' | 'frontend' | 'core') =>
+  apiClient.post('/api/update/apply', { target }, { timeout: 300000 })
 export const rollbackFrontendUpdate = () => apiClient.post('/api/update/rollback-frontend')
 
 export interface AttachmentDirStat {
