@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,41 +13,49 @@ import (
 	"time"
 )
 
+// AttachmentPath 定义服务器上的附件存储目录配置（例如 FastDFS data 目录）
+type AttachmentPath struct {
+	Name string `json:"name,omitempty"`
+	Path string `json:"path"`
+}
+
 // ServerConfig 代表一台受管主机的连接和配置信息
 type ServerConfig struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Host          string    `json:"host"`
-	Port          int       `json:"port"`
-	User          string    `json:"user"`
-	AuthType      string    `json:"authType"` // "password" 或 "key"
-	Password      string    `json:"password,omitempty"`
-	PrivateKey    string    `json:"privateKey,omitempty"`
-	Passphrase    string    `json:"passphrase,omitempty"`
-	BackupPaths   []string  `json:"backupPaths"`
-	BackupCommand string    `json:"backupCommand,omitempty"`
-	Group         string    `json:"group,omitempty"`
-	Tags          []string  `json:"tags,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Host            string           `json:"host"`
+	Port            int              `json:"port"`
+	User            string           `json:"user"`
+	AuthType        string           `json:"authType"` // "password" 或 "key"
+	Password        string           `json:"password,omitempty"`
+	PrivateKey      string           `json:"privateKey,omitempty"`
+	Passphrase      string           `json:"passphrase,omitempty"`
+	BackupPaths     []string         `json:"backupPaths"`
+	BackupCommand   string           `json:"backupCommand,omitempty"`
+	AttachmentPaths []AttachmentPath `json:"attachmentPaths,omitempty"`
+	Group           string           `json:"group,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	UpdatedAt       time.Time        `json:"updatedAt"`
 }
 
 // SafeServerConfig 用于安全返回前端的服务器配置（隐蔽密码与私钥）
 type SafeServerConfig struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Host          string    `json:"host"`
-	Port          int       `json:"port"`
-	User          string    `json:"user"`
-	AuthType      string    `json:"authType"`
-	HasPassword   bool      `json:"hasPassword"`
-	HasKey        bool      `json:"hasKey"`
-	BackupPaths   []string  `json:"backupPaths"`
-	BackupCommand string    `json:"backupCommand,omitempty"`
-	Group         string    `json:"group,omitempty"`
-	Tags          []string  `json:"tags,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Host            string           `json:"host"`
+	Port            int              `json:"port"`
+	User            string           `json:"user"`
+	AuthType        string           `json:"authType"`
+	HasPassword     bool             `json:"hasPassword"`
+	HasKey          bool             `json:"hasKey"`
+	BackupPaths     []string         `json:"backupPaths"`
+	BackupCommand   string           `json:"backupCommand,omitempty"`
+	AttachmentPaths []AttachmentPath `json:"attachmentPaths,omitempty"`
+	Group           string           `json:"group,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	UpdatedAt       time.Time        `json:"updatedAt"`
 }
 
 type ImportResult struct {
@@ -58,21 +67,50 @@ type ImportResult struct {
 
 func (s *ServerConfig) ToSafe() SafeServerConfig {
 	return SafeServerConfig{
-		ID:            s.ID,
-		Name:          s.Name,
-		Host:          s.Host,
-		Port:          s.Port,
-		User:          s.User,
-		AuthType:      s.AuthType,
-		HasPassword:   s.Password != "",
-		HasKey:        s.PrivateKey != "",
-		BackupPaths:   s.BackupPaths,
-		BackupCommand: s.BackupCommand,
-		Group:         s.Group,
-		Tags:          s.Tags,
-		CreatedAt:     s.CreatedAt,
-		UpdatedAt:     s.UpdatedAt,
+		ID:              s.ID,
+		Name:            s.Name,
+		Host:            s.Host,
+		Port:            s.Port,
+		User:            s.User,
+		AuthType:        s.AuthType,
+		HasPassword:     s.Password != "",
+		HasKey:          s.PrivateKey != "",
+		BackupPaths:     s.BackupPaths,
+		BackupCommand:   s.BackupCommand,
+		AttachmentPaths: s.AttachmentPaths,
+		Group:           s.Group,
+		Tags:            s.Tags,
+		CreatedAt:       s.CreatedAt,
+		UpdatedAt:       s.UpdatedAt,
 	}
+}
+
+// NormalizeAttachmentPaths 清洗并按路径去重服务器附件存储目录配置
+func NormalizeAttachmentPaths(rawPaths []AttachmentPath) []AttachmentPath {
+	if len(rawPaths) == 0 {
+		return nil
+	}
+	clean := make([]AttachmentPath, 0, len(rawPaths))
+	seen := make(map[string]struct{}, len(rawPaths))
+	for _, item := range rawPaths {
+		p := strings.TrimSpace(item.Path)
+		if p == "" || strings.ContainsRune(p, '\x00') {
+			continue
+		}
+		p = path.Clean(strings.ReplaceAll(p, "\\", "/"))
+		if !strings.HasPrefix(p, "/") {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		clean = append(clean, AttachmentPath{
+			Name: strings.TrimSpace(item.Name),
+			Path: p,
+		})
+	}
+	return clean
 }
 
 func normalizeServerConfig(s ServerConfig) ServerConfig {
@@ -110,6 +148,7 @@ func normalizeServerConfig(s ServerConfig) ServerConfig {
 		}
 		s.Tags = cleanTags
 	}
+	s.AttachmentPaths = NormalizeAttachmentPaths(s.AttachmentPaths)
 	return s
 }
 
@@ -280,6 +319,25 @@ func (cm *ConfigManager) Delete(id string) error {
 	}
 	delete(cm.servers, id)
 	return cm.saveUnlocked()
+}
+
+// UpdateAttachmentPaths 单独更新指定主机的附件存储目录配置（保留已有 SSH 凭据）
+func (cm *ConfigManager) UpdateAttachmentPaths(id string, paths []AttachmentPath) (*SafeServerConfig, error) {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
+	s, ok := cm.servers[id]
+	if !ok {
+		return nil, errors.New("服务器不存在")
+	}
+	s.AttachmentPaths = NormalizeAttachmentPaths(paths)
+	s.UpdatedAt = time.Now()
+	cm.servers[id] = s
+	if err := cm.saveUnlocked(); err != nil {
+		return nil, err
+	}
+	safe := s.ToSafe()
+	return &safe, nil
 }
 
 func (cm *ConfigManager) ImportWithOptions(list []ServerConfig, mode string) (*ImportResult, error) {

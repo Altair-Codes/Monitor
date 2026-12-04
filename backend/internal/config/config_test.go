@@ -90,3 +90,58 @@ func TestImportWithOptionsPreservesCredentials(t *testing.T) {
 		t.Fatal("expected s1 removed in replace mode")
 	}
 }
+
+func TestAttachmentPathsNormalizationAndUpdate(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "servers.json")
+	cm, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = cm.Upsert(ServerConfig{
+		ID:       "s1",
+		Name:     "FastDFS节点1",
+		Host:     "10.0.0.10",
+		Port:     22,
+		User:     "root",
+		AuthType: "password",
+		Password: "secret",
+		AttachmentPaths: []AttachmentPath{
+			{Name: " FastDFS主存储 ", Path: "/dataext/fastdfs/store_path/data/"},
+			{Name: "重复路径", Path: "/dataext/fastdfs/store_path/data"},
+			{Name: "非法相对路径", Path: "relative/path"},
+			{Name: "空路径", Path: "   "},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := cm.Get("s1")
+	if !ok {
+		t.Fatal("expected s1")
+	}
+	if len(got.AttachmentPaths) != 1 {
+		t.Fatalf("expected 1 cleaned attachment path, got %+v", got.AttachmentPaths)
+	}
+	if got.AttachmentPaths[0].Name != "FastDFS主存储" || got.AttachmentPaths[0].Path != "/dataext/fastdfs/store_path/data" {
+		t.Fatalf("unexpected cleaned attachment path: %+v", got.AttachmentPaths[0])
+	}
+
+	safe, err := cm.UpdateAttachmentPaths("s1", []AttachmentPath{
+		{Name: "主附件", Path: "/dataext/fastdfs/store_path/data/"},
+		{Name: "归档附件", Path: "/mnt/attachments/"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(safe.AttachmentPaths) != 2 || safe.AttachmentPaths[1].Path != "/mnt/attachments" {
+		t.Fatalf("unexpected updated attachment paths: %+v", safe.AttachmentPaths)
+	}
+
+	// 确认密码凭据未因局部更新而丢失
+	after, _ := cm.Get("s1")
+	if after.Password != "secret" {
+		t.Fatalf("expected password preserved, got %q", after.Password)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"monitor-server/internal/detector"
 	"monitor-server/internal/docker"
 	"monitor-server/internal/sshpool"
+	"monitor-server/internal/storage"
 	"monitor-server/internal/terminal"
 	"monitor-server/internal/updater"
 )
@@ -28,6 +29,7 @@ type ServerApp struct {
 	Collector *collector.Collector
 	Docker    *docker.DockerManager
 	Backup    *backup.BackupManager
+	Storage   *storage.AttachmentManager
 	Audit     *audit.AuditManager
 	Terminal  *terminal.TerminalHandler
 	Detector  *detector.Detector
@@ -43,6 +45,7 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater
 		Collector: collector.NewCollector(pool),
 		Docker:    docker.NewDockerManager(pool),
 		Backup:    backup.NewBackupManager(pool),
+		Storage:   storage.NewAttachmentManager(pool),
 		Audit:     audit.NewAuditManager(300),
 		Terminal:  terminal.NewTerminalHandler(pool),
 		Detector:  detector.NewDetector(pool),
@@ -57,7 +60,7 @@ func CorsMiddleware() gin.HandlerFunc {
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE, UPDATE")
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, X-Server-Config, Access-Control-Request-Private-Network")
 		c.Writer.Header().Set("Access-Control-Allow-Private-Network", "true")
-		c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Length")
+		c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Disposition")
 		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
 
 		if c.Request.Method == "OPTIONS" {
@@ -1123,6 +1126,235 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 				c.JSON(http.StatusOK, gin.H{"message": "备份任务执行完毕", "output": out})
+			})
+		}
+
+		// 5.5 附件存储目录配置、容量监控、检索与下载
+		attachGroup := api.Group("/servers/:id/attachments")
+		{
+			attachGroup.PUT("/paths", func(c *gin.Context) {
+				var req struct {
+					AttachmentPaths []config.AttachmentPath `json:"attachmentPaths"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				id := c.Param("id")
+				safe, err := app.Config.UpdateAttachmentPaths(id, req.AttachmentPaths)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				app.Audit.Record(safe.ID, safe.Name, "update_attachment_paths", fmt.Sprintf("%d directories", len(safe.AttachmentPaths)), "Web-User", "success", 0, "", "")
+				c.JSON(http.StatusOK, gin.H{"message": "附件存储目录已更新", "data": safe})
+			})
+
+			attachGroup.GET("/overview", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "30"))
+				report, err := app.Storage.GetOverview(cfg, limit)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": report})
+			})
+
+			attachGroup.GET("/browse", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				rootPath := c.Query("root")
+				subPath := c.Query("subpath")
+				query := c.Query("q")
+				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+
+				res, err := app.Storage.BrowseOrSearch(cfg, rootPath, subPath, query, limit)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
+			attachGroup.GET("/download", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				rootPath := c.Query("root")
+				targetPath := c.Query("path")
+				inline := c.Query("inline") == "1" || c.Query("inline") == "true"
+
+				start := time.Now()
+				cleanTarget, written, err := app.Storage.StreamDownload(cfg, rootPath, targetPath, inline, c)
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", targetPath, "Web-User", "failed", time.Since(start), "", err.Error())
+					if !c.Writer.Written() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					}
+					return
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", cleanTarget, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes", written), "")
+			})
+		}
+
+		// 5.6 服务器目录读取、上传下载与双重确认删除（文件管理）
+		filesGroup := api.Group("/servers/:id/files")
+		{
+			filesGroup.GET("/list", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				dirPath := c.DefaultQuery("path", "/")
+				showHidden := c.Query("showHidden") == "1" || c.Query("showHidden") == "true"
+				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "500"))
+
+				res, err := app.Storage.ListDirectory(cfg, dirPath, showHidden, limit)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
+			filesGroup.GET("/download", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				targetPath := c.Query("path")
+				inline := c.Query("inline") == "1" || c.Query("inline") == "true"
+
+				start := time.Now()
+				cleanTarget, written, err := app.Storage.StreamFileDownload(cfg, targetPath, inline, c)
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_file", targetPath, "Web-User", "failed", time.Since(start), "", err.Error())
+					if !c.Writer.Written() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					}
+					return
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_file", cleanTarget, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes", written), "")
+			})
+
+			filesGroup.POST("/upload", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				destDir := c.PostForm("dir")
+				overwrite := c.PostForm("overwrite") == "1" || c.PostForm("overwrite") == "true"
+				fileHeader, err := c.FormFile("file")
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("读取上传文件失败: %v", err)})
+					return
+				}
+				src, err := fileHeader.Open()
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				defer src.Close()
+				if c.Request.MultipartForm != nil {
+					defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
+				}
+
+				start := time.Now()
+				finalPath, written, err := app.Storage.UploadFile(cfg, destDir, fileHeader.Filename, overwrite, src)
+				status := "success"
+				errStr := ""
+				target := fmt.Sprintf("%s/%s", destDir, fileHeader.Filename)
+				if finalPath != "" {
+					target = finalPath
+				}
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "upload_file", target, "Web-User", status, time.Since(start), fmt.Sprintf("%d bytes", written), errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "文件上传成功", "path": finalPath, "size": written})
+			})
+
+			filesGroup.POST("/mkdir", func(c *gin.Context) {
+				var req struct {
+					Dir  string `json:"dir"`
+					Name string `json:"name"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				target, err := app.Storage.CreateDirectory(cfg, req.Dir, req.Name)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "create_dir", req.Dir+"/"+req.Name, "Web-User", status, time.Since(start), target, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "目录创建成功", "path": target})
+			})
+
+			filesGroup.POST("/delete", func(c *gin.Context) {
+				var req struct {
+					Path        string `json:"path"`
+					ConfirmName string `json:"confirmName"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				cleanTarget, err := app.Storage.DeletePath(cfg, req.Path, req.ConfirmName)
+				status := "success"
+				errStr := ""
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "delete_file", req.Path, "Web-User", status, time.Since(start), cleanTarget, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "目标已安全删除", "path": cleanTarget})
 			})
 		}
 
