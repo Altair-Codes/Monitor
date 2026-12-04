@@ -680,7 +680,8 @@
               <SearchHistoryInput
                 v-model="imageSearch"
                 history-key="images"
-                placeholder="搜索镜像、标签或 ID，多个用「、」分隔..."
+                placeholder="搜索镜像、标签或 ID（回车自动刷新服务器镜像），多个用「、」分隔..."
+                @search="() => syncServerImagesForQuery(true)"
               />
             </div>
 
@@ -2422,6 +2423,9 @@ const handleTelemetryToggle = (val: any) => {
   }
 }
 
+let lastImagesFetchedAt = 0
+let imageSearchRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
 const fetchImages = async () => {
   if (imagesLoading.value || isUnmounted) return
   imagesLoading.value = true
@@ -2433,6 +2437,7 @@ const fetchImages = async () => {
       return
     }
     images.value = res.data || []
+    lastImagesFetchedAt = Date.now()
   } catch (err: any) {
     if (!isUnmounted) {
       ElMessage.error(`获取镜像列表失败: ${err.message}`)
@@ -2441,6 +2446,28 @@ const fetchImages = async () => {
     imagesLoading.value = false
   }
 }
+
+const syncServerImagesForQuery = async (force = false) => {
+  if (!isDockerInstalled.value || isUnmounted) return
+  if (!force && Date.now() - lastImagesFetchedAt < 3000) return
+  const tasks: Array<Promise<any>> = [fetchImages()]
+  if (!isFetchingContainers) {
+    tasks.push(fetchContainers(false))
+  }
+  await Promise.all(tasks)
+}
+
+watch(imageSearch, (val) => {
+  if (imageSearchRefreshTimer) {
+    clearTimeout(imageSearchRefreshTimer)
+    imageSearchRefreshTimer = null
+  }
+  if (activeTab.value !== 'images' || val.trim().length === 0) return
+  imageSearchRefreshTimer = setTimeout(() => {
+    imageSearchRefreshTimer = null
+    syncServerImagesForQuery(false)
+  }, 600)
+})
 
 const fetchBackups = async () => {
   if (backupsLoading.value || isUnmounted) return
@@ -2954,6 +2981,10 @@ const setupPolling = () => {
         if (!isFetchingContainers && isDockerInstalled.value) {
           fetchContainers(autoTelemetry.value)
         }
+      } else if (activeTab.value === 'images') {
+        if (isDockerInstalled.value) {
+          fetchImages()
+        }
       }
     }, refreshInterval.value * 1000)
   }
@@ -3168,7 +3199,7 @@ const triggerBackupScript = () => {
 watch(activeTab, (tab) => {
   if (tab === 'middlewares' && middlewares.value.length === 0) {
     fetchMiddlewares()
-  } else if (tab === 'images' && images.value.length === 0 && isDockerInstalled.value) {
+  } else if (tab === 'images' && isDockerInstalled.value) {
     fetchImages()
   } else if (tab === 'compose' && composeStacks.value.length === 0 && isDockerInstalled.value) {
     fetchComposeStacks()
@@ -3202,6 +3233,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   isUnmounted = true
   if (pollTimer) clearInterval(pollTimer)
+  if (imageSearchRefreshTimer) clearTimeout(imageSearchRefreshTimer)
 })
 </script>
 

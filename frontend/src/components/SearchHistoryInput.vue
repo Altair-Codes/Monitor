@@ -116,6 +116,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'select', value: string): void
+  (e: 'search', value: string): void
 }>()
 
 const wrapRef = ref<HTMLElement | null>(null)
@@ -229,6 +230,7 @@ const handleEnter = () => {
     record(clean, { replacePrefixWindowMs: 5000 })
   }
   isOpen.value = false
+  emit('search', props.modelValue)
 }
 
 const handleClear = () => {
@@ -263,6 +265,7 @@ const selectItem = (item: string) => {
   const nextValue = hasDelimiter ? `${prefixWithDelim}${item}` : item
   emit('update:modelValue', nextValue)
   emit('select', nextValue)
+  emit('search', nextValue)
   record(nextValue, hasDelimiter ? { replacePrefixWindowMs: 5000 } : undefined)
   isOpen.value = false
 }
