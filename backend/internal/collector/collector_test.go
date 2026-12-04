@@ -79,3 +79,72 @@ PRETTY_NAME="Ubuntu 22.04.3 LTS"
 		t.Errorf("expected 14 docker images, got %d", metrics.DockerImages)
 	}
 }
+
+func TestParseMetricsOutputPerCoreCPU(t *testing.T) {
+	sampleOutput := `
+===LOAD===
+2.40 2.10 1.85 3/420 20110
+===MEM===
+MemTotal:       8192000 kB
+MemAvailable:   4096000 kB
+===CPU1===
+cpu   1000 0 200 2000 100 0 0 0 0 0
+cpu0  250  0 50  500  0   0 0 0 0 0
+cpu1  250  0 50  500  0   0 0 0 0 0
+cpu2  250  0 50  500  50  0 0 0 0 0
+cpu3  250  0 50  500  50  0 0 0 0 0
+4
+===CPU2===
+cpu   1180 0 240 2160 120 0 0 0 0 0
+cpu0  340  0 60  500  0   0 0 0 0 0
+cpu1  300  0 60  540  0   0 0 0 0 0
+cpu2  260  0 60  560  20  0 0 0 0 0
+cpu3  280  0 60  560  50  0 0 0 0 0
+===DF===
+Filesystem     1K-blocks      Used Available Use% Mounted on
+/dev/sda1      104857600  41943040  62914560  40% /
+===SYS===
+core-node
+Linux
+5.15.0
+x86_64
+PRETTY_NAME="Ubuntu 22.04 LTS"
+===UPTIME===
+86400.00 345600.00
+===DOCKER_SUMMARY===
+1
+2
+3
+===END===
+`
+	m, err := ParseMetricsOutput(sampleOutput)
+	if err != nil {
+		t.Fatalf("ParseMetricsOutput failed: %v", err)
+	}
+	if len(m.CPU.PerCore) != 4 {
+		t.Fatalf("expected 4 per-core entries, got %d", len(m.CPU.PerCore))
+	}
+	for i, c := range m.CPU.PerCore {
+		if c.Core != i {
+			t.Fatalf("expected core index %d, got %d", i, c.Core)
+		}
+		if c.Label == "" {
+			t.Fatalf("expected non-empty label for core %d", i)
+		}
+	}
+	// cpu0: dUser=90, dSys=10, dIdle=0 => dTotal=100 => usage=100%, user=90%, sys=10%
+	c0 := m.CPU.PerCore[0]
+	if c0.UsagePercent < 99.9 || c0.UserPercent < 89.9 || c0.SystemPercent < 9.9 {
+		t.Fatalf("unexpected cpu0 stats: %+v", c0)
+	}
+	// cpu1: dUser=50, dSys=10, dIdle=40 => dTotal=100 => usage=60%, user=50%, sys=10%
+	c1 := m.CPU.PerCore[1]
+	if c1.UsagePercent < 59.9 || c1.UsagePercent > 60.1 || c1.UserPercent < 49.9 || c1.SystemPercent < 9.9 {
+		t.Fatalf("unexpected cpu1 stats: %+v", c1)
+	}
+	// cpu3: dUser=30, dSys=10, dIdle=60 => dTotal=100 => usage=40%
+	c3 := m.CPU.PerCore[3]
+	if c3.UsagePercent < 39.9 || c3.UsagePercent > 40.1 {
+		t.Fatalf("unexpected cpu3 stats: %+v", c3)
+	}
+}

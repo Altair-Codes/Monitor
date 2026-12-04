@@ -149,16 +149,86 @@
         </div>
       </div>
     </section>
+
+    <!-- CPU 各核心实时载荷矩阵 -->
+    <section
+      v-if="metrics.cpu.perCore && metrics.cpu.perCore.length > 0"
+      class="apple-metric-card per-core-card"
+    >
+      <div class="card-header">
+        <div class="header-title">
+          <span class="title-icon icon-blue">
+            <AppIcon name="cpu" :size="15" />
+          </span>
+          <span class="title-text">CPU 各核心实时载荷</span>
+        </div>
+        <div class="core-summary-pills tabular-nums">
+          <span class="meta-pill">共 {{ metrics.cpu.perCore.length }} 逻辑核心</span>
+          <span
+            v-if="peakCore"
+            class="meta-pill"
+            :style="{ color: getMetricTextColor(peakCore.usagePercent) }"
+          >
+            峰值 {{ peakCore.label }} ({{ peakCore.usagePercent.toFixed(1) }}%)
+          </span>
+          <span class="meta-pill">均值 {{ avgCoreUsage.toFixed(1) }}%</span>
+        </div>
+      </div>
+
+      <div class="core-matrix-grid">
+        <div
+          v-for="core in metrics.cpu.perCore"
+          :key="core.core"
+          class="core-tile"
+          :class="{ 'is-hot': core.usagePercent >= 85 }"
+          :title="`${core.label}: 总占用 ${core.usagePercent.toFixed(1)}% · 用户态 ${core.userPercent.toFixed(1)}% · 内核态 ${core.systemPercent.toFixed(1)}% · I/O等待 ${core.iowaitPercent.toFixed(1)}%`"
+        >
+          <div class="core-tile-head tabular-nums">
+            <span class="core-label">{{ core.label }}</span>
+            <span class="core-pct" :style="{ color: getMetricTextColor(core.usagePercent) }">
+              {{ core.usagePercent.toFixed(1) }}%
+            </span>
+          </div>
+          <div class="core-track">
+            <div
+              class="core-bar"
+              :style="{
+                width: `${Math.min(100, Math.max(2, Math.round(core.usagePercent)))}%`,
+                backgroundColor: getUsageColor(core.usagePercent)
+              }"
+            />
+          </div>
+          <div class="core-breakdown tabular-nums">
+            <span>用 {{ core.userPercent.toFixed(0) }}%</span>
+            <span>· 核 {{ core.systemPercent.toFixed(0) }}%</span>
+            <span v-if="core.iowaitPercent >= 1">· IO {{ core.iowaitPercent.toFixed(0) }}%</span>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { SystemMetrics } from '../api'
 import AppIcon from './AppIcon.vue'
 
-defineProps<{
+const props = defineProps<{
   metrics: SystemMetrics
 }>()
+
+const peakCore = computed(() => {
+  const list = props.metrics?.cpu?.perCore
+  if (!list || list.length === 0) return null
+  return list.reduce((best, item) => (item.usagePercent > best.usagePercent ? item : best), list[0])
+})
+
+const avgCoreUsage = computed(() => {
+  const list = props.metrics?.cpu?.perCore
+  if (!list || list.length === 0) return 0
+  return list.reduce((sum, item) => sum + item.usagePercent, 0) / list.length
+})
 
 const formatPercent = (val: number) => {
   if (isNaN(val)) return 0
@@ -453,5 +523,80 @@ const formatBytes = (bytes: number): string => {
 .tag-blue {
   background: var(--accent-primary-soft);
   color: var(--accent-primary);
+}
+
+.per-core-card {
+  grid-column: 1 / -1;
+}
+
+.core-summary-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.core-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 10px;
+}
+
+.core-tile {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.core-tile.is-hot {
+  border-color: rgba(207, 34, 46, 0.38);
+  background: rgba(207, 34, 46, 0.04);
+}
+
+.core-tile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.core-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.core-pct {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.core-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.core-bar {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease, background-color 0.35s ease;
+}
+
+.core-breakdown {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
 }
 </style>

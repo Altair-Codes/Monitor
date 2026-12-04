@@ -27,6 +27,15 @@ export interface ServerItem {
   updatedAt?: string
 }
 
+export interface CPUCoreUsage {
+  core: number
+  label: string
+  usagePercent: number
+  userPercent: number
+  systemPercent: number
+  iowaitPercent: number
+}
+
 export interface SystemMetrics {
   timestamp: string
   hostname: string
@@ -41,6 +50,7 @@ export interface SystemMetrics {
     load1: number
     load5: number
     load15: number
+    perCore?: CPUCoreUsage[]
   }
   memory: {
     totalBytes: number

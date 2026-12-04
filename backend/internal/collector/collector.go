@@ -3,6 +3,7 @@ package collector
 import (
 	"bufio"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,12 +29,22 @@ type SystemMetrics struct {
 	DockerImages int         `json:"dockerImages"` // 本地镜像总数
 }
 
+type CPUCoreUsage struct {
+	Core          int     `json:"core"`
+	Label         string  `json:"label"`
+	UsagePercent  float64 `json:"usagePercent"`
+	UserPercent   float64 `json:"userPercent"`
+	SystemPercent float64 `json:"systemPercent"`
+	IowaitPercent float64 `json:"iowaitPercent"`
+}
+
 type CPUMetrics struct {
-	UsagePercent float64   `json:"usagePercent"` // 0.0 - 100.0
-	Cores        int       `json:"cores"`
-	Load1        float64   `json:"load1"`
-	Load5        float64   `json:"load5"`
-	Load15       float64   `json:"load15"`
+	UsagePercent float64        `json:"usagePercent"` // 0.0 - 100.0
+	Cores        int            `json:"cores"`
+	Load1        float64        `json:"load1"`
+	Load5        float64        `json:"load5"`
+	Load15       float64        `json:"load15"`
+	PerCore      []CPUCoreUsage `json:"perCore,omitempty"`
 }
 
 type MemMetrics struct {
@@ -70,11 +81,11 @@ cat /proc/loadavg 2>/dev/null || uptime
 echo "===MEM==="
 cat /proc/meminfo 2>/dev/null
 echo "===CPU1==="
-head -n 1 /proc/stat 2>/dev/null
+grep '^cpu' /proc/stat 2>/dev/null
 nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1
 sleep 0.3
 echo "===CPU2==="
-head -n 1 /proc/stat 2>/dev/null
+grep '^cpu' /proc/stat 2>/dev/null
 echo "===DF==="
 df -kP 2>/dev/null
 echo "===SYS==="
@@ -187,31 +198,62 @@ func ParseMetricsOutput(out string) (*SystemMetrics, error) {
 		}
 	}
 
-	// 3. 解析 CPU 使用率与核心数
-	var cpu1Total, cpu1Idle, cpu2Total, cpu2Idle uint64
-	if lines, ok := sections["CPU1"]; ok && len(lines) > 0 {
-		cpu1Total, cpu1Idle = parseStatLine(lines[0])
-		if len(lines) > 1 {
-			metrics.CPU.Cores, _ = strconv.Atoi(lines[1])
+	// 3. 解析 CPU 使用率（总计 + 各逻辑核心载荷）与核心数
+	agg1, cores1, nprocVal := parseCPUStatLines(sections["CPU1"])
+	if nprocVal > 0 {
+		metrics.CPU.Cores = nprocVal
+	}
+	agg2, cores2, _ := parseCPUStatLines(sections["CPU2"])
+
+	if agg2.total > agg1.total {
+		deltaTotal := float64(agg2.total - agg1.total)
+		deltaIdle := float64(agg2.idle - agg1.idle)
+		if deltaTotal > 0 {
+			metrics.CPU.UsagePercent = clampPercent(((deltaTotal - deltaIdle) / deltaTotal) * 100.0)
 		}
 	}
-	if metrics.CPU.Cores <= 0 {
-		metrics.CPU.Cores = 1
-	}
-	if lines, ok := sections["CPU2"]; ok && len(lines) > 0 {
-		cpu2Total, cpu2Idle = parseStatLine(lines[0])
-	}
-	if cpu2Total > cpu1Total {
-		deltaTotal := float64(cpu2Total - cpu1Total)
-		deltaIdle := float64(cpu2Idle - cpu1Idle)
-		if deltaTotal > 0 {
-			usage := ((deltaTotal - deltaIdle) / deltaTotal) * 100.0
-			if usage < 0 {
-				usage = 0
-			} else if usage > 100 {
-				usage = 100
+
+	if len(cores1) > 0 && len(cores2) > 0 {
+		coreIDs := make([]int, 0, len(cores1))
+		for id := range cores1 {
+			if _, ok := cores2[id]; ok {
+				coreIDs = append(coreIDs, id)
 			}
-			metrics.CPU.UsagePercent = usage
+		}
+		sort.Ints(coreIDs)
+		perCore := make([]CPUCoreUsage, 0, len(coreIDs))
+		for _, id := range coreIDs {
+			s1 := cores1[id]
+			s2 := cores2[id]
+			var usagePct, userPct, sysPct, iowaitPct float64
+			if s2.total > s1.total {
+				dTotal := float64(s2.total - s1.total)
+				dIdle := float64(s2.idle - s1.idle)
+				dUser := float64(s2.user - s1.user)
+				dSys := float64(s2.sys - s1.sys)
+				dIo := float64(s2.iowait - s1.iowait)
+				usagePct = clampPercent(((dTotal - dIdle) / dTotal) * 100.0)
+				userPct = clampPercent((dUser / dTotal) * 100.0)
+				sysPct = clampPercent((dSys / dTotal) * 100.0)
+				iowaitPct = clampPercent((dIo / dTotal) * 100.0)
+			}
+			perCore = append(perCore, CPUCoreUsage{
+				Core:          id,
+				Label:         fmt.Sprintf("CPU %d", id),
+				UsagePercent:  usagePct,
+				UserPercent:   userPct,
+				SystemPercent: sysPct,
+				IowaitPercent: iowaitPct,
+			})
+		}
+		metrics.CPU.PerCore = perCore
+	}
+
+	if metrics.CPU.Cores <= 0 {
+		if len(metrics.CPU.PerCore) > 0 {
+			metrics.CPU.Cores = len(metrics.CPU.PerCore)
+		} else {
+			metrics.CPU.Cores = 1
 		}
 	}
 
@@ -296,19 +338,80 @@ func ParseMetricsOutput(out string) (*SystemMetrics, error) {
 	return metrics, nil
 }
 
+type cpuStatSample struct {
+	total  uint64
+	idle   uint64
+	user   uint64
+	sys    uint64
+	iowait uint64
+}
+
+func clampPercent(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func parseCPUStatFields(fields []string) cpuStatSample {
+	var s cpuStatSample
+	for i, f := range fields[1:] {
+		val, _ := strconv.ParseUint(f, 10, 64)
+		s.total += val
+		switch i {
+		case 0, 1: // user, nice
+			s.user += val
+		case 2, 5, 6, 7: // system, irq, softirq, steal
+			s.sys += val
+		case 3: // idle
+			s.idle = val
+		case 4: // iowait
+			s.iowait = val
+		}
+	}
+	return s
+}
+
+func parseCPUStatLines(lines []string) (agg cpuStatSample, cores map[int]cpuStatSample, nproc int) {
+	cores = make(map[int]cpuStatSample)
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) == 1 {
+			if n, err := strconv.Atoi(fields[0]); err == nil && n > 0 {
+				nproc = n
+			}
+			continue
+		}
+		if len(fields) < 5 {
+			continue
+		}
+		if fields[0] == "cpu" {
+			agg = parseCPUStatFields(fields)
+			continue
+		}
+		if strings.HasPrefix(fields[0], "cpu") {
+			suffix := strings.TrimPrefix(fields[0], "cpu")
+			if coreID, err := strconv.Atoi(suffix); err == nil && coreID >= 0 {
+				cores[coreID] = parseCPUStatFields(fields)
+			}
+		}
+	}
+	return agg, cores, nproc
+}
+
 func parseStatLine(line string) (total uint64, idle uint64) {
 	fields := strings.Fields(line)
 	if len(fields) < 5 || fields[0] != "cpu" {
 		return 0, 0
 	}
-	for i, f := range fields[1:] {
-		val, _ := strconv.ParseUint(f, 10, 64)
-		total += val
-		if i == 3 { // idle field
-			idle = val
-		}
-	}
-	return total, idle
+	s := parseCPUStatFields(fields)
+	return s.total, s.idle
 }
 
 func formatUptime(sec int64) string {
