@@ -703,14 +703,22 @@
               v-loading="imagesLoading"
               style="width: 100%;"
               stripe
+              :default-sort="{ prop: 'createdAt', order: 'descending' }"
               :row-class-name="getImageRowClass"
             >
-              <el-table-column prop="repository" label="镜像仓库" min-width="230" show-overflow-tooltip>
+              <el-table-column prop="repository" label="镜像仓库" min-width="230" sortable show-overflow-tooltip>
                 <template #default="{ row }">
                   <span class="mono-val">{{ settingsStore.maskRepo(row.repository) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="tag" label="标签 (Tag)" min-width="190" show-overflow-tooltip>
+              <el-table-column
+                prop="tag"
+                label="标签 (Tag)"
+                min-width="200"
+                sortable
+                :sort-method="sortImageTag"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
                   <div class="tag-cell-box">
                     <span class="mono-val">{{ row.tag }}</span>
@@ -751,12 +759,12 @@
                   <span class="mono-val">{{ row.id }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="size" label="大小" width="95">
+              <el-table-column prop="size" label="大小" width="108" sortable :sort-method="sortImageSize">
                 <template #default="{ row }">
                   <span class="tabular-nums">{{ row.size }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="createdSince" label="创建时间" min-width="150">
+              <el-table-column prop="createdAt" label="创建时间" min-width="160" sortable :sort-method="sortImageCreatedAt">
                 <template #default="{ row }">
                   <div class="time-cell">
                     <span class="time-rel">{{ formatDockerRelativeTime(row.createdSince) }}</span>
@@ -2072,6 +2080,44 @@ const formatDockerDateTime = (createdAt?: string): string => {
   const d = new Date(ts)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const parseDockerSizeToBytes = (sizeStr?: string): number => {
+  if (!sizeStr) return 0
+  const m = sizeStr.trim().match(/^([\d.]+)\s*(B|KB|KiB|MB|MiB|GB|GiB|TB|TiB)$/i)
+  if (!m) return 0
+  const val = parseFloat(m[1])
+  if (isNaN(val)) return 0
+  const unit = m[2].toUpperCase()
+  const scaleMap: Record<string, number> = {
+    B: 1,
+    KB: 1e3,
+    KIB: 1024,
+    MB: 1e6,
+    MIB: 1024 * 1024,
+    GB: 1e9,
+    GIB: 1024 * 1024 * 1024,
+    TB: 1e12,
+    TIB: 1024 * 1024 * 1024 * 1024
+  }
+  return val * (scaleMap[unit] || 1)
+}
+
+const sortImageTag = (a: ImageItem, b: ImageItem): number => {
+  const ta = (a.tag || '').trim()
+  const tb = (b.tag || '').trim()
+  const aNone = !ta || ta === '<none>'
+  const bNone = !tb || tb === '<none>'
+  if (aNone !== bNone) return aNone ? -1 : 1
+  return ta.localeCompare(tb, undefined, { numeric: true, sensitivity: 'base' })
+}
+
+const sortImageSize = (a: ImageItem, b: ImageItem): number => {
+  return parseDockerSizeToBytes(a.size) - parseDockerSizeToBytes(b.size)
+}
+
+const sortImageCreatedAt = (a: ImageItem, b: ImageItem): number => {
+  return parseDockerTimestamp(a.createdAt) - parseDockerTimestamp(b.createdAt)
 }
 
 const imageContainersMap = computed(() => {
