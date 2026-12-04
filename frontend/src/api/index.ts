@@ -372,6 +372,8 @@ export interface MiddlewareItem {
   bindAddress: string
   isPublic: boolean
   deployMode: 'docker' | 'host'
+  source?: string
+  installDir?: string
   containerId?: string
   containerName?: string
   image?: string

@@ -1213,6 +1213,15 @@
                     <el-tag size="small" :type="mw.deployMode === 'docker' ? 'success' : 'info'" effect="plain">
                       {{ mw.deployMode === 'docker' ? 'Docker 容器' : '宿主机原生进程' }}
                     </el-tag>
+                    <el-tag
+                      v-if="mw.source === 'baota'"
+                      size="small"
+                      type="warning"
+                      effect="light"
+                      style="margin-left: 6px;"
+                    >
+                      宝塔面板
+                    </el-tag>
                   </span>
                 </div>
 
@@ -1246,6 +1255,10 @@
                 <div v-if="mw.deployMode === 'host' && mw.pid" class="mw-info-row">
                   <span class="mw-label">进程 / PID</span>
                   <span class="mw-val font-mono tabular-nums">{{ mw.process }} (PID: {{ mw.pid }})</span>
+                </div>
+                <div v-if="mw.installDir" class="mw-info-row">
+                  <span class="mw-label">运行目录</span>
+                  <span class="mw-val font-mono font-muted" :title="settingsStore.hideSensitive ? '' : mw.installDir">{{ settingsStore.maskPath(mw.installDir) }}</span>
                 </div>
                 <div v-if="mw.version" class="mw-info-row">
                   <span class="mw-label">服务版本</span>
@@ -3085,9 +3098,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .detail-shell {
-  min-height: 100vh;
+  width: 100%;
+  height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--bg-canvas);
 }
 
@@ -3224,15 +3239,18 @@ onBeforeUnmount(() => {
   color: var(--accent-on-primary) !important;
 }
 
-/* 主体布局：左侧原生侧边栏 + 右侧内容区 */
+/* 主体布局：左侧固定侧边栏 + 右侧独立滚动内容区 */
 .workspace-body {
   flex: 1;
+  width: 100%;
   display: flex;
   min-height: 0;
+  overflow: hidden;
 }
 
 .apple-sidebar {
   width: 224px;
+  height: 100%;
   flex-shrink: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-hairline);
@@ -3240,6 +3258,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow-y: auto;
 }
 
 .sidebar-group-title {
@@ -3305,8 +3324,10 @@ onBeforeUnmount(() => {
 .workspace-main {
   flex: 1;
   min-width: 0;
+  height: 100%;
   padding: 20px 24px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .panel-section {
@@ -4254,6 +4275,11 @@ onBeforeUnmount(() => {
 
 /* 响应式适配：窄屏自动切换为横向导航栏 */
 @media (max-width: 960px) {
+  .detail-shell {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
   .detail-topbar {
     padding: 8px 16px;
     height: auto;
@@ -4261,11 +4287,14 @@ onBeforeUnmount(() => {
   }
   .workspace-body {
     flex-direction: column;
+    overflow: visible;
   }
   .apple-sidebar {
     width: 100%;
+    height: auto;
     flex-direction: row;
     overflow-x: auto;
+    overflow-y: hidden;
     border-right: none;
     border-bottom: 1px solid var(--border-hairline);
     padding: 8px 12px;
@@ -4280,6 +4309,8 @@ onBeforeUnmount(() => {
     padding: 6px 12px;
   }
   .workspace-main {
+    height: auto;
+    overflow: visible;
     padding: 16px;
   }
 }

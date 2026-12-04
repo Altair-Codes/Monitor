@@ -414,13 +414,15 @@ const quickBookmarks = computed(() => {
     list.push({ label, path: clean })
   }
 
+  add('根目录', '/')
+  add('挂载盘', '/mnt')
+  add('宝塔目录', '/www/server')
   for (const ap of props.attachmentPaths || []) {
     if (ap.path) add(ap.name || '附件目录', ap.path)
   }
   for (const bp of props.backupPaths || []) {
     if (bp) add('备份目录', bp)
   }
-  add('根目录', '/')
   add('应用目录', '/opt')
   add('数据盘', '/data')
   add('Nginx配置', '/etc/nginx')
@@ -679,7 +681,7 @@ const formatLocalBytes = (bytes: number) => {
 watch(
   () => props.serverId,
   () => {
-    const defaultStart = props.attachmentPaths?.[0]?.path || props.backupPaths?.[0] || '/'
+    const defaultStart = '/'
     currentPath.value = defaultStart
     pathInput.value = defaultStart
     fetchDir()
@@ -695,12 +697,29 @@ defineExpose({ refresh: fetchDir })
 </script>
 
 <style scoped>
+.panel-section {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .file-panel-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+.file-panel-header > div:first-child {
+  flex: 1;
+  min-width: 240px;
+}
+
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .view-controls {
@@ -763,14 +782,14 @@ defineExpose({ refresh: fetchDir })
 }
 
 .path-jump-box {
-  flex: 1.3;
-  min-width: 280px;
+  flex: 1 1 260px;
+  min-width: 200px;
 }
 
 .filter-search-box {
-  flex: 1;
-  min-width: 220px;
-  max-width: 340px;
+  flex: 0 1 260px;
+  min-width: 180px;
+  max-width: 320px;
 }
 
 .hidden-toggle {
