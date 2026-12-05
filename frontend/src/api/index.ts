@@ -859,3 +859,74 @@ export const downloadAttachmentDirToLocal = (
   payload: { root: string; path: string; savePath?: string; saveDir?: string }
 ): Promise<{ data: LocalSaveResult }> =>
   apiClient.post(`/api/servers/${id}/attachments/download-dir-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+// ---- 分段拆包与断点续传传输任务 ----
+export type TransferTaskKind = 'file' | 'attachment' | 'batch_zip' | 'attachment_dir_zip'
+export type TransferTaskStatus = 'running' | 'paused' | 'failed' | 'completed'
+export type TransferTaskStage = 'scanning' | 'downloading' | 'packing' | 'completed'
+
+export interface TransferTask {
+  id: string
+  fingerprint: string
+  serverId: string
+  serverName: string
+  kind: TransferTaskKind
+  status: TransferTaskStatus
+  stage: TransferTaskStage
+  fileName: string
+  targetPath: string
+  targetDir: string
+  resumable: boolean
+  totalBytes: number
+  completedBytes: number
+  totalChunks: number
+  completedChunks: number
+  totalFiles: number
+  completedFiles: number
+  speedBytesPerSec: number
+  etaSeconds: number
+  progressPercent: number
+  packingPercent: number
+  error?: string
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+  remotePath?: string
+  remoteRoot?: string
+  remoteBaseDir?: string
+  remoteNames?: string[]
+}
+
+export interface TransferListResponse {
+  supported: boolean
+  data: TransferTask[]
+}
+
+export interface StartTransferPayload {
+  serverId: string
+  kind: TransferTaskKind
+  path?: string
+  root?: string
+  baseDir?: string
+  names?: string[]
+  savePath?: string
+  saveDir?: string
+}
+
+export const listTransfers = (): Promise<TransferListResponse> =>
+  apiClient.get('/api/transfers', { timeout: 5000 }) as unknown as Promise<TransferListResponse>
+
+export const startTransfer = (payload: StartTransferPayload): Promise<{ data: TransferTask; resumed: boolean }> =>
+  apiClient.post('/api/transfers/start', payload, { timeout: 0 }) as unknown as Promise<{ data: TransferTask; resumed: boolean }>
+
+export const pauseTransfer = (taskId: string): Promise<{ data: TransferTask }> =>
+  apiClient.post(`/api/transfers/${encodeURIComponent(taskId)}/pause`, {}, { timeout: 10000 }) as unknown as Promise<{ data: TransferTask }>
+
+export const resumeTransfer = (taskId: string): Promise<{ data: TransferTask }> =>
+  apiClient.post(`/api/transfers/${encodeURIComponent(taskId)}/resume`, {}, { timeout: 10000 }) as unknown as Promise<{ data: TransferTask }>
+
+export const deleteTransfer = (taskId: string) =>
+  apiClient.delete(`/api/transfers/${encodeURIComponent(taskId)}`, { timeout: 10000 })
+
+export const clearCompletedTransfers = () =>
+  apiClient.post('/api/transfers/clear-completed', {}, { timeout: 5000 })

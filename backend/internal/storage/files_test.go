@@ -183,10 +183,10 @@ func TestValidateBatchDownloadPaths(t *testing.T) {
 }
 
 func TestBuildBatchZipName(t *testing.T) {
-	if got := buildBatchZipName([]string{"20261205-191611"}); got != "20261205-191611.zip" {
+	if got := BuildBatchZipName([]string{"20261205-191611"}); got != "20261205-191611.zip" {
 		t.Fatalf("expected single folder zip name, got %q", got)
 	}
-	multi := buildBatchZipName([]string{"a.log", "logs"})
+	multi := BuildBatchZipName([]string{"a.log", "logs"})
 	if !strings.HasPrefix(multi, "files-") || !strings.HasSuffix(multi, ".zip") {
 		t.Fatalf("expected files-*.zip for multiple entries, got %q", multi)
 	}

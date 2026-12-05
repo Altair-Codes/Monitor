@@ -5,11 +5,8 @@ import {
   LocalPickResult,
   LocalPreferencesStatus,
   LocalSaveResult,
+  TransferTask,
   batchDownloadServerFiles,
-  batchDownloadServerFilesToLocal,
-  downloadAttachmentDirToLocal,
-  downloadAttachmentToLocal,
-  downloadServerFileToLocal,
   fetchAttachmentBlob,
   fetchAttachmentDirZipBlob,
   fetchServerFileBlob,
@@ -20,6 +17,15 @@ import {
   saveLocalContent,
   updateLocalPreferences
 } from '../api'
+import {
+  findMatchingTransferTask,
+  formatBytesHuman,
+  onTransferCompleted,
+  resumeTransferTask,
+  startTransferTask,
+  syncTransfersOnce,
+  transferState
+} from './transferStore'
 
 interface MonitorDesktopBridge {
   platform?: string
@@ -248,10 +254,55 @@ export function notifyLocalDownloadSuccess(result: LocalSaveResult, title = '文
   })
 }
 
+onTransferCompleted((task: TransferTask) => {
+  void refreshLocalDownloadPrefs()
+  const title =
+    task.kind === 'batch_zip' || task.kind === 'attachment_dir_zip'
+      ? 'ZIP 压缩包已保存到本机'
+      : task.kind === 'attachment'
+        ? '附件已保存到本机'
+        : '文件已保存到本机'
+  notifyLocalDownloadSuccess(
+    {
+      savedPath: task.targetPath,
+      dir: task.targetDir,
+      fileName: task.fileName,
+      size: task.totalBytes,
+      sizeHuman: formatBytesHuman(task.totalBytes)
+    },
+    title
+  )
+})
+
 function formatArchiveTimestamp(): string {
   const now = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+async function tryResumeExistingOrStart(
+  criteria: Parameters<typeof findMatchingTransferTask>[0],
+  suggestedName: string
+): Promise<'resumed' | 'running' | 'browser' | 'cancelled' | { savePath?: string; saveDir?: string }> {
+  await syncTransfersOnce()
+  const existing = findMatchingTransferTask(criteria)
+  if (existing) {
+    if (existing.status === 'running') {
+      transferState.panelExpanded = true
+      ElMessage.info(`「${existing.fileName}」正在分段下载中`)
+      return 'running'
+    }
+    if (existing.resumable && (existing.status === 'paused' || existing.status === 'failed')) {
+      await resumeTransferTask(existing.id)
+      ElMessage.success(`检测到未完成断点，已继续下载「${existing.fileName}」`)
+      return 'resumed'
+    }
+  }
+
+  const target = await resolveLocalSaveTarget(suggestedName)
+  if (target.mode === 'browser') return 'browser'
+  if (target.mode === 'cancelled') return 'cancelled'
+  return { savePath: target.savePath, saveDir: target.saveDir }
 }
 
 export async function downloadServerFile(
@@ -260,17 +311,25 @@ export async function downloadServerFile(
   fallbackName: string
 ): Promise<void> {
   const nameHint = fallbackName || remotePath.split('/').pop() || 'download'
-  const target = await resolveLocalSaveTarget(nameHint)
-  if (target.mode === 'cancelled') return
+  const decision = await tryResumeExistingOrStart(
+    { serverId, kind: 'file', path: remotePath },
+    nameHint
+  )
+  if (decision === 'resumed' || decision === 'running' || decision === 'cancelled') return
 
-  if (target.mode === 'local') {
-    const resp = await downloadServerFileToLocal(serverId, {
+  if (decision !== 'browser') {
+    const res = await startTransferTask({
+      serverId,
+      kind: 'file',
       path: remotePath,
-      savePath: target.savePath,
-      saveDir: target.saveDir
+      savePath: decision.savePath,
+      saveDir: decision.saveDir
     })
-    await refreshLocalDownloadPrefs()
-    notifyLocalDownloadSuccess(resp.data, '文件已保存到本机')
+    ElMessage.success(
+      res.resumed
+        ? `已恢复断点下载: ${res.task.fileName}`
+        : `已开始分段下载: ${res.task.fileName}`
+    )
     return
   }
 
@@ -288,21 +347,26 @@ export async function downloadBatchServerFiles(
   const defaultZipName =
     suggestedName ||
     (names.length === 1 && names[0] ? `${names[0]}.zip` : `files-${formatArchiveTimestamp()}.zip`)
-  const target = await resolveLocalSaveTarget(defaultZipName)
-  if (target.mode === 'cancelled') return
+  const decision = await tryResumeExistingOrStart(
+    { serverId, kind: 'batch_zip', baseDir, names },
+    defaultZipName
+  )
+  if (decision === 'resumed' || decision === 'running' || decision === 'cancelled') return
 
-  const notifyTitle =
-    names.length === 1 ? '目录已打包保存为 ZIP' : `已打包保存 ${names.length} 项为 ZIP`
-
-  if (target.mode === 'local') {
-    const resp = await batchDownloadServerFilesToLocal(serverId, {
+  if (decision !== 'browser') {
+    const res = await startTransferTask({
+      serverId,
+      kind: 'batch_zip',
       baseDir,
       names,
-      savePath: target.savePath,
-      saveDir: target.saveDir
+      savePath: decision.savePath,
+      saveDir: decision.saveDir
     })
-    await refreshLocalDownloadPrefs()
-    notifyLocalDownloadSuccess(resp.data, notifyTitle)
+    ElMessage.success(
+      res.resumed
+        ? `已恢复断点打包下载: ${res.task.fileName}`
+        : `已开始分段拉取并打包 ZIP: ${res.task.fileName}`
+    )
     return
   }
 
@@ -319,18 +383,26 @@ export async function downloadAttachmentDirectory(
 ): Promise<void> {
   const cleanName = (dirName || dirPath.split('/').filter(Boolean).pop() || 'archive').trim()
   const suggested = `${cleanName}.zip`
-  const target = await resolveLocalSaveTarget(suggested)
-  if (target.mode === 'cancelled') return
+  const decision = await tryResumeExistingOrStart(
+    { serverId, kind: 'attachment_dir_zip', root: rootPath, path: dirPath },
+    suggested
+  )
+  if (decision === 'resumed' || decision === 'running' || decision === 'cancelled') return
 
-  if (target.mode === 'local') {
-    const resp = await downloadAttachmentDirToLocal(serverId, {
+  if (decision !== 'browser') {
+    const res = await startTransferTask({
+      serverId,
+      kind: 'attachment_dir_zip',
       root: rootPath,
       path: dirPath,
-      savePath: target.savePath,
-      saveDir: target.saveDir
+      savePath: decision.savePath,
+      saveDir: decision.saveDir
     })
-    await refreshLocalDownloadPrefs()
-    notifyLocalDownloadSuccess(resp.data, '附件目录已打包保存为 ZIP')
+    ElMessage.success(
+      res.resumed
+        ? `已恢复断点打包下载: ${res.task.fileName}`
+        : `已开始分段拉取并打包 ZIP: ${res.task.fileName}`
+    )
     return
   }
 
@@ -346,18 +418,26 @@ export async function downloadAttachmentFile(
   fallbackName: string
 ): Promise<void> {
   const nameHint = fallbackName || remotePath.split('/').pop() || 'attachment'
-  const target = await resolveLocalSaveTarget(nameHint)
-  if (target.mode === 'cancelled') return
+  const decision = await tryResumeExistingOrStart(
+    { serverId, kind: 'attachment', root: rootPath, path: remotePath },
+    nameHint
+  )
+  if (decision === 'resumed' || decision === 'running' || decision === 'cancelled') return
 
-  if (target.mode === 'local') {
-    const resp = await downloadAttachmentToLocal(serverId, {
+  if (decision !== 'browser') {
+    const res = await startTransferTask({
+      serverId,
+      kind: 'attachment',
       root: rootPath,
       path: remotePath,
-      savePath: target.savePath,
-      saveDir: target.saveDir
+      savePath: decision.savePath,
+      saveDir: decision.saveDir
     })
-    await refreshLocalDownloadPrefs()
-    notifyLocalDownloadSuccess(resp.data, '附件已保存到本机')
+    ElMessage.success(
+      res.resumed
+        ? `已恢复断点下载附件: ${res.task.fileName}`
+        : `已开始分段下载附件: ${res.task.fileName}`
+    )
     return
   }
 

@@ -87,6 +87,11 @@ func NewAttachmentManager(pool *sshpool.Pool) *AttachmentManager {
 	return &AttachmentManager{pool: pool}
 }
 
+// ShellQuote 对单参数执行 POSIX 单引号安全转义
+func ShellQuote(s string) string {
+	return shellQuote(s)
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
@@ -192,7 +197,8 @@ func escapeFindPattern(s string) string {
 	return r.Replace(s)
 }
 
-func findConfiguredRoot(cfg config.ServerConfig, requestedRoot string) (config.AttachmentPath, error) {
+// FindConfiguredRoot 查找并校验请求的附件根目录是否在服务器已配置列表中
+func FindConfiguredRoot(cfg config.ServerConfig, requestedRoot string) (config.AttachmentPath, error) {
 	paths := config.NormalizeAttachmentPaths(cfg.AttachmentPaths)
 	if len(paths) == 0 {
 		return config.AttachmentPath{}, errors.New("当前服务器尚未配置任何附件存储目录")
@@ -207,6 +213,19 @@ func findConfiguredRoot(cfg config.ServerConfig, requestedRoot string) (config.A
 		}
 	}
 	return config.AttachmentPath{}, fmt.Errorf("未授权的附件根目录: %s", requestedRoot)
+}
+
+// ValidateAttachmentTarget 校验附件目标路径位于已配置的授权附件根目录下
+func ValidateAttachmentTarget(cfg config.ServerConfig, rootPath, targetPath string) (config.AttachmentPath, string, error) {
+	ap, err := FindConfiguredRoot(cfg, rootPath)
+	if err != nil {
+		return config.AttachmentPath{}, "", err
+	}
+	cleanTarget, err := ValidatePathWithinRoot(ap.Path, targetPath)
+	if err != nil {
+		return config.AttachmentPath{}, "", err
+	}
+	return ap, cleanTarget, nil
 }
 
 // GetOverview 获取服务器全部已配置附件目录的容量统计与最近新增文件
@@ -390,7 +409,7 @@ func ParseOverviewOutput(paths []config.AttachmentPath, raw string, now time.Tim
 
 // BrowseOrSearch 浏览指定目录层级，或按文件名/FastDFS路径进行多条件搜索
 func (am *AttachmentManager) BrowseOrSearch(cfg config.ServerConfig, rootPath, subPath, query string, limit int) (*AttachmentBrowseResult, error) {
-	ap, err := findConfiguredRoot(cfg, rootPath)
+	ap, err := FindConfiguredRoot(cfg, rootPath)
 	if err != nil {
 		return nil, err
 	}
@@ -570,11 +589,7 @@ func (am *AttachmentManager) StreamAttachmentToConsumer(
 	if consume == nil {
 		return "", 0, errors.New("缺少流消费回调")
 	}
-	ap, err := findConfiguredRoot(cfg, rootPath)
-	if err != nil {
-		return "", 0, err
-	}
-	cleanTarget, err := ValidatePathWithinRoot(ap.Path, targetPath)
+	ap, cleanTarget, err := ValidateAttachmentTarget(cfg, rootPath, targetPath)
 	if err != nil {
 		return "", 0, err
 	}
@@ -638,11 +653,7 @@ func (am *AttachmentManager) StreamAttachmentDirToZip(
 	targetDir string,
 	consume func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error),
 ) (string, int64, error) {
-	ap, err := findConfiguredRoot(cfg, rootPath)
-	if err != nil {
-		return "", 0, err
-	}
-	cleanTarget, err := ValidatePathWithinRoot(ap.Path, targetDir)
+	ap, cleanTarget, err := ValidateAttachmentTarget(cfg, rootPath, targetDir)
 	if err != nil {
 		return "", 0, err
 	}

@@ -709,8 +709,8 @@ func (cw *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// buildBatchZipName 根据选中数量生成默认 ZIP 包名称（单项用原名.zip，多项用时间戳命名）
-func buildBatchZipName(cleanNames []string) string {
+// BuildBatchZipName 根据选中数量生成默认 ZIP 包名称（单项用原名.zip，多项用时间戳命名）
+func BuildBatchZipName(cleanNames []string) string {
 	if len(cleanNames) == 1 {
 		base := strings.TrimSpace(path.Base(strings.ReplaceAll(cleanNames[0], `\`, "/")))
 		base = strings.Trim(base, "/.")
@@ -728,7 +728,8 @@ var precompressedZipExts = map[string]struct{}{
 	".7z": {}, ".rar": {}, ".zst": {}, ".pdf": {},
 }
 
-func chooseZipMethod(entryName string) uint16 {
+// ChooseZipMethod 依据文件扩展名决定使用 Store（免二次压缩）或 Deflate
+func ChooseZipMethod(entryName string) uint16 {
 	ext := strings.ToLower(path.Ext(entryName))
 	if _, ok := precompressedZipExts[ext]; ok {
 		return zip.Store
@@ -736,7 +737,8 @@ func chooseZipMethod(entryName string) uint16 {
 	return zip.Deflate
 }
 
-func sanitizeZipEntryName(raw string) (string, bool) {
+// SanitizeZipEntryName 规范化归档内路径并拒绝越权路径
+func SanitizeZipEntryName(raw string) (string, bool) {
 	norm := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
 	norm = strings.TrimPrefix(norm, "./")
 	norm = strings.Trim(norm, "/")
@@ -772,7 +774,7 @@ func convertTarGzStreamToZip(src io.Reader, dst io.Writer) (int64, error) {
 			return cw.n, fmt.Errorf("读取打包条目失败: %w", err)
 		}
 
-		cleanName, ok := sanitizeZipEntryName(hdr.Name)
+		cleanName, ok := SanitizeZipEntryName(hdr.Name)
 		if !ok {
 			continue
 		}
@@ -797,7 +799,7 @@ func convertTarGzStreamToZip(src io.Reader, dst io.Writer) (int64, error) {
 		case tar.TypeReg, tar.TypeRegA:
 			zh := &zip.FileHeader{
 				Name:     cleanName,
-				Method:   chooseZipMethod(cleanName),
+				Method:   ChooseZipMethod(cleanName),
 				Modified: hdr.ModTime,
 			}
 			perm := fs.FileMode(hdr.Mode & 0o777)
@@ -940,7 +942,7 @@ echo "OK|${TOTAL_KB:-0}"`,
 		return 0, fmt.Errorf("启动远程打包流失败: %w", err)
 	}
 
-	archiveName := buildBatchZipName(cleanNames)
+	archiveName := BuildBatchZipName(cleanNames)
 	written, consumeErr := consume(archiveName, func(dst io.Writer) (int64, error) {
 		return convertTarGzStreamToZip(stdoutPipe, dst)
 	})

@@ -23,6 +23,7 @@ import (
 	"monitor-server/internal/sshpool"
 	"monitor-server/internal/storage"
 	"monitor-server/internal/terminal"
+	"monitor-server/internal/transfer"
 	"monitor-server/internal/updater"
 )
 
@@ -39,6 +40,7 @@ type ServerApp struct {
 	Detector  *detector.Detector
 	Updater   *updater.Manager
 	LocalFS   *localfs.PreferencesManager
+	Transfers *transfer.Manager
 }
 
 func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater.Manager, dataDir ...string) *ServerApp {
@@ -51,6 +53,8 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater
 		resolvedDataDir = os.TempDir()
 	}
 	localPrefs, _ := localfs.NewPreferencesManager(resolvedDataDir)
+	auditMgr := audit.NewAuditManager(300)
+	transferMgr := transfer.NewManager(resolvedDataDir, transfer.NewSSHFetcher(pool), localPrefs, auditMgr)
 
 	return &ServerApp{
 		Mode:      mode,
@@ -60,11 +64,12 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater
 		Docker:    docker.NewDockerManager(pool),
 		Backup:    backup.NewBackupManager(pool),
 		Storage:   storage.NewAttachmentManager(pool),
-		Audit:     audit.NewAuditManager(300),
+		Audit:     auditMgr,
 		Terminal:  terminal.NewTerminalHandler(pool),
 		Detector:  detector.NewDetector(pool),
 		Updater:   updaterMgr,
 		LocalFS:   localPrefs,
+		Transfers: transferMgr,
 	}
 }
 
@@ -1851,6 +1856,102 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					app.LocalFS.SetLastDownloadDir(saved.Dir)
 				}
 				c.JSON(http.StatusOK, gin.H{"data": saved})
+			})
+		}
+
+		// 5.9 分段断点续传下载任务队列（仅限本地环回请求）
+		transferGroup := api.Group("/transfers")
+		{
+			transferGroup.GET("", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) || app.Transfers == nil {
+					c.JSON(http.StatusOK, gin.H{"supported": false, "data": []any{}})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{
+					"supported": true,
+					"data":      app.Transfers.List(),
+				})
+			})
+
+			transferGroup.POST("/start", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) || app.Transfers == nil {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持分段断点下载"})
+					return
+				}
+				var req transfer.StartRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, req.ServerID)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				res, err := app.Transfers.Start(cfg, req)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res.Task, "resumed": res.Resumed})
+			})
+
+			transferGroup.POST("/:taskId/pause", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) || app.Transfers == nil {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持操作本地下载队列"})
+					return
+				}
+				snap, err := app.Transfers.Pause(c.Param("taskId"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": snap})
+			})
+
+			transferGroup.POST("/:taskId/resume", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) || app.Transfers == nil {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持操作本地下载队列"})
+					return
+				}
+				taskID := c.Param("taskId")
+				existing, ok := app.Transfers.Get(taskID)
+				if !ok {
+					c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的下载任务"})
+					return
+				}
+				cfg, err := app.resolveServer(c, existing.ServerID)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				snap, err := app.Transfers.Resume(taskID, cfg)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": snap})
+			})
+
+			transferGroup.DELETE("/:taskId", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) || app.Transfers == nil {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持操作本地下载队列"})
+					return
+				}
+				if err := app.Transfers.Delete(c.Param("taskId")); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "已移除任务"})
+			})
+
+			transferGroup.POST("/clear-completed", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) || app.Transfers == nil {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持操作本地下载队列"})
+					return
+				}
+				app.Transfers.ClearCompleted()
+				c.JSON(http.StatusOK, gin.H{"message": "已清理已完成记录"})
 			})
 		}
 

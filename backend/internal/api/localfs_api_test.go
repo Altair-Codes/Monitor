@@ -95,4 +95,29 @@ func TestLocalPreferencesAndSaveContentEndpoints(t *testing.T) {
 	if err != nil || string(raw) != `{"ok":true}` {
 		t.Fatalf("saved content mismatch: %q, err=%v", string(raw), err)
 	}
+
+	// 验证 /api/transfers 在 server 模式与 standalone 环回模式权限控制
+	srvTxReq := httptest.NewRequest(http.MethodGet, "/api/transfers", nil)
+	srvTxReq.RemoteAddr = "127.0.0.1:54321"
+	srvTxW := httptest.NewRecorder()
+	serverRouter.ServeHTTP(srvTxW, srvTxReq)
+	var srvTxBody struct {
+		Supported bool `json:"supported"`
+	}
+	_ = json.Unmarshal(srvTxW.Body.Bytes(), &srvTxBody)
+	if srvTxBody.Supported {
+		t.Fatalf("expected transfers supported=false in server mode")
+	}
+
+	localTxReq := httptest.NewRequest(http.MethodGet, "/api/transfers", nil)
+	localTxReq.RemoteAddr = "127.0.0.1:54321"
+	localTxW := httptest.NewRecorder()
+	r.ServeHTTP(localTxW, localTxReq)
+	var localTxBody struct {
+		Supported bool  `json:"supported"`
+		Data      []any `json:"data"`
+	}
+	if err := json.Unmarshal(localTxW.Body.Bytes(), &localTxBody); err != nil || !localTxBody.Supported {
+		t.Fatalf("expected transfers supported=true in standalone loopback mode, got %s", localTxW.Body.String())
+	}
 }

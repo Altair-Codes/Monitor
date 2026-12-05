@@ -2,6 +2,7 @@
   <el-config-provider :locale="zhCn">
     <div class="app-layout">
       <router-view />
+      <DownloadTransferPanel />
     </div>
   </el-config-provider>
 </template>
@@ -9,6 +10,7 @@
 <script setup lang="ts">
 import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import DownloadTransferPanel from './components/DownloadTransferPanel.vue'
 
 // 识别桌面容器平台：macOS WKWebView 注入 windowDragHandler，Windows WebView2 注入 __MONITOR_DESKTOP__
 const detectDesktopPlatform = (): 'macos' | 'windows' | 'web' => {
