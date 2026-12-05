@@ -1,11 +1,15 @@
 package storage
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"path"
 	"regexp"
@@ -694,23 +698,169 @@ echo "OK"`,
 	}
 }
 
-// StreamBatchDownload 通过 SSH tar 管道流式打包并下载多选文件与目录（不在远端生成临时文件，上限 1GB）
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (cw *countingWriter) Write(p []byte) (int, error) {
+	n, err := cw.w.Write(p)
+	cw.n += int64(n)
+	return n, err
+}
+
+// buildBatchZipName 根据选中数量生成默认 ZIP 包名称（单项用原名.zip，多项用时间戳命名）
+func buildBatchZipName(cleanNames []string) string {
+	if len(cleanNames) == 1 {
+		base := strings.TrimSpace(path.Base(strings.ReplaceAll(cleanNames[0], `\`, "/")))
+		base = strings.Trim(base, "/.")
+		if base != "" && base != "." && base != ".." {
+			return base + ".zip"
+		}
+	}
+	return fmt.Sprintf("files-%s.zip", time.Now().Format("20060102-150405"))
+}
+
+var precompressedZipExts = map[string]struct{}{
+	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".webp": {},
+	".mp4": {}, ".mov": {}, ".avi": {}, ".mkv": {}, ".mp3": {},
+	".zip": {}, ".gz": {}, ".tgz": {}, ".bz2": {}, ".xz": {},
+	".7z": {}, ".rar": {}, ".zst": {}, ".pdf": {},
+}
+
+func chooseZipMethod(entryName string) uint16 {
+	ext := strings.ToLower(path.Ext(entryName))
+	if _, ok := precompressedZipExts[ext]; ok {
+		return zip.Store
+	}
+	return zip.Deflate
+}
+
+func sanitizeZipEntryName(raw string) (string, bool) {
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	norm = strings.TrimPrefix(norm, "./")
+	norm = strings.Trim(norm, "/")
+	if norm == "" || norm == "." {
+		return "", false
+	}
+	cleaned := path.Clean(norm)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains(cleaned, "/../") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// convertTarGzStreamToZip 边读取远端 tar.gz 流边写入标准 UTF-8 ZIP 压缩包
+func convertTarGzStreamToZip(src io.Reader, dst io.Writer) (int64, error) {
+	gzReader, err := gzip.NewReader(src)
+	if err != nil {
+		return 0, fmt.Errorf("解析远程压缩流失败: %w", err)
+	}
+	defer gzReader.Close()
+
+	tarReader := tar.NewReader(gzReader)
+	cw := &countingWriter{w: dst}
+	zipWriter := zip.NewWriter(cw)
+
+	for {
+		hdr, err := tarReader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			_ = zipWriter.Close()
+			return cw.n, fmt.Errorf("读取打包条目失败: %w", err)
+		}
+
+		cleanName, ok := sanitizeZipEntryName(hdr.Name)
+		if !ok {
+			continue
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			zh := &zip.FileHeader{
+				Name:     cleanName + "/",
+				Method:   zip.Store,
+				Modified: hdr.ModTime,
+			}
+			perm := fs.FileMode(hdr.Mode & 0o777)
+			if perm == 0 {
+				perm = 0o755
+			}
+			zh.SetMode(fs.ModeDir | perm)
+			if _, err := zipWriter.CreateHeader(zh); err != nil {
+				_ = zipWriter.Close()
+				return cw.n, fmt.Errorf("写入 ZIP 目录条目失败: %w", err)
+			}
+
+		case tar.TypeReg, tar.TypeRegA:
+			zh := &zip.FileHeader{
+				Name:     cleanName,
+				Method:   chooseZipMethod(cleanName),
+				Modified: hdr.ModTime,
+			}
+			perm := fs.FileMode(hdr.Mode & 0o777)
+			if perm == 0 {
+				perm = 0o644
+			}
+			zh.SetMode(perm)
+			w, err := zipWriter.CreateHeader(zh)
+			if err != nil {
+				_ = zipWriter.Close()
+				return cw.n, fmt.Errorf("创建 ZIP 文件条目失败: %w", err)
+			}
+			if _, err := io.Copy(w, tarReader); err != nil {
+				_ = zipWriter.Close()
+				return cw.n, fmt.Errorf("写入 ZIP 文件内容失败: %w", err)
+			}
+
+		case tar.TypeSymlink:
+			zh := &zip.FileHeader{
+				Name:     cleanName,
+				Method:   zip.Store,
+				Modified: hdr.ModTime,
+			}
+			zh.SetMode(fs.ModeSymlink | 0o777)
+			w, err := zipWriter.CreateHeader(zh)
+			if err != nil {
+				_ = zipWriter.Close()
+				return cw.n, fmt.Errorf("创建 ZIP 软链条目失败: %w", err)
+			}
+			if _, err := io.WriteString(w, hdr.Linkname); err != nil {
+				_ = zipWriter.Close()
+				return cw.n, fmt.Errorf("写入 ZIP 软链目标失败: %w", err)
+			}
+
+		default:
+			// 跳过 socket/FIFO/设备节点等无法打包的特殊条目
+			continue
+		}
+	}
+
+	if err := zipWriter.Close(); err != nil {
+		return cw.n, fmt.Errorf("完成 ZIP 归档尾部写入失败: %w", err)
+	}
+	return cw.n, nil
+}
+
+// StreamBatchDownload 通过 SSH tar 管道实时转换并流式下载标准 ZIP（不在远端生成临时文件，上限 1GB）
 func (am *AttachmentManager) StreamBatchDownload(cfg config.ServerConfig, baseDir string, names []string, c *gin.Context) (int64, error) {
-	return am.StreamBatchToConsumer(cfg, baseDir, names, func(archiveName string, src io.Reader) (int64, error) {
-		c.Header("Content-Type", "application/gzip")
+	return am.StreamBatchToZipConsumer(cfg, baseDir, names, func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error) {
+		c.Header("Content-Type", "application/zip")
 		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(archiveName)))
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Status(200)
-		return io.Copy(c.Writer, src)
+		return writeZip(c.Writer)
 	})
 }
 
-// StreamBatchToConsumer 通过 SSH tar 管道将多选文件打包流交由 consume 消费
-func (am *AttachmentManager) StreamBatchToConsumer(
+// StreamBatchToZipConsumer 通过 SSH tar 管道将多选文件/目录流实时转为标准 ZIP 交由 consume 写出
+func (am *AttachmentManager) StreamBatchToZipConsumer(
 	cfg config.ServerConfig,
 	baseDir string,
 	names []string,
-	consume func(archiveName string, src io.Reader) (int64, error),
+	consume func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error),
 ) (int64, error) {
 	if consume == nil {
 		return 0, errors.New("缺少流消费回调")
@@ -790,12 +940,16 @@ echo "OK|${TOTAL_KB:-0}"`,
 		return 0, fmt.Errorf("启动远程打包流失败: %w", err)
 	}
 
-	archiveName := fmt.Sprintf("files-%s.tar.gz", time.Now().Format("20060102-150405"))
-	written, consumeErr := consume(archiveName, stdoutPipe)
-	waitErr := session.Wait()
+	archiveName := buildBatchZipName(cleanNames)
+	written, consumeErr := consume(archiveName, func(dst io.Writer) (int64, error) {
+		return convertTarGzStreamToZip(stdoutPipe, dst)
+	})
 	if consumeErr != nil {
+		_ = session.Close()
+		_ = session.Wait()
 		return written, consumeErr
 	}
+	waitErr := session.Wait()
 	if waitErr != nil {
 		return written, fmt.Errorf("批量打包流传输异常: %v (%s)", waitErr, strings.TrimSpace(errBuf.String()))
 	}

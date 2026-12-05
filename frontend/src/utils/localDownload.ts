@@ -7,9 +7,11 @@ import {
   LocalSaveResult,
   batchDownloadServerFiles,
   batchDownloadServerFilesToLocal,
+  downloadAttachmentDirToLocal,
   downloadAttachmentToLocal,
   downloadServerFileToLocal,
   fetchAttachmentBlob,
+  fetchAttachmentDirZipBlob,
   fetchServerFileBlob,
   getLocalPreferences,
   pickLocalDirectory,
@@ -280,11 +282,17 @@ export async function downloadServerFile(
 export async function downloadBatchServerFiles(
   serverId: string,
   baseDir: string,
-  names: string[]
+  names: string[],
+  suggestedName?: string
 ): Promise<void> {
-  const suggested = `files-${formatArchiveTimestamp()}.tar.gz`
-  const target = await resolveLocalSaveTarget(suggested)
+  const defaultZipName =
+    suggestedName ||
+    (names.length === 1 && names[0] ? `${names[0]}.zip` : `files-${formatArchiveTimestamp()}.zip`)
+  const target = await resolveLocalSaveTarget(defaultZipName)
   if (target.mode === 'cancelled') return
+
+  const notifyTitle =
+    names.length === 1 ? '目录已打包保存为 ZIP' : `已打包保存 ${names.length} 项为 ZIP`
 
   if (target.mode === 'local') {
     const resp = await batchDownloadServerFilesToLocal(serverId, {
@@ -294,13 +302,41 @@ export async function downloadBatchServerFiles(
       saveDir: target.saveDir
     })
     await refreshLocalDownloadPrefs()
-    notifyLocalDownloadSuccess(resp.data, `已打包保存 ${names.length} 项到本机`)
+    notifyLocalDownloadSuccess(resp.data, notifyTitle)
     return
   }
 
   const { blob, filename } = await batchDownloadServerFiles(serverId, baseDir, names)
+  triggerBrowserBlobDownload(blob, filename || defaultZipName)
+  ElMessage.success(`已触发浏览器下载 ${names.length} 项 (${filename || defaultZipName})，保存于浏览器默认下载目录`)
+}
+
+export async function downloadAttachmentDirectory(
+  serverId: string,
+  rootPath: string,
+  dirPath: string,
+  dirName: string
+): Promise<void> {
+  const cleanName = (dirName || dirPath.split('/').filter(Boolean).pop() || 'archive').trim()
+  const suggested = `${cleanName}.zip`
+  const target = await resolveLocalSaveTarget(suggested)
+  if (target.mode === 'cancelled') return
+
+  if (target.mode === 'local') {
+    const resp = await downloadAttachmentDirToLocal(serverId, {
+      root: rootPath,
+      path: dirPath,
+      savePath: target.savePath,
+      saveDir: target.saveDir
+    })
+    await refreshLocalDownloadPrefs()
+    notifyLocalDownloadSuccess(resp.data, '附件目录已打包保存为 ZIP')
+    return
+  }
+
+  const { blob, filename } = await fetchAttachmentDirZipBlob(serverId, rootPath, dirPath)
   triggerBrowserBlobDownload(blob, filename || suggested)
-  ElMessage.success(`已触发浏览器下载 ${names.length} 项 (${filename || suggested})，保存于浏览器默认下载目录`)
+  ElMessage.success(`已触发浏览器下载: ${filename || suggested}（保存于浏览器默认下载目录）`)
 }
 
 export async function downloadAttachmentFile(

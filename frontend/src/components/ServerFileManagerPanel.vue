@@ -152,7 +152,7 @@
             @click="handleBatchDownload"
           >
             <AppIcon name="download" :size="13" style="margin-right: 4px;" />
-            批量打包下载 (.tar.gz)
+            {{ batchDownloadLabel }}
           </el-button>
           <el-button size="small" class="apple-btn" :disabled="batchDownloading" @click="clearSelection">
             取消选择
@@ -234,12 +234,13 @@
                 </el-button>
                 <el-button
                   size="small"
+                  type="primary"
                   plain
-                  :disabled="!row.canDelete"
-                  :title="row.canDelete ? '重命名目录' : '系统保护：禁止重命名一级根目录'"
-                  @click="openRenameModal(row)"
+                  :loading="downloadingPath === row.path"
+                  title="打包下载目录 (.zip)"
+                  @click="handleDownloadDir(row)"
                 >
-                  重命名
+                  下载
                 </el-button>
               </template>
               <template v-else>
@@ -266,7 +267,7 @@
                     <el-dropdown-item v-if="row.type === 'dir'" command="open_tab">
                       在新标签页打开
                     </el-dropdown-item>
-                    <el-dropdown-item v-if="row.type !== 'dir'" command="rename" :disabled="!row.canDelete">
+                    <el-dropdown-item command="rename" :disabled="!row.canDelete">
                       重命名
                     </el-dropdown-item>
                     <el-dropdown-item command="chmod" :disabled="!row.canDelete">
@@ -626,6 +627,13 @@ const selectedEntries = ref<ServerFileEntry[]>([])
 const downloadingPath = ref('')
 const batchDownloading = ref(false)
 
+const isSinglePlainFileSelected = computed(
+  () => selectedEntries.value.length === 1 && selectedEntries.value[0].type === 'file'
+)
+const batchDownloadLabel = computed(() =>
+  isSinglePlainFileSelected.value ? '下载文件' : '打包下载 (.zip)'
+)
+
 // 上传
 const showUploadDialog = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -917,12 +925,30 @@ const handleDownloadFile = async (row: ServerFileEntry) => {
   }
 }
 
+const handleDownloadDir = async (row: ServerFileEntry) => {
+  if (!props.serverId) return
+  downloadingPath.value = row.path
+  try {
+    await downloadBatchServerFiles(props.serverId, currentPath.value, [row.name], `${row.name}.zip`)
+  } catch (err: any) {
+    ElMessage.error(`打包下载目录失败: ${err.message}`)
+  } finally {
+    downloadingPath.value = ''
+  }
+}
+
 const handleBatchDownload = async () => {
   if (!props.serverId || selectedEntries.value.length === 0 || batchDownloading.value) return
   batchDownloading.value = true
   try {
+    if (isSinglePlainFileSelected.value) {
+      const entry = selectedEntries.value[0]
+      await downloadServerFile(props.serverId, entry.path, entry.name)
+      return
+    }
     const names = selectedEntries.value.map(e => e.name)
-    await downloadBatchServerFiles(props.serverId, currentPath.value, names)
+    const suggestedName = selectedEntries.value.length === 1 ? `${selectedEntries.value[0].name}.zip` : undefined
+    await downloadBatchServerFiles(props.serverId, currentPath.value, names, suggestedName)
   } catch (err: any) {
     ElMessage.error(`批量下载失败: ${err.message}`)
   } finally {

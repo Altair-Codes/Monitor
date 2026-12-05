@@ -733,7 +733,7 @@ export const batchDownloadServerFiles = async (
   }
   const blob = await resp.blob()
   const disp = resp.headers.get('content-disposition') || ''
-  let filename = 'files.tar.gz'
+  let filename = 'files.zip'
   const starMatch = disp.match(/filename\*=UTF-8''([^;]+)/i)
   if (starMatch && starMatch[1]) {
     try {
@@ -742,7 +742,44 @@ export const batchDownloadServerFiles = async (
       // fallback
     }
   }
-  const contentType = resp.headers.get('content-type') || blob.type || 'application/gzip'
+  const contentType = resp.headers.get('content-type') || blob.type || 'application/zip'
+  return { blob, filename, contentType }
+}
+
+export const fetchAttachmentDirZipBlob = async (
+  id: string,
+  root: string,
+  targetPath: string
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const bridgeUrl = getBridgeBaseUrl()
+  const resp = await fetch(`${bridgeUrl}/api/servers/${id}/attachments/download-dir`, {
+    method: 'POST',
+    headers: buildServerHeaders({ 'Content-Type': 'application/json' } as any),
+    body: JSON.stringify({ root, path: targetPath })
+  })
+  if (!resp.ok) {
+    let errMsg = `打包下载目录失败 (HTTP ${resp.status})`
+    try {
+      const json = await resp.json()
+      if (json?.error) errMsg = json.error
+    } catch {
+      // 忽略非 JSON 错误体
+    }
+    throw new Error(errMsg)
+  }
+  const blob = await resp.blob()
+  const disp = resp.headers.get('content-disposition') || ''
+  const rawName = targetPath.split('/').filter(Boolean).pop() || 'archive'
+  let filename = `${rawName}.zip`
+  const starMatch = disp.match(/filename\*=UTF-8''([^;]+)/i)
+  if (starMatch && starMatch[1]) {
+    try {
+      filename = decodeURIComponent(starMatch[1])
+    } catch {
+      // fallback
+    }
+  }
+  const contentType = resp.headers.get('content-type') || blob.type || 'application/zip'
   return { blob, filename, contentType }
 }
 
@@ -816,3 +853,9 @@ export const downloadAttachmentToLocal = (
   payload: { root: string; path: string; savePath?: string; saveDir?: string }
 ): Promise<{ data: LocalSaveResult }> =>
   apiClient.post(`/api/servers/${id}/attachments/download-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+export const downloadAttachmentDirToLocal = (
+  id: string,
+  payload: { root: string; path: string; savePath?: string; saveDir?: string }
+): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post(`/api/servers/${id}/attachments/download-dir-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>

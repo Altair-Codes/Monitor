@@ -620,6 +620,73 @@ printf "OK|%%s|%%s\n" "$SIZE" "$REAL_TARGET"`,
 	return am.streamRemoteFileToConsumer(cfg, cleanTarget, realTarget, fileSize, consume)
 }
 
+// StreamAttachmentDirDownload 将受管附件目录下的某个子目录打包为标准 ZIP 并流式传输给 HTTP 客户端
+func (am *AttachmentManager) StreamAttachmentDirDownload(cfg config.ServerConfig, rootPath, targetDir string, c *gin.Context) (string, int64, error) {
+	return am.StreamAttachmentDirToZip(cfg, rootPath, targetDir, func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error) {
+		c.Header("Content-Type", "application/zip")
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(archiveName)))
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(200)
+		return writeZip(c.Writer)
+	})
+}
+
+// StreamAttachmentDirToZip 校验受管附件根目录权限后将目标子目录流式打包为标准 ZIP
+func (am *AttachmentManager) StreamAttachmentDirToZip(
+	cfg config.ServerConfig,
+	rootPath string,
+	targetDir string,
+	consume func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error),
+) (string, int64, error) {
+	ap, err := findConfiguredRoot(cfg, rootPath)
+	if err != nil {
+		return "", 0, err
+	}
+	cleanTarget, err := ValidatePathWithinRoot(ap.Path, targetDir)
+	if err != nil {
+		return "", 0, err
+	}
+	if cleanTarget == "/" {
+		return "", 0, errors.New("安全保护：禁止打包下载系统根目录 /")
+	}
+
+	checkCmd := fmt.Sprintf(
+		`REAL_ROOT=$(readlink -f -- %s 2>/dev/null) || { echo "ERR:ROOT_MISSING"; exit 0; }
+REAL_TARGET=$(readlink -f -- %s 2>/dev/null) || { echo "ERR:NOT_FOUND"; exit 0; }
+case "$REAL_TARGET" in
+  "$REAL_ROOT"|"$REAL_ROOT"/*) ;;
+  *) [ "$REAL_ROOT" = "/" ] || { echo "ERR:SYMLINK_ESCAPE"; exit 0; } ;;
+esac
+[ -d "$REAL_TARGET" ] && [ -r "$REAL_TARGET" ] || { echo "ERR:NOT_DIR"; exit 0; }
+echo "OK"`,
+		shellQuote(ap.Path),
+		shellQuote(cleanTarget),
+	)
+
+	metaOut, err := am.pool.RunCommand(cfg, checkCmd, 10*time.Second)
+	if err != nil {
+		return "", 0, fmt.Errorf("校验附件目录状态失败: %w", err)
+	}
+	metaLine := strings.TrimSpace(metaOut)
+	if strings.HasPrefix(metaLine, "ERR:") {
+		switch metaLine {
+		case "ERR:ROOT_MISSING":
+			return "", 0, fmt.Errorf("附件根目录 [%s] 不存在", ap.Path)
+		case "ERR:NOT_FOUND":
+			return "", 0, fmt.Errorf("目标目录 [%s] 不存在", cleanTarget)
+		case "ERR:SYMLINK_ESCAPE":
+			return "", 0, errors.New("检测到符号链接越权路径，已拦截打包下载")
+		default:
+			return "", 0, fmt.Errorf("目标路径不是可读目录: %s", cleanTarget)
+		}
+	}
+
+	baseDir := path.Dir(cleanTarget)
+	dirName := path.Base(cleanTarget)
+	written, err := am.StreamBatchToZipConsumer(cfg, baseDir, []string{dirName}, consume)
+	return cleanTarget, written, err
+}
+
 func detectMimeType(fileName string) string {
 	ext := strings.ToLower(path.Ext(fileName))
 	switch ext {

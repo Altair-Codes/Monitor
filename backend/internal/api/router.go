@@ -1309,6 +1309,80 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", cleanTarget, "Local-User", "success", time.Since(start), fmt.Sprintf("%d bytes -> %s", written, saved.SavedPath), "")
 				c.JSON(http.StatusOK, gin.H{"data": saved})
 			})
+
+			attachGroup.POST("/download-dir", func(c *gin.Context) {
+				var req struct {
+					Root string `json:"root"`
+					Path string `json:"path"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				cleanTarget, written, err := app.Storage.StreamAttachmentDirDownload(cfg, req.Root, req.Path, c)
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", req.Path, "Web-User", "failed", time.Since(start), "", err.Error())
+					if !c.Writer.Written() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					}
+					return
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", cleanTarget, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes (zip)", written), "")
+			})
+
+			attachGroup.POST("/download-dir-local", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持直接写入本机磁盘"})
+					return
+				}
+				var req struct {
+					Root     string `json:"root"`
+					Path     string `json:"path"`
+					SavePath string `json:"savePath"`
+					SaveDir  string `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				var saved localfs.SaveResult
+				cleanTarget, written, err := app.Storage.StreamAttachmentDirToZip(cfg, req.Root, req.Path, func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error) {
+					res, saveErr := localfs.AtomicSave(localfs.SaveOptions{
+						SavePath: req.SavePath,
+						SaveDir:  req.SaveDir,
+						FileName: archiveName,
+					}, writeZip)
+					if saveErr != nil {
+						return 0, saveErr
+					}
+					saved = res
+					return res.Size, nil
+				})
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", req.Path, "Local-User", "failed", time.Since(start), "", err.Error())
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", cleanTarget, "Local-User", "success", time.Since(start), fmt.Sprintf("%d bytes (zip) -> %s", written, saved.SavedPath), "")
+				c.JSON(http.StatusOK, gin.H{"data": saved})
+			})
 		}
 
 		// 5.6 服务器目录读取、上传下载与双重确认删除（文件管理）
@@ -1626,14 +1700,12 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 
 				start := time.Now()
 				var saved localfs.SaveResult
-				written, err := app.Storage.StreamBatchToConsumer(cfg, req.BaseDir, req.Names, func(archiveName string, src io.Reader) (int64, error) {
+				written, err := app.Storage.StreamBatchToZipConsumer(cfg, req.BaseDir, req.Names, func(archiveName string, writeZip func(dst io.Writer) (int64, error)) (int64, error) {
 					res, saveErr := localfs.AtomicSave(localfs.SaveOptions{
 						SavePath: req.SavePath,
 						SaveDir:  req.SaveDir,
 						FileName: archiveName,
-					}, func(w io.Writer) (int64, error) {
-						return io.Copy(w, src)
-					})
+					}, writeZip)
 					if saveErr != nil {
 						return 0, saveErr
 					}

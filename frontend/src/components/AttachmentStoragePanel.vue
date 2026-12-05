@@ -307,12 +307,22 @@
                 <span class="tabular-nums">{{ row.modTimeStr }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="248" fixed="right">
+            <el-table-column label="操作" width="268" fixed="right">
               <template #default="{ row }">
                 <div class="action-buttons">
                   <template v-if="row.type === 'dir'">
                     <el-button size="small" type="primary" plain @click="navigateSubPath(row.relPath)">
                       打开目录
+                    </el-button>
+                    <el-button
+                      size="small"
+                      type="primary"
+                      plain
+                      :loading="downloadingPath === row.path"
+                      title="打包下载目录 (.zip)"
+                      @click="handleDownloadDir(row)"
+                    >
+                      下载
                     </el-button>
                     <el-button
                       size="small"
@@ -494,7 +504,7 @@ import SearchHistoryInput from './SearchHistoryInput.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import DownloadDirControl from './DownloadDirControl.vue'
 import { useSettingsStore } from '../store/settings'
-import { downloadAttachmentFile } from '../utils/localDownload'
+import { downloadAttachmentDirectory, downloadAttachmentFile } from '../utils/localDownload'
 import {
   AttachmentPath,
   AttachmentDirStat,
@@ -706,6 +716,18 @@ const handleDownloadFile = async (item: AttachmentFileItem) => {
     await downloadAttachmentFile(props.serverId, item.rootPath, item.path, item.name)
   } catch (err: any) {
     ElMessage.error(`下载失败: ${err.message}`)
+  } finally {
+    downloadingPath.value = ''
+  }
+}
+
+const handleDownloadDir = async (item: AttachmentFileItem) => {
+  if (!props.serverId) return
+  downloadingPath.value = item.path
+  try {
+    await downloadAttachmentDirectory(props.serverId, item.rootPath, item.path, item.name)
+  } catch (err: any) {
+    ElMessage.error(`打包下载目录失败: ${err.message}`)
   } finally {
     downloadingPath.value = ''
   }

@@ -1,7 +1,13 @@
 package storage
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -173,5 +179,144 @@ func TestValidateBatchDownloadPaths(t *testing.T) {
 	}
 	if base != "/www/wwwroot" || len(names) != 2 {
 		t.Fatalf("unexpected deduped result base=%q names=%v", base, names)
+	}
+}
+
+func TestBuildBatchZipName(t *testing.T) {
+	if got := buildBatchZipName([]string{"20261205-191611"}); got != "20261205-191611.zip" {
+		t.Fatalf("expected single folder zip name, got %q", got)
+	}
+	multi := buildBatchZipName([]string{"a.log", "logs"})
+	if !strings.HasPrefix(multi, "files-") || !strings.HasSuffix(multi, ".zip") {
+		t.Fatalf("expected files-*.zip for multiple entries, got %q", multi)
+	}
+}
+
+func TestConvertTarGzStreamToZip(t *testing.T) {
+	var tarGzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&tarGzBuf)
+	tw := tar.NewWriter(gzw)
+
+	now := time.Date(2026, 12, 5, 19, 20, 0, 0, time.UTC)
+
+	// 1. 嵌套目录与空目录
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "20261205-191611/",
+		Typeflag: tar.TypeDir,
+		Mode:     0o755,
+		ModTime:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "20261205-191611/empty-sub/",
+		Typeflag: tar.TypeDir,
+		Mode:     0o755,
+		ModTime:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 中文 UTF-8 文件名与普通文件
+	logContent := []byte("line1: 中文日志\nline2: ok\n")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "./20261205-191611/应用日志-测试.log",
+		Typeflag: tar.TypeReg,
+		Mode:     0o644,
+		Size:     int64(len(logContent)),
+		ModTime:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(logContent); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 已压缩图片格式（Store 模式）
+	pngStub := []byte("\x89PNG\r\n\x1a\nfake-png-bytes")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "20261205-191611/preview.png",
+		Typeflag: tar.TypeReg,
+		Mode:     0o644,
+		Size:     int64(len(pngStub)),
+		ModTime:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(pngStub); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. 非法路径穿越条目（必须被忽略）
+	evil := []byte("pwned")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "../../etc/evil.txt",
+		Typeflag: tar.TypeReg,
+		Mode:     0o644,
+		Size:     int64(len(evil)),
+		ModTime:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(evil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var zipBuf bytes.Buffer
+	written, err := convertTarGzStreamToZip(&tarGzBuf, &zipBuf)
+	if err != nil {
+		t.Fatalf("convertTarGzStreamToZip failed: %v", err)
+	}
+	if written != int64(zipBuf.Len()) || written == 0 {
+		t.Fatalf("unexpected written byte count: written=%d buf=%d", written, zipBuf.Len())
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(zipBuf.Bytes()), int64(zipBuf.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader failed: %v", err)
+	}
+
+	found := make(map[string]string)
+	for _, f := range zr.File {
+		if strings.Contains(f.Name, "..") {
+			t.Fatalf("zip-slip entry leaked into archive: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			found[f.Name] = "<DIR>"
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found[f.Name] = string(data)
+		if f.Name == "20261205-191611/preview.png" && f.Method != zip.Store {
+			t.Fatalf("expected Store method for png, got %d", f.Method)
+		}
+	}
+
+	if found["20261205-191611/"] != "<DIR>" || found["20261205-191611/empty-sub/"] != "<DIR>" {
+		t.Fatalf("missing expected directories in zip: %+v", found)
+	}
+	if found["20261205-191611/应用日志-测试.log"] != string(logContent) {
+		t.Fatalf("utf8 file content mismatch: %+v", found)
+	}
+	if found["20261205-191611/preview.png"] != string(pngStub) {
+		t.Fatalf("binary png content mismatch: %+v", found)
+	}
+	if len(found) != 4 {
+		t.Fatalf("expected exactly 4 entries, got %d: %+v", len(found), found)
 	}
 }
