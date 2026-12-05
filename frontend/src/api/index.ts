@@ -748,3 +748,71 @@ export const batchDownloadServerFiles = async (
 
 export const deleteServerPath = (id: string, path: string, confirmName: string) =>
   apiClient.post(`/api/servers/${id}/files/delete`, { path, confirmName })
+
+// ---- 本机下载目录偏好与原生保存落盘 ----
+export interface LocalPreferencesStatus {
+  downloadDir: string
+  downloadDirExists: boolean
+  lastDownloadDir: string
+  systemDownloadsDir: string
+  os: string
+}
+
+export interface LocalPreferencesResponse {
+  supported: boolean
+  data?: LocalPreferencesStatus
+}
+
+export interface LocalPickResult {
+  cancelled: boolean
+  path?: string
+}
+
+export interface LocalSaveResult {
+  savedPath: string
+  dir: string
+  fileName: string
+  size: number
+  sizeHuman: string
+}
+
+export const getLocalPreferences = (): Promise<LocalPreferencesResponse> =>
+  apiClient.get('/api/local/preferences', { timeout: 5000 }) as unknown as Promise<LocalPreferencesResponse>
+
+export const updateLocalPreferences = (downloadDir: string): Promise<LocalPreferencesResponse> =>
+  apiClient.put('/api/local/preferences', { downloadDir }, { timeout: 5000 }) as unknown as Promise<LocalPreferencesResponse>
+
+export const pickLocalSavePath = (payload: { suggestedName: string; initialDir?: string }): Promise<{ data: LocalPickResult }> =>
+  apiClient.post('/api/local/pick-save-path', payload, { timeout: 0 }) as unknown as Promise<{ data: LocalPickResult }>
+
+export const pickLocalDirectory = (payload: { initialDir?: string; prompt?: string }): Promise<{ data: LocalPickResult }> =>
+  apiClient.post('/api/local/pick-directory', payload, { timeout: 0 }) as unknown as Promise<{ data: LocalPickResult }>
+
+export const revealLocalPath = (path: string) =>
+  apiClient.post('/api/local/reveal', { path }, { timeout: 5000 })
+
+export const saveLocalContent = (payload: {
+  fileName: string
+  content: string
+  savePath?: string
+  saveDir?: string
+}): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post('/api/local/save-content', payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+export const downloadServerFileToLocal = (
+  id: string,
+  payload: { path: string; savePath?: string; saveDir?: string }
+): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post(`/api/servers/${id}/files/download-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+export const batchDownloadServerFilesToLocal = (
+  id: string,
+  payload: { baseDir: string; names: string[]; savePath?: string; saveDir?: string }
+): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post(`/api/servers/${id}/files/batch-download-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+export const downloadAttachmentToLocal = (
+  id: string,
+  payload: { root: string; path: string; savePath?: string; saveDir?: string }
+): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post(`/api/servers/${id}/attachments/download-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>

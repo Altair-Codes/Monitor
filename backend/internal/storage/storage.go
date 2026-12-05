@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -543,6 +542,34 @@ func ParseBrowseOutput(rootPath, subPath, query, raw string, limit int, now time
 
 // StreamDownload 通过 SSH 通道将目标附件流式传输给 HTTP 客户端（零内存大缓存）
 func (am *AttachmentManager) StreamDownload(cfg config.ServerConfig, rootPath, targetPath string, inline bool, c *gin.Context) (string, int64, error) {
+	return am.StreamAttachmentToConsumer(cfg, rootPath, targetPath, func(fileName string, fileSize int64, src io.Reader) (int64, error) {
+		contentType := detectMimeType(fileName)
+		dispositionType := "attachment"
+		if inline {
+			dispositionType = "inline"
+		}
+
+		c.Header("Content-Type", contentType)
+		if fileSize >= 0 {
+			c.Header("Content-Length", strconv.FormatInt(fileSize, 10))
+		}
+		c.Header("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", dispositionType, url.PathEscape(fileName)))
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(200)
+		return io.Copy(c.Writer, src)
+	})
+}
+
+// StreamAttachmentToConsumer 校验受管附件根目录权限后将附件流交由 consume 消费
+func (am *AttachmentManager) StreamAttachmentToConsumer(
+	cfg config.ServerConfig,
+	rootPath string,
+	targetPath string,
+	consume func(fileName string, fileSize int64, src io.Reader) (int64, error),
+) (string, int64, error) {
+	if consume == nil {
+		return "", 0, errors.New("缺少流消费回调")
+	}
 	ap, err := findConfiguredRoot(cfg, rootPath)
 	if err != nil {
 		return "", 0, err
@@ -590,51 +617,7 @@ printf "OK|%%s|%%s\n" "$SIZE" "$REAL_TARGET"`,
 	fileSize, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
 	realTarget := strings.TrimSpace(parts[2])
 
-	client, err := am.pool.GetClient(cfg)
-	if err != nil {
-		return "", 0, err
-	}
-	session, err := client.NewSession()
-	if err != nil {
-		return "", 0, fmt.Errorf("创建 SSH 文件传输会话失败: %w", err)
-	}
-	defer session.Close()
-
-	stdoutPipe, err := session.StdoutPipe()
-	if err != nil {
-		return "", 0, fmt.Errorf("建立 SSH 输出管道失败: %w", err)
-	}
-	var errBuf bytes.Buffer
-	session.Stderr = &errBuf
-
-	if err := session.Start("cat -- " + shellQuote(realTarget)); err != nil {
-		return "", 0, fmt.Errorf("启动远程文件读取失败: %w", err)
-	}
-
-	fileName := path.Base(cleanTarget)
-	contentType := detectMimeType(fileName)
-	dispositionType := "attachment"
-	if inline {
-		dispositionType = "inline"
-	}
-
-	c.Header("Content-Type", contentType)
-	if fileSize >= 0 {
-		c.Header("Content-Length", strconv.FormatInt(fileSize, 10))
-	}
-	c.Header("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", dispositionType, url.PathEscape(fileName)))
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Status(200)
-
-	written, copyErr := io.Copy(c.Writer, stdoutPipe)
-	waitErr := session.Wait()
-	if copyErr != nil {
-		return cleanTarget, written, copyErr
-	}
-	if waitErr != nil {
-		return cleanTarget, written, fmt.Errorf("远程文件传输异常: %v (%s)", waitErr, strings.TrimSpace(errBuf.String()))
-	}
-	return cleanTarget, written, nil
+	return am.streamRemoteFileToConsumer(cfg, cleanTarget, realTarget, fileSize, consume)
 }
 
 func detectMimeType(fileName string) string {

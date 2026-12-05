@@ -8,6 +8,7 @@
         </p>
       </div>
       <div class="view-controls">
+        <DownloadDirControl />
         <el-button size="small" type="primary" class="apple-btn primary-btn" @click="openUploadModal">
           <AppIcon name="upload" :size="13" style="margin-right: 4px;" />
           上传文件
@@ -540,8 +541,10 @@ import { ElMessage } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import SearchHistoryInput from './SearchHistoryInput.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
+import DownloadDirControl from './DownloadDirControl.vue'
 import { useSettingsStore } from '../store/settings'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
+import { downloadServerFile, downloadBatchServerFiles } from '../utils/localDownload'
 import {
   AttachmentPath,
   ServerFileEntry,
@@ -552,7 +555,6 @@ import {
   createServerDir,
   renameServerPath,
   chmodServerPath,
-  batchDownloadServerFiles,
   deleteServerPath
 } from '../api'
 
@@ -907,16 +909,7 @@ const handleDownloadFile = async (row: ServerFileEntry) => {
   if (!props.serverId) return
   downloadingPath.value = row.path
   try {
-    const { blob, filename } = await fetchServerFileBlob(props.serverId, row.path, false)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename || row.name
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-    ElMessage.success(`已下载: ${filename || row.name}`)
+    await downloadServerFile(props.serverId, row.path, row.name)
   } catch (err: any) {
     ElMessage.error(`下载失败: ${err.message}`)
   } finally {
@@ -929,16 +922,7 @@ const handleBatchDownload = async () => {
   batchDownloading.value = true
   try {
     const names = selectedEntries.value.map(e => e.name)
-    const { blob, filename } = await batchDownloadServerFiles(props.serverId, currentPath.value, names)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    setTimeout(() => URL.revokeObjectURL(url), 1500)
-    ElMessage.success(`已打包下载 ${names.length} 项 (${filename})`)
+    await downloadBatchServerFiles(props.serverId, currentPath.value, names)
   } catch (err: any) {
     ElMessage.error(`批量下载失败: ${err.message}`)
   } finally {

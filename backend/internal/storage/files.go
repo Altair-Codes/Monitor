@@ -324,6 +324,30 @@ func entrySortRank(t string) int {
 
 // StreamFileDownload 流式下载或预览服务器上的任意可读普通文件
 func (am *AttachmentManager) StreamFileDownload(cfg config.ServerConfig, targetPath string, inline bool, c *gin.Context) (string, int64, error) {
+	return am.StreamFileToConsumer(cfg, targetPath, func(fileName string, fileSize int64, src io.Reader) (int64, error) {
+		contentType := detectMimeType(fileName)
+		dispositionType := "attachment"
+		if inline {
+			dispositionType = "inline"
+		}
+
+		c.Header("Content-Type", contentType)
+		if fileSize >= 0 {
+			c.Header("Content-Length", strconv.FormatInt(fileSize, 10))
+		}
+		c.Header("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", dispositionType, url.PathEscape(fileName)))
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(200)
+		return io.Copy(c.Writer, src)
+	})
+}
+
+// StreamFileToConsumer 校验远程普通文件后启动 SSH 读取流，交由 consume 消费数据流
+func (am *AttachmentManager) StreamFileToConsumer(
+	cfg config.ServerConfig,
+	targetPath string,
+	consume func(fileName string, fileSize int64, src io.Reader) (int64, error),
+) (string, int64, error) {
 	cleanTarget, err := ValidateAbsoluteDirPath(targetPath)
 	if err != nil {
 		return "", 0, err
@@ -357,17 +381,20 @@ printf "OK|%%s|%%s\n" "$SIZE" "$REAL_TARGET"`,
 	fileSize, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
 	realTarget := strings.TrimSpace(parts[2])
 
-	return am.streamRemoteFileToHTTP(cfg, cleanTarget, realTarget, fileSize, inline, c)
+	return am.streamRemoteFileToConsumer(cfg, cleanTarget, realTarget, fileSize, consume)
 }
 
-func (am *AttachmentManager) streamRemoteFileToHTTP(
+func (am *AttachmentManager) streamRemoteFileToConsumer(
 	cfg config.ServerConfig,
 	cleanTarget string,
 	realTarget string,
 	fileSize int64,
-	inline bool,
-	c *gin.Context,
+	consume func(fileName string, fileSize int64, src io.Reader) (int64, error),
 ) (string, int64, error) {
+	if consume == nil {
+		return "", 0, errors.New("缺少流消费回调")
+	}
+
 	client, err := am.pool.GetClient(cfg)
 	if err != nil {
 		return "", 0, err
@@ -390,24 +417,10 @@ func (am *AttachmentManager) streamRemoteFileToHTTP(
 	}
 
 	fileName := path.Base(cleanTarget)
-	contentType := detectMimeType(fileName)
-	dispositionType := "attachment"
-	if inline {
-		dispositionType = "inline"
-	}
-
-	c.Header("Content-Type", contentType)
-	if fileSize >= 0 {
-		c.Header("Content-Length", strconv.FormatInt(fileSize, 10))
-	}
-	c.Header("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", dispositionType, url.PathEscape(fileName)))
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Status(200)
-
-	written, copyErr := io.Copy(c.Writer, stdoutPipe)
+	written, consumeErr := consume(fileName, fileSize, stdoutPipe)
 	waitErr := session.Wait()
-	if copyErr != nil {
-		return cleanTarget, written, copyErr
+	if consumeErr != nil {
+		return cleanTarget, written, consumeErr
 	}
 	if waitErr != nil {
 		return cleanTarget, written, fmt.Errorf("远程文件传输异常: %v (%s)", waitErr, strings.TrimSpace(errBuf.String()))
@@ -683,6 +696,25 @@ echo "OK"`,
 
 // StreamBatchDownload 通过 SSH tar 管道流式打包并下载多选文件与目录（不在远端生成临时文件，上限 1GB）
 func (am *AttachmentManager) StreamBatchDownload(cfg config.ServerConfig, baseDir string, names []string, c *gin.Context) (int64, error) {
+	return am.StreamBatchToConsumer(cfg, baseDir, names, func(archiveName string, src io.Reader) (int64, error) {
+		c.Header("Content-Type", "application/gzip")
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(archiveName)))
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(200)
+		return io.Copy(c.Writer, src)
+	})
+}
+
+// StreamBatchToConsumer 通过 SSH tar 管道将多选文件打包流交由 consume 消费
+func (am *AttachmentManager) StreamBatchToConsumer(
+	cfg config.ServerConfig,
+	baseDir string,
+	names []string,
+	consume func(archiveName string, src io.Reader) (int64, error),
+) (int64, error) {
+	if consume == nil {
+		return 0, errors.New("缺少流消费回调")
+	}
 	cleanBase, cleanNames, err := ValidateBatchDownloadPaths(baseDir, names)
 	if err != nil {
 		return 0, err
@@ -759,15 +791,10 @@ echo "OK|${TOTAL_KB:-0}"`,
 	}
 
 	archiveName := fmt.Sprintf("files-%s.tar.gz", time.Now().Format("20060102-150405"))
-	c.Header("Content-Type", "application/gzip")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(archiveName)))
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Status(200)
-
-	written, copyErr := io.Copy(c.Writer, stdoutPipe)
+	written, consumeErr := consume(archiveName, stdoutPipe)
 	waitErr := session.Wait()
-	if copyErr != nil {
-		return written, copyErr
+	if consumeErr != nil {
+		return written, consumeErr
 	}
 	if waitErr != nil {
 		return written, fmt.Errorf("批量打包流传输异常: %v (%s)", waitErr, strings.TrimSpace(errBuf.String()))

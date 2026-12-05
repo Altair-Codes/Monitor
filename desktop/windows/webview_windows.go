@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -99,7 +100,41 @@ const desktopSplashHTML = `<!doctype html>
 </html>`
 
 const windowsDesktopInitScript = `
-window.__MONITOR_DESKTOP__ = { platform: 'windows' };
+(function() {
+  var pending = new Map();
+  var seq = 1;
+  window.__monitorResolveNative = function(reqId, ok, rawJson) {
+    var entry = pending.get(reqId);
+    if (!entry) return;
+    pending.delete(reqId);
+    try {
+      var parsed = rawJson ? JSON.parse(rawJson) : null;
+      if (ok) entry.resolve(parsed);
+      else entry.reject(new Error((parsed && parsed.error) ? parsed.error : String(parsed || '原生操作失败')));
+    } catch (e) {
+      if (ok) entry.resolve(rawJson);
+      else entry.reject(new Error(String(rawJson || e)));
+    }
+  };
+  function invokeNative(action, payload) {
+    return new Promise(function(resolve, reject) {
+      if (typeof window.__monitorWinNativeInvoke !== 'function') {
+        reject(new Error('Windows 原生桥接尚未初始化'));
+        return;
+      }
+      var reqId = 'win_' + (seq++);
+      pending.set(reqId, { resolve: resolve, reject: reject });
+      window.__monitorWinNativeInvoke(reqId, action, JSON.stringify(payload || {}));
+    });
+  }
+  window.__MONITOR_DESKTOP__ = {
+    platform: 'windows',
+    hasNativeDialog: true,
+    pickSavePath: function(opts) { return invokeNative('pickSavePath', opts || {}); },
+    pickDirectory: function(opts) { return invokeNative('pickDirectory', opts || {}); },
+    revealInFinder: function(path) { return invokeNative('revealInFinder', { path: path || '' }); }
+  };
+})();
 if (document.documentElement) {
   document.documentElement.dataset.platform = 'windows';
 }
@@ -119,6 +154,54 @@ document.addEventListener('contextmenu', function (e) {
   e.preventDefault();
 });
 `
+
+type winNativeInvokePayload struct {
+	SuggestedName string `json:"suggestedName"`
+	InitialDir    string `json:"initialDir"`
+	Prompt        string `json:"prompt"`
+	Path          string `json:"path"`
+}
+
+func bindWindowsNativeBridge(w webview2.WebView) {
+	hwnd := uintptr(w.Window())
+	_ = w.Bind("__monitorWinNativeInvoke", func(reqID string, action string, payloadJSON string) {
+		var payload winNativeInvokePayload
+		_ = json.Unmarshal([]byte(payloadJSON), &payload)
+
+		// 异步在独立 OS 线程运行模态对话框，避免阻塞 WebView2 WebMessageReceived 主线程
+		go func() {
+			var res any
+			var err error
+			switch action {
+			case "pickSavePath":
+				res, err = winPickSavePath(hwnd, payload.SuggestedName, payload.InitialDir)
+			case "pickDirectory":
+				res, err = winPickDirectory(hwnd, payload.InitialDir, payload.Prompt)
+			case "revealInFinder":
+				err = winRevealPath(payload.Path)
+				res = map[string]bool{"ok": true}
+			default:
+				err = fmt.Errorf("不支持的原生操作: %s", action)
+			}
+
+			okLiteral := "true"
+			var dataBytes []byte
+			if err != nil {
+				okLiteral = "false"
+				dataBytes, _ = json.Marshal(map[string]string{"error": err.Error()})
+			} else {
+				dataBytes, _ = json.Marshal(res)
+			}
+
+			reqArg, _ := json.Marshal(reqID)
+			payloadArg, _ := json.Marshal(string(dataBytes))
+			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, %s, %s);", string(reqArg), okLiteral, string(payloadArg))
+			w.Dispatch(func() {
+				w.Eval(script)
+			})
+		}()
+	})
+}
 
 func openDesktopWindow(url string, initialReady bool, port int, onReady func(webview2.WebView), onBeforeQuit func()) error {
 	webviewDataPath := filepath.Join(resolveDataDir(), "webview2")
@@ -142,6 +225,7 @@ func openDesktopWindow(url string, initialReady bool, port int, onReady func(web
 
 	w.SetSize(1280, 820, webview2.HintNone)
 	w.SetSize(980, 640, webview2.HintMin)
+	bindWindowsNativeBridge(w)
 	w.Init(windowsDesktopInitScript)
 	if initialReady {
 		w.Navigate(url)

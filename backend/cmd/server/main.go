@@ -101,7 +101,7 @@ func main() {
 		}
 	})
 
-	app := api.NewServerApp(*mode, cfgMgr, updaterMgr)
+	app := api.NewServerApp(*mode, cfgMgr, updaterMgr, resolvedDataDir)
 	router := api.SetupRouter(app)
 
 	// 如果处于 standalone 或 server 模式，挂载动态热更新优先 + 内嵌兜底 SPA 前端

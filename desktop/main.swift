@@ -14,7 +14,7 @@ class DraggableWKWebView: WKWebView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     var window: NSWindow!
     var webView: WKWebView!
     var backendProcess: Process?
@@ -36,6 +36,142 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         } else if message.name == "windowZoomHandler" {
             self.window.performZoom(nil)
         }
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.name == "nativeBridge",
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else {
+            replyHandler(nil, "无效的原生桥接调用参数")
+            return
+        }
+        let payload = (body["payload"] as? [String: Any]) ?? [:]
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else {
+                replyHandler(nil, "应用窗口已关闭")
+                return
+            }
+            switch action {
+            case "pickSavePath":
+                self.handlePickSavePath(payload: payload, replyHandler: replyHandler)
+            case "pickDirectory":
+                self.handlePickDirectory(payload: payload, replyHandler: replyHandler)
+            case "revealInFinder":
+                self.handleRevealInFinder(payload: payload, replyHandler: replyHandler)
+            default:
+                replyHandler(nil, "不支持的原生操作: \(action)")
+            }
+        }
+    }
+
+    private func sanitizeFileName(_ raw: String) -> String {
+        let base = (raw.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+        let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(.controlCharacters)
+        let cleaned = base.unicodeScalars.map { forbidden.contains($0) ? "_" : String($0) }.joined()
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "download.bin"
+        }
+        return cleaned
+    }
+
+    private func resolveInitialDirectoryURL(_ raw: String?) -> URL? {
+        let fm = FileManager.default
+        if let rawPath = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
+            let expanded = (rawPath as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+        if let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            return downloads
+        }
+        return fm.homeDirectoryForCurrentUser
+    }
+
+    private func handlePickSavePath(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let win = self.window else {
+            replyHandler(nil, "主窗口尚未就绪")
+            return
+        }
+        let suggested = sanitizeFileName((payload["suggestedName"] as? String) ?? "download")
+        let initialDir = resolveInitialDirectoryURL(payload["initialDir"] as? String)
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggested
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowsOtherFileTypes = true
+        panel.showsTagField = true
+        if let dirURL = initialDir {
+            panel.directoryURL = dirURL
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+        panel.beginSheetModal(for: win) { response in
+            if response == .OK, let url = panel.url {
+                replyHandler(["cancelled": false, "path": url.path], nil)
+            } else {
+                replyHandler(["cancelled": true], nil)
+            }
+        }
+    }
+
+    private func handlePickDirectory(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let win = self.window else {
+            replyHandler(nil, "主窗口尚未就绪")
+            return
+        }
+        let initialDir = resolveInitialDirectoryURL(payload["initialDir"] as? String)
+        let promptText = (payload["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择"
+        panel.message = (promptText?.isEmpty == false) ? promptText! : "选择默认保存目录"
+        if let dirURL = initialDir {
+            panel.directoryURL = dirURL
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+        panel.beginSheetModal(for: win) { response in
+            if response == .OK, let url = panel.url {
+                replyHandler(["cancelled": false, "path": url.path], nil)
+            } else {
+                replyHandler(["cancelled": true], nil)
+            }
+        }
+    }
+
+    private func handleRevealInFinder(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let rawPath = (payload["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else {
+            replyHandler(nil, "目标路径不能为空")
+            return
+        }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) else {
+            replyHandler(nil, "目标路径不存在: \(expanded)")
+            return
+        }
+        let targetURL = URL(fileURLWithPath: expanded, isDirectory: isDir.boolValue)
+        if isDir.boolValue {
+            NSWorkspace.shared.open(targetURL)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+        }
+        replyHandler(["ok": true], nil)
     }
 
     private func setupMenu() {
@@ -313,6 +449,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let contentController = WKUserContentController()
         contentController.add(self, name: "windowDragHandler")
         contentController.add(self, name: "windowZoomHandler")
+        contentController.addScriptMessageHandler(self, contentWorld: .page, name: "nativeBridge")
+        let bridgeScriptSource = """
+        window.__MONITOR_DESKTOP__ = {
+          platform: 'macos',
+          hasNativeDialog: true,
+          pickSavePath: function(opts) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'pickSavePath',
+              payload: opts || {}
+            });
+          },
+          pickDirectory: function(opts) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'pickDirectory',
+              payload: opts || {}
+            });
+          },
+          revealInFinder: function(path) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'revealInFinder',
+              payload: { path: path || '' }
+            });
+          }
+        };
+        if (document.documentElement) {
+          document.documentElement.dataset.platform = 'macos';
+        }
+        """
+        contentController.addUserScript(WKUserScript(
+            source: bridgeScriptSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         config.userContentController = contentController
         
         webView = DraggableWKWebView(frame: window.contentView!.bounds, configuration: config)

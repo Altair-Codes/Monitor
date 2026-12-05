@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"monitor-server/internal/config"
 	"monitor-server/internal/detector"
 	"monitor-server/internal/docker"
+	"monitor-server/internal/localfs"
 	"monitor-server/internal/sshpool"
 	"monitor-server/internal/storage"
 	"monitor-server/internal/terminal"
@@ -34,10 +38,20 @@ type ServerApp struct {
 	Terminal  *terminal.TerminalHandler
 	Detector  *detector.Detector
 	Updater   *updater.Manager
+	LocalFS   *localfs.PreferencesManager
 }
 
-func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater.Manager) *ServerApp {
+func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater.Manager, dataDir ...string) *ServerApp {
 	pool := sshpool.NewPool()
+	var resolvedDataDir string
+	if len(dataDir) > 0 {
+		resolvedDataDir = strings.TrimSpace(dataDir[0])
+	}
+	if resolvedDataDir == "" {
+		resolvedDataDir = os.TempDir()
+	}
+	localPrefs, _ := localfs.NewPreferencesManager(resolvedDataDir)
+
 	return &ServerApp{
 		Mode:      mode,
 		Config:    cfgMgr,
@@ -50,7 +64,16 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater
 		Terminal:  terminal.NewTerminalHandler(pool),
 		Detector:  detector.NewDetector(pool),
 		Updater:   updaterMgr,
+		LocalFS:   localPrefs,
 	}
+}
+
+func (app *ServerApp) isLocalFSAllowed(c *gin.Context) bool {
+	if app.LocalFS == nil || (app.Mode != "standalone" && app.Mode != "bridge") {
+		return false
+	}
+	ip := net.ParseIP(strings.TrimSpace(c.ClientIP()))
+	return ip != nil && ip.IsLoopback()
 }
 
 // CorsMiddleware 允许浏览器跨域访问本地 Bridge 网关 (包含 Chrome Private Network Access PNA 规范支持)
@@ -1237,6 +1260,55 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				}
 				app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", cleanTarget, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes", written), "")
 			})
+
+			attachGroup.POST("/download-local", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持直接写入本机磁盘"})
+					return
+				}
+				var req struct {
+					Root     string `json:"root"`
+					Path     string `json:"path"`
+					SavePath string `json:"savePath"`
+					SaveDir  string `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				var saved localfs.SaveResult
+				cleanTarget, written, err := app.Storage.StreamAttachmentToConsumer(cfg, req.Root, req.Path, func(fileName string, _ int64, src io.Reader) (int64, error) {
+					res, saveErr := localfs.AtomicSave(localfs.SaveOptions{
+						SavePath: req.SavePath,
+						SaveDir:  req.SaveDir,
+						FileName: fileName,
+					}, func(w io.Writer) (int64, error) {
+						return io.Copy(w, src)
+					})
+					if saveErr != nil {
+						return 0, saveErr
+					}
+					saved = res
+					return res.Size, nil
+				})
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", req.Path, "Local-User", "failed", time.Since(start), "", err.Error())
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_attachment", cleanTarget, "Local-User", "success", time.Since(start), fmt.Sprintf("%d bytes -> %s", written, saved.SavedPath), "")
+				c.JSON(http.StatusOK, gin.H{"data": saved})
+			})
 		}
 
 		// 5.6 服务器目录读取、上传下载与双重确认删除（文件管理）
@@ -1279,6 +1351,54 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 				app.Audit.Record(cfg.ID, cfg.Name, "download_file", cleanTarget, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes", written), "")
+			})
+
+			filesGroup.POST("/download-local", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持直接写入本机磁盘"})
+					return
+				}
+				var req struct {
+					Path     string `json:"path"`
+					SavePath string `json:"savePath"`
+					SaveDir  string `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				var saved localfs.SaveResult
+				cleanTarget, written, err := app.Storage.StreamFileToConsumer(cfg, req.Path, func(fileName string, _ int64, src io.Reader) (int64, error) {
+					res, saveErr := localfs.AtomicSave(localfs.SaveOptions{
+						SavePath: req.SavePath,
+						SaveDir:  req.SaveDir,
+						FileName: fileName,
+					}, func(w io.Writer) (int64, error) {
+						return io.Copy(w, src)
+					})
+					if saveErr != nil {
+						return 0, saveErr
+					}
+					saved = res
+					return res.Size, nil
+				})
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_file", req.Path, "Local-User", "failed", time.Since(start), "", err.Error())
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_file", cleanTarget, "Local-User", "success", time.Since(start), fmt.Sprintf("%d bytes -> %s", written, saved.SavedPath), "")
+				c.JSON(http.StatusOK, gin.H{"data": saved})
 			})
 
 			filesGroup.POST("/upload", func(c *gin.Context) {
@@ -1481,6 +1601,184 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 				app.Audit.Record(cfg.ID, cfg.Name, "batch_download_files", req.BaseDir, "Web-User", "success", time.Since(start), fmt.Sprintf("%d items (%d bytes)", len(req.Names), written), "")
+			})
+
+			filesGroup.POST("/batch-download-local", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持直接写入本机磁盘"})
+					return
+				}
+				var req struct {
+					BaseDir  string   `json:"baseDir"`
+					Names    []string `json:"names"`
+					SavePath string   `json:"savePath"`
+					SaveDir  string   `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				var saved localfs.SaveResult
+				written, err := app.Storage.StreamBatchToConsumer(cfg, req.BaseDir, req.Names, func(archiveName string, src io.Reader) (int64, error) {
+					res, saveErr := localfs.AtomicSave(localfs.SaveOptions{
+						SavePath: req.SavePath,
+						SaveDir:  req.SaveDir,
+						FileName: archiveName,
+					}, func(w io.Writer) (int64, error) {
+						return io.Copy(w, src)
+					})
+					if saveErr != nil {
+						return 0, saveErr
+					}
+					saved = res
+					return res.Size, nil
+				})
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "batch_download_files", req.BaseDir, "Local-User", "failed", time.Since(start), fmt.Sprintf("%d items", len(req.Names)), err.Error())
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "batch_download_files", req.BaseDir, "Local-User", "success", time.Since(start), fmt.Sprintf("%d items (%d bytes -> %s)", len(req.Names), written, saved.SavedPath), "")
+				c.JSON(http.StatusOK, gin.H{"data": saved})
+			})
+		}
+
+		// 5.8 本机下载目录偏好与原生文件弹窗（仅限本地环回请求）
+		localGroup := api.Group("/local")
+		{
+			localGroup.GET("/preferences", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusOK, gin.H{"supported": false})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{
+					"supported": true,
+					"data":      app.LocalFS.GetStatus(),
+				})
+			})
+
+			localGroup.PUT("/preferences", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持修改本机下载目录设置"})
+					return
+				}
+				var req struct {
+					DownloadDir string `json:"downloadDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				status, err := app.LocalFS.SetDownloadDir(req.DownloadDir)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"supported": true, "data": status})
+			})
+
+			localGroup.POST("/pick-save-path", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持调起本机保存弹窗"})
+					return
+				}
+				var req struct {
+					SuggestedName string `json:"suggestedName"`
+					InitialDir    string `json:"initialDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				res, err := localfs.PickSavePath(req.SuggestedName, req.InitialDir)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
+			localGroup.POST("/pick-directory", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持调起本机文件夹弹窗"})
+					return
+				}
+				var req struct {
+					InitialDir string `json:"initialDir"`
+					Prompt     string `json:"prompt"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				res, err := localfs.PickDirectory(req.InitialDir, req.Prompt)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
+			localGroup.POST("/reveal", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持打开本机目录"})
+					return
+				}
+				var req struct {
+					Path string `json:"path"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if err := localfs.RevealPath(req.Path); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "已打开目录"})
+			})
+
+			localGroup.POST("/save-content", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持写入本机文件"})
+					return
+				}
+				var req struct {
+					FileName string `json:"fileName"`
+					Content  string `json:"content"`
+					SavePath string `json:"savePath"`
+					SaveDir  string `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				saved, err := localfs.AtomicSave(localfs.SaveOptions{
+					SavePath: req.SavePath,
+					SaveDir:  req.SaveDir,
+					FileName: req.FileName,
+				}, func(w io.Writer) (int64, error) {
+					n, writeErr := io.WriteString(w, req.Content)
+					return int64(n), writeErr
+				})
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				c.JSON(http.StatusOK, gin.H{"data": saved})
 			})
 		}
 

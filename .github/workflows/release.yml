@@ -96,7 +96,11 @@ jobs:
           lipo -create -output desktop/build/bin/monitor-core-universal \
             artifacts/monitor-core-darwin-arm64 \
             artifacts/monitor-core-darwin-amd64
-          swiftc -O -framework AppKit -framework CFNetwork -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor
+          swiftc -O -target arm64-apple-macos11.0 -framework AppKit -framework CFNetwork -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor-arm64
+          swiftc -O -target x86_64-apple-macos11.0 -framework AppKit -framework CFNetwork -framework WebKit desktop/main.swift -o desktop/build/bin/Monitor-x86_64
+          lipo -create -output desktop/build/bin/Monitor \
+            desktop/build/bin/Monitor-arm64 \
+            desktop/build/bin/Monitor-x86_64
           APP_DIR="desktop/build/Monitor.app"
           mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
           cp desktop/Info.plist "${APP_DIR}/Contents/Info.plist"
@@ -105,6 +109,14 @@ jobs:
           cp desktop/build/bin/Monitor "${APP_DIR}/Contents/MacOS/Monitor"
           cp desktop/build/bin/monitor-core-universal "${APP_DIR}/Contents/MacOS/monitor-core"
           chmod +x "${APP_DIR}/Contents/MacOS/Monitor" "${APP_DIR}/Contents/MacOS/monitor-core"
+          codesign --force --deep --sign - "$APP_DIR"
+          for bin in "${APP_DIR}/Contents/MacOS/Monitor" "${APP_DIR}/Contents/MacOS/monitor-core"; do
+            ARCHS="$(lipo -archs "$bin")"
+            if ! echo "$ARCHS" | grep -qw "x86_64" || ! echo "$ARCHS" | grep -qw "arm64"; then
+              echo "错误: $bin 不是通用二进制 ($ARCHS)" >&2
+              exit 1
+            fi
+          done
           mkdir -p desktop/build/dmg_stage
           cp -R "$APP_DIR" desktop/build/dmg_stage/
           ln -s /Applications desktop/build/dmg_stage/Applications

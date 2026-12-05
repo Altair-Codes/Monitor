@@ -262,6 +262,7 @@ import { ElMessage } from 'element-plus'
 import { getServers, importServers, ServerItem } from '../api'
 import { useServerStore } from '../store/server'
 import { useSettingsStore, GlobalSettingsState } from '../store/settings'
+import { downloadTextContent } from '../utils/localDownload'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -445,15 +446,13 @@ const handleDownloadExport = async () => {
   if (exportSecurityMode.value === 'full' && fullExportServers.value.length === 0) {
     await fetchFullServersIfNeeded()
   }
-  const blob = new Blob([generatedExportJson.value], { type: 'application/json;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
   const suffix = exportSecurityMode.value === 'full' ? 'full' : 'safe'
-  a.href = url
-  a.download = `monitor-servers-${suffix}-${new Date().toISOString().slice(0, 10)}.json`
-  a.click()
-  URL.revokeObjectURL(url)
-  ElMessage.success('配置文件已下载到本地')
+  const fileName = `monitor-servers-${suffix}-${new Date().toISOString().slice(0, 10)}.json`
+  try {
+    await downloadTextContent(fileName, generatedExportJson.value, 'application/json;charset=utf-8')
+  } catch (err: any) {
+    ElMessage.error(`导出保存失败: ${err?.message || err}`)
+  }
 }
 
 // ---- 导入解析逻辑 ----

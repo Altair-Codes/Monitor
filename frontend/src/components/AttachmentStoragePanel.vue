@@ -8,6 +8,7 @@
         </p>
       </div>
       <div class="view-controls">
+        <DownloadDirControl />
         <el-button size="small" class="apple-btn" @click="openPathConfigDialog">
           <AppIcon name="sliders" :size="13" style="margin-right: 4px;" />
           配置附件目录 ({{ normalizedPaths.length }})
@@ -491,7 +492,9 @@ import { ElMessage } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import SearchHistoryInput from './SearchHistoryInput.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
+import DownloadDirControl from './DownloadDirControl.vue'
 import { useSettingsStore } from '../store/settings'
+import { downloadAttachmentFile } from '../utils/localDownload'
 import {
   AttachmentPath,
   AttachmentDirStat,
@@ -700,16 +703,7 @@ const handleDownloadFile = async (item: AttachmentFileItem) => {
   if (!props.serverId) return
   downloadingPath.value = item.path
   try {
-    const { blob, filename } = await fetchAttachmentBlob(props.serverId, item.rootPath, item.path, false)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename || item.name
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-    ElMessage.success(`已开始下载: ${filename || item.name}`)
+    await downloadAttachmentFile(props.serverId, item.rootPath, item.path, item.name)
   } catch (err: any) {
     ElMessage.error(`下载失败: ${err.message}`)
   } finally {
