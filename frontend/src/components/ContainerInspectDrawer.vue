@@ -1,11 +1,24 @@
 <template>
   <el-drawer
     v-model="drawerVisible"
-    :title="`容器配置详情 · ${containerName || detail?.name || ''}`"
     size="680px"
     destroy-on-close
     append-to-body
   >
+    <template #header>
+      <div class="drawer-header-bar">
+        <span class="drawer-title">容器配置详情 · {{ containerName || detail?.name || '' }}</span>
+        <el-button
+          v-if="containerId"
+          size="small"
+          type="primary"
+          plain
+          @click="handleOpenLogs"
+        >
+          查看 / 下载宿主机日志
+        </el-button>
+      </div>
+    </template>
     <div v-if="loading" class="inspect-skeleton">
       <el-skeleton :rows="8" animated />
     </div>
@@ -97,6 +110,10 @@
           <div class="kv-row">
             <span class="kv-k">特权 / 日志驱动</span>
             <span class="kv-v mono-val">{{ detail.hostConfig.privileged ? 'Privileged (特权)' : '标准隔离' }} · {{ detail.hostConfig.logDriver || 'json-file' }}</span>
+          </div>
+          <div v-if="detail.logPath" class="kv-row">
+            <span class="kv-k">宿主机 LogPath</span>
+            <span class="kv-v mono-val break-all">{{ settingsStore.maskPath(detail.logPath) }}</span>
           </div>
           <div class="kv-row">
             <span class="kv-k">启动时间</span>
@@ -225,6 +242,19 @@
               <span :class="row.rw ? 'pill-ok' : 'pill-warn'">{{ row.rw ? '读写' : '只读' }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="96" align="right">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.source && row.source.startsWith('/')"
+                size="small"
+                type="primary"
+                link
+                @click="handleOpenMountDir(row.source)"
+              >
+                打开目录
+              </el-button>
+            </template>
+          </el-table-column>
         </el-table>
         <div v-else class="empty-hint">该容器未配置宿主机目录或数据卷挂载</div>
       </div>
@@ -249,7 +279,34 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', val: boolean): void
+  (e: 'open-host-dir', target: { dirPath: string; highlightPath?: string }): void
+  (e: 'open-logs', containerId: string, containerName: string): void
 }>()
+
+const resolveHostMountTarget = (src: string): { dirPath: string; highlightPath?: string } => {
+  const clean = (src || '').trim().replace(/\/+$/, '')
+  if (!clean) return { dirPath: '/' }
+  if (/\.(log|out|err|conf|yml|yaml|json|xml|crt|key|pem|txt|sh)$/i.test(clean)) {
+    const idx = clean.lastIndexOf('/')
+    return {
+      dirPath: idx > 0 ? clean.slice(0, idx) : '/',
+      highlightPath: clean
+    }
+  }
+  return { dirPath: clean }
+}
+
+const handleOpenMountDir = (source: string) => {
+  drawerVisible.value = false
+  emit('open-host-dir', resolveHostMountTarget(source))
+}
+
+const handleOpenLogs = () => {
+  const cid = props.containerId || detail.value?.id || ''
+  const cname = props.containerName || detail.value?.name || cid
+  drawerVisible.value = false
+  emit('open-logs', cid, cname)
+}
 
 const drawerVisible = computed({
   get: () => props.modelValue,
@@ -322,6 +379,24 @@ watch(
 </script>
 
 <style scoped>
+.drawer-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding-right: 12px;
+}
+
+.drawer-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .inspect-skeleton,
 .inspect-error {
   padding: 12px 4px;

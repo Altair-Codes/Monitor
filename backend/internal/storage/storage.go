@@ -701,10 +701,24 @@ echo "OK"`,
 func detectMimeType(fileName string) string {
 	ext := strings.ToLower(path.Ext(fileName))
 	switch ext {
-	case ".log", ".txt", ".conf", ".ini", ".yml", ".yaml", ".md", ".csv":
+	case ".log", ".txt", ".text", ".conf", ".ini", ".yml", ".yaml", ".md", ".markdown", ".csv", ".tsv", ".properties", ".env", ".sh", ".sql":
 		return "text/plain; charset=utf-8"
+	case ".xml", ".xsd", ".pom", ".xhtml":
+		return "application/xml; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".pdf":
+		return "application/pdf"
 	case ".json":
 		return "application/json; charset=utf-8"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".xls":
+		return "application/vnd.ms-excel"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".doc":
+		return "application/msword"
 	}
 	if t := mime.TypeByExtension(ext); t != "" {
 		return t

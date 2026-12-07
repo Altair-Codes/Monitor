@@ -2,13 +2,18 @@ import { reactive, h } from 'vue'
 import { ElButton, ElMessage, ElNotification } from 'element-plus'
 import { getNetworkMode } from '../api/client'
 import {
+  ContainerLogSourceType,
   LocalPickResult,
   LocalPreferencesStatus,
   LocalSaveResult,
   TransferTask,
   batchDownloadServerFiles,
+  downloadContainerHostLogToLocal,
+  downloadContainerLogsToLocal,
   fetchAttachmentBlob,
   fetchAttachmentDirZipBlob,
+  fetchContainerHostLogBlob,
+  fetchContainerLogsBlob,
   fetchServerFileBlob,
   getLocalPreferences,
   pickLocalDirectory,
@@ -469,4 +474,111 @@ export async function downloadTextContent(
   const blob = new Blob([content], { type: mimeType })
   triggerBrowserBlobDownload(blob, fileName)
   ElMessage.success(`已触发浏览器下载: ${fileName}（保存于浏览器默认下载目录）`)
+}
+
+async function saveStreamWithLocalOrBrowser(opts: {
+  suggestedName: string
+  runLocal: (target: { savePath?: string; saveDir?: string }) => Promise<{ data: LocalSaveResult }>
+  runBlob: () => Promise<{ blob: Blob; filename: string }>
+  successTitle?: string
+}): Promise<void> {
+  const target = await resolveLocalSaveTarget(opts.suggestedName)
+  if (target.mode === 'cancelled') return
+
+  if (target.mode === 'local') {
+    const resp = await opts.runLocal({
+      savePath: target.savePath,
+      saveDir: target.saveDir
+    })
+    await refreshLocalDownloadPrefs()
+    notifyLocalDownloadSuccess(resp.data, opts.successTitle || '日志已保存到本机')
+    return
+  }
+
+  const { blob, filename } = await opts.runBlob()
+  triggerBrowserBlobDownload(blob, filename || opts.suggestedName)
+  ElMessage.success(`已触发浏览器下载: ${filename || opts.suggestedName}（保存于浏览器默认下载目录）`)
+}
+
+export async function downloadContainerStdoutLogs(
+  serverId: string,
+  containerId: string,
+  containerName: string,
+  opts: { tail?: number; since?: string; gzip?: boolean } = {}
+): Promise<void> {
+  const cleanName = (containerName || containerId || 'container').replace(/^\//, '').replace(/[^a-zA-Z0-9._-]/g, '_')
+  const stamp = formatArchiveTimestamp()
+  const ext = opts.gzip ? 'log.gz' : 'log'
+  const suggestedName = `${cleanName}-stdout-${stamp}.${ext}`
+
+  await saveStreamWithLocalOrBrowser({
+    suggestedName,
+    successTitle: '容器标准输出日志已保存',
+    runLocal: (target) =>
+      downloadContainerLogsToLocal(serverId, containerId, {
+        tail: opts.tail,
+        since: opts.since,
+        gzip: opts.gzip,
+        fileName: suggestedName,
+        savePath: target.savePath,
+        saveDir: target.saveDir
+      }),
+    runBlob: () =>
+      fetchContainerLogsBlob(serverId, containerId, {
+        tail: opts.tail,
+        since: opts.since,
+        gzip: opts.gzip,
+        fileName: suggestedName
+      })
+  })
+}
+
+export async function downloadContainerAssociatedLog(
+  serverId: string,
+  containerId: string,
+  containerName: string,
+  file: {
+    sourceType: ContainerLogSourceType
+    hostPath?: string
+    containerPath?: string
+    name: string
+  },
+  opts: { tail?: number; gzip?: boolean } = {}
+): Promise<void> {
+  const cleanContainer = (containerName || containerId || 'container').replace(/^\//, '').replace(/[^a-zA-Z0-9._-]/g, '_')
+  const baseName = file.name || (file.hostPath || file.containerPath || 'container.log').split('/').pop() || 'container.log'
+  const suffixTail = opts.tail && opts.tail > 0 ? `-tail${opts.tail}` : ''
+  const lower = baseName.toLowerCase()
+  const extGz = opts.gzip && !lower.endsWith('.gz') && !lower.endsWith('.zip') ? '.gz' : ''
+  const suggestedName = `${cleanContainer}_${baseName}${suffixTail}${extGz}`
+
+  // 完整宿主机文件走 4GB 分段断点续传队列（支持后台并发与全局进度面板）
+  if ((file.sourceType === 'host_mount' || file.sourceType === 'docker_json') && file.hostPath && !opts.tail && !opts.gzip) {
+    await downloadServerFile(serverId, file.hostPath, suggestedName)
+    return
+  }
+
+  const targetPath = file.sourceType === 'container_internal' ? (file.containerPath || '') : (file.hostPath || file.containerPath || '')
+  await saveStreamWithLocalOrBrowser({
+    suggestedName,
+    successTitle: '容器关联日志文件已保存',
+    runLocal: (target) =>
+      downloadContainerHostLogToLocal(serverId, containerId, {
+        sourceType: file.sourceType,
+        path: targetPath,
+        tail: opts.tail,
+        gzip: opts.gzip,
+        fileName: suggestedName,
+        savePath: target.savePath,
+        saveDir: target.saveDir
+      }),
+    runBlob: () =>
+      fetchContainerHostLogBlob(serverId, containerId, {
+        sourceType: file.sourceType,
+        path: targetPath,
+        tail: opts.tail,
+        gzip: opts.gzip,
+        fileName: suggestedName
+      })
+  })
 }

@@ -76,6 +76,9 @@ func (dm *DockerManager) StreamContainerExec(c *gin.Context, cfg config.ServerCo
 		_ = safeWrite(websocket.TextMessage, []byte("\r\n\x1b[31m申请 PTY 伪终端失败: "+err.Error()+"\x1b[0m\r\n"))
 		return
 	}
+	_ = session.Setenv("TERM", "xterm-256color")
+	_ = session.Setenv("COLORTERM", "truecolor")
+	_ = session.Setenv("CLICOLOR", "1")
 
 	stdinPipe, err := session.StdinPipe()
 	if err != nil {
@@ -111,18 +114,9 @@ func (dm *DockerManager) StreamContainerExec(c *gin.Context, cfg config.ServerCo
 			}
 			once.Do(closeAll)
 		}()
-		buf := make([]byte, 2048)
-		for {
-			n, readErr := stdoutPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if readErr != nil {
-				break
-			}
-		}
+		_ = streamPipeUTF8ToWS(stdoutPipe, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		})
 	}()
 
 	go func() {
@@ -132,18 +126,9 @@ func (dm *DockerManager) StreamContainerExec(c *gin.Context, cfg config.ServerCo
 			}
 			once.Do(closeAll)
 		}()
-		buf := make([]byte, 1024)
-		for {
-			n, readErr := stderrPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if readErr != nil {
-				break
-			}
-		}
+		_ = streamPipeUTF8ToWS(stderrPipe, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		})
 	}()
 
 	for {

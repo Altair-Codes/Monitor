@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -598,6 +599,214 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				cid := c.Param("cid")
 				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "200"))
 				app.Docker.StreamLogs(c, cfg, cid, tail)
+			})
+
+			// 容器宿主机关联日志文件探测与写入诊断
+			dockerGroup.GET("/containers/:cid/host-logs", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				report, err := app.Docker.DiscoverContainerHostLogs(cfg, c.Param("cid"))
+				if err != nil {
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": report})
+			})
+
+			// 容器关联宿主机或容器内部日志文件 WebSocket 实时追踪
+			dockerGroup.GET("/containers/:cid/host-logs/ws", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				sourceType := c.DefaultQuery("sourceType", docker.LogSourceHostMount)
+				targetPath := c.Query("path")
+				if strings.TrimSpace(targetPath) == "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "path 参数不能为空"})
+					return
+				}
+				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "200"))
+				app.Docker.StreamContainerHostLogWS(c, cfg, c.Param("cid"), sourceType, targetPath, tail)
+			})
+
+			// 下载容器标准输出日志 (docker logs 流式直出，支持 tail / since / gzip)
+			dockerGroup.GET("/containers/:cid/logs/download", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "0"))
+				since := c.Query("since")
+				useGzip := c.Query("gzip") == "1" || c.Query("gzip") == "true"
+				fileName := strings.TrimSpace(c.Query("fileName"))
+				if fileName == "" {
+					fileName = docker.DefaultContainerLogFileName(cid, "", useGzip)
+				}
+
+				start := time.Now()
+				written, err := app.Docker.StreamDockerLogsToWriter(cfg, cid, tail, since, useGzip, c.Writer, func() {
+					docker.WriteDownloadHeaders(c, fileName, useGzip)
+				})
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_container_logs", cid, "Web-User", "failed", time.Since(start), "", err.Error())
+					if !c.Writer.Written() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					}
+					return
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_container_logs", cid, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes", written), "")
+			})
+
+			// 本地桌面/中继模式：将容器标准输出日志直接原子保存到本机磁盘
+			dockerGroup.POST("/containers/:cid/logs/download-local", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持直接写入本机磁盘"})
+					return
+				}
+				var req struct {
+					Tail     int    `json:"tail"`
+					Since    string `json:"since"`
+					Gzip     bool   `json:"gzip"`
+					FileName string `json:"fileName"`
+					SavePath string `json:"savePath"`
+					SaveDir  string `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				fileName := strings.TrimSpace(req.FileName)
+				if fileName == "" {
+					fileName = docker.DefaultContainerLogFileName(cid, "", req.Gzip)
+				}
+
+				start := time.Now()
+				saved, saveErr := localfs.AtomicSave(localfs.SaveOptions{
+					SavePath: req.SavePath,
+					SaveDir:  req.SaveDir,
+					FileName: fileName,
+				}, func(w io.Writer) (int64, error) {
+					return app.Docker.StreamDockerLogsToWriter(cfg, cid, req.Tail, req.Since, req.Gzip, w, nil)
+				})
+				if saveErr != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_container_logs", cid, "Local-User", "failed", time.Since(start), "", saveErr.Error())
+					c.JSON(http.StatusBadRequest, gin.H{"error": saveErr.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_container_logs", cid, "Local-User", "success", time.Since(start), fmt.Sprintf("%d bytes -> %s", saved.Size, saved.SavedPath), "")
+				c.JSON(http.StatusOK, gin.H{"data": saved})
+			})
+
+			// 下载容器关联的宿主机文件或容器内文件 (支持末尾行数截取与 gzip 压缩)
+			dockerGroup.GET("/containers/:cid/host-logs/download", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				sourceType := c.DefaultQuery("sourceType", docker.LogSourceHostMount)
+				targetPath := c.Query("path")
+				if strings.TrimSpace(targetPath) == "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "path 参数不能为空"})
+					return
+				}
+				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "0"))
+				useGzip := c.Query("gzip") == "1" || c.Query("gzip") == "true"
+				fileName := strings.TrimSpace(c.Query("fileName"))
+				if fileName == "" {
+					fileName = docker.DefaultContainerLogFileName(cid, path.Base(targetPath), useGzip)
+				}
+
+				start := time.Now()
+				written, _, _, err := app.Docker.StreamContainerHostLogToWriter(cfg, cid, sourceType, targetPath, tail, useGzip, c.Writer, func() {
+					docker.WriteDownloadHeaders(c, fileName, useGzip)
+				})
+				if err != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_container_host_log", targetPath, "Web-User", "failed", time.Since(start), "", err.Error())
+					if !c.Writer.Written() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					}
+					return
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_container_host_log", targetPath, "Web-User", "success", time.Since(start), fmt.Sprintf("%d bytes", written), "")
+			})
+
+			// 本地桌面/中继模式：将容器关联宿主机或容器内日志文件直接原子保存到本机磁盘
+			dockerGroup.POST("/containers/:cid/host-logs/download-local", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "仅本地桌面/本地中继环回模式支持直接写入本机磁盘"})
+					return
+				}
+				var req struct {
+					SourceType string `json:"sourceType"`
+					Path       string `json:"path"`
+					Tail       int    `json:"tail"`
+					Gzip       bool   `json:"gzip"`
+					FileName   string `json:"fileName"`
+					SavePath   string `json:"savePath"`
+					SaveDir    string `json:"saveDir"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if strings.TrimSpace(req.Path) == "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "path 参数不能为空"})
+					return
+				}
+				if strings.TrimSpace(req.SourceType) == "" {
+					req.SourceType = docker.LogSourceHostMount
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cid := c.Param("cid")
+				fileName := strings.TrimSpace(req.FileName)
+				if fileName == "" {
+					fileName = docker.DefaultContainerLogFileName(cid, path.Base(req.Path), req.Gzip)
+				}
+
+				start := time.Now()
+				saved, saveErr := localfs.AtomicSave(localfs.SaveOptions{
+					SavePath: req.SavePath,
+					SaveDir:  req.SaveDir,
+					FileName: fileName,
+				}, func(w io.Writer) (int64, error) {
+					written, _, _, streamErr := app.Docker.StreamContainerHostLogToWriter(cfg, cid, req.SourceType, req.Path, req.Tail, req.Gzip, w, nil)
+					return written, streamErr
+				})
+				if saveErr != nil {
+					app.Audit.Record(cfg.ID, cfg.Name, "download_container_host_log", req.Path, "Local-User", "failed", time.Since(start), "", saveErr.Error())
+					c.JSON(http.StatusBadRequest, gin.H{"error": saveErr.Error()})
+					return
+				}
+				if strings.TrimSpace(req.SavePath) != "" && saved.Dir != "" {
+					app.LocalFS.SetLastDownloadDir(saved.Dir)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "download_container_host_log", req.Path, "Local-User", "success", time.Since(start), fmt.Sprintf("%d bytes -> %s", saved.Size, saved.SavedPath), "")
+				c.JSON(http.StatusOK, gin.H{"data": saved})
 			})
 
 			// 镜像列表
@@ -1858,6 +2067,27 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				c.JSON(http.StatusOK, gin.H{"data": saved})
 			})
 		}
+
+		// 5.85 无状态 Office 文档结构化预览解析（Excel .xlsx/.xls, Word .docx/.doc）
+		api.POST("/tools/office-preview", func(c *gin.Context) {
+			const maxBody = 16 * 1024 * 1024
+			data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBody+1))
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("读取预览文件内容失败: %v", err)})
+				return
+			}
+			if len(data) > maxBody {
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "文档超过 16MB 预览上限，请下载到本地查看"})
+				return
+			}
+			fileName := strings.TrimSpace(c.Query("filename"))
+			res, err := storage.ParseOfficePreview(fileName, data)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": res})
+		})
 
 		// 5.9 分段断点续传下载任务队列（仅限本地环回请求）
 		transferGroup := api.Group("/transfers")

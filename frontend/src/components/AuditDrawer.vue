@@ -142,8 +142,8 @@ watch(() => props.modelValue, (val) => {
 }
 .log-card {
   border-radius: 8px;
-  border: 1px solid #e2e8f0;
-  background: #fdfdfd;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
 }
 .log-card-header {
   display: flex;
@@ -153,28 +153,28 @@ watch(() => props.modelValue, (val) => {
 }
 .operator {
   font-size: 12px;
-  color: #888;
+  color: var(--ink-muted);
 }
 .target-row {
   font-size: 13px;
   margin-bottom: 8px;
 }
 .target-row .label {
-  color: #64748b;
+  color: var(--ink-secondary);
   margin-right: 6px;
 }
 .target-row code {
-  background: #f1f5f9;
+  background: var(--bg-subtle);
   padding: 2px 6px;
   border-radius: 4px;
-  color: #0f172a;
+  color: var(--ink-primary);
 }
 .output-box {
   margin-top: 8px;
   font-size: 12px;
 }
 .output-box .label {
-  color: #64748b;
+  color: var(--ink-secondary);
   display: block;
   margin-bottom: 4px;
 }

@@ -83,7 +83,7 @@ func (dm *DockerManager) StreamLogs(c *gin.Context, cfg config.ServerConfig, cid
 		_ = session.Close() // 关键：关闭 SSH 会话，远端 sshd 自动发送 SIGHUP 杀死 docker logs 进程，0 资源残留
 	}
 
-	// 协程 1: 读取 Stdout 并推送到 WebSocket
+	// 协程 1: 读取 Stdout 并按完整 UTF-8 字符边界推送到 WebSocket
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -91,21 +91,12 @@ func (dm *DockerManager) StreamLogs(c *gin.Context, cfg config.ServerConfig, cid
 			}
 			once.Do(closeAll)
 		}()
-		buf := make([]byte, 4096)
-		for {
-			n, err := stdoutPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
+		_ = streamPipeUTF8ToWS(stdoutPipe, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		})
 	}()
 
-	// 协程 2: 读取 Stderr 并推送到 WebSocket
+	// 协程 2: 读取 Stderr 并按完整 UTF-8 字符边界推送到 WebSocket
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -113,18 +104,9 @@ func (dm *DockerManager) StreamLogs(c *gin.Context, cfg config.ServerConfig, cid
 			}
 			once.Do(closeAll)
 		}()
-		buf := make([]byte, 2048)
-		for {
-			n, err := stderrPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
+		_ = streamPipeUTF8ToWS(stderrPipe, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		})
 	}()
 
 	// 主循环：监听客户端的心跳 (ping/pong) 或关闭消息

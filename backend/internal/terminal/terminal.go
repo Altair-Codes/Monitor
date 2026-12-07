@@ -1,11 +1,14 @@
 package terminal
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -75,6 +78,9 @@ func (th *TerminalHandler) HandleTerminal(c *gin.Context, cfg config.ServerConfi
 		_ = safeWrite(websocket.TextMessage, []byte("\r\n\x1b[31m申请 PTY 伪终端失败: "+err.Error()+"\x1b[0m\r\n"))
 		return
 	}
+	_ = session.Setenv("TERM", "xterm-256color")
+	_ = session.Setenv("COLORTERM", "truecolor")
+	_ = session.Setenv("CLICOLOR", "1")
 
 	stdinPipe, err := session.StdinPipe()
 	if err != nil {
@@ -103,7 +109,7 @@ func (th *TerminalHandler) HandleTerminal(c *gin.Context, cfg config.ServerConfi
 		_ = session.Close()
 	}
 
-	// 协程 1: SSH Stdout -> WebSocket
+	// 协程 1: SSH Stdout -> WebSocket (保证完整 UTF-8 字符边界避免中文切分乱码)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -111,18 +117,9 @@ func (th *TerminalHandler) HandleTerminal(c *gin.Context, cfg config.ServerConfi
 			}
 			once.Do(closeAll)
 		}()
-		buf := make([]byte, 2048)
-		for {
-			n, err := stdoutPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
+		_ = streamTerminalUTF8Pipe(stdoutPipe, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		})
 	}()
 
 	// 协程 2: SSH Stderr -> WebSocket
@@ -133,18 +130,9 @@ func (th *TerminalHandler) HandleTerminal(c *gin.Context, cfg config.ServerConfi
 			}
 			once.Do(closeAll)
 		}()
-		buf := make([]byte, 1024)
-		for {
-			n, err := stderrPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
+		_ = streamTerminalUTF8Pipe(stderrPipe, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		})
 	}()
 
 	// 主循环: WebSocket -> SSH Stdin (含窗口 resize 处理)
@@ -171,4 +159,44 @@ func (th *TerminalHandler) HandleTerminal(c *gin.Context, cfg config.ServerConfi
 	go func() {
 		_ = session.Wait()
 	}()
+}
+
+func streamTerminalUTF8Pipe(pipe io.Reader, writeFn func([]byte) error) error {
+	buf := make([]byte, 4096)
+	var pending []byte
+	for {
+		n, rerr := pipe.Read(buf)
+		if n > 0 {
+			combined := buf[:n]
+			if len(pending) > 0 {
+				combined = append(pending, buf[:n]...)
+			}
+			cut := len(combined)
+			for i := len(combined) - 1; i >= 0 && i >= len(combined)-utf8.UTFMax; i-- {
+				if utf8.RuneStart(combined[i]) {
+					if !utf8.FullRune(combined[i:]) {
+						cut = i
+					}
+					break
+				}
+			}
+			var rem []byte
+			if cut < len(combined) {
+				rem = append([]byte(nil), combined[cut:]...)
+			}
+			pending = rem
+			if cut > 0 {
+				valid := bytes.ToValidUTF8(combined[:cut], []byte("\uFFFD"))
+				if werr := writeFn(valid); werr != nil {
+					return werr
+				}
+			}
+		}
+		if rerr != nil {
+			if len(pending) > 0 {
+				_ = writeFn(bytes.ToValidUTF8(pending, []byte("\uFFFD")))
+			}
+			return rerr
+		}
+	}
 }

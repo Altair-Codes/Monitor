@@ -373,8 +373,8 @@ watch(
 .nginx-drawer :deep(.el-drawer__header) {
   margin-bottom: 0;
   padding: 14px 20px;
-  border-bottom: 1px solid #e2e8f0;
-  background-color: #f8fafc;
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
 }
 
 .nginx-drawer :deep(.el-drawer__body) {
@@ -402,17 +402,17 @@ watch(
 .header-main-title {
   font-size: 16px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--ink-primary);
 }
 
 .server-badge {
   font-size: 12px;
   font-weight: 600;
-  color: #0284c7;
-  background: #e0f2fe;
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
   padding: 2px 8px;
   border-radius: 6px;
-  border: 1px solid #bae6fd;
+  border: 1px solid var(--border-strong);
 }
 
 .header-right {
@@ -434,15 +434,15 @@ watch(
 }
 
 .syntax-ok {
-  background: #ecfdf5;
-  color: #059669;
-  border: 1px solid #a7f3d0;
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border: 1px solid var(--status-ok-border);
 }
 
 .syntax-warn {
-  background: #fef2f2;
-  color: #dc2626;
-  border: 1px solid #fecaca;
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+  border: 1px solid var(--status-danger-border);
 }
 
 .syntax-dot {
@@ -454,10 +454,10 @@ watch(
 
 .mac-refresh-btn {
   border-radius: 8px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
   font-weight: 500;
-  color: #475569;
+  color: var(--ink-secondary);
 }
 
 .nginx-drawer-body {

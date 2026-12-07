@@ -27,16 +27,25 @@ const macSavePanelScript = `on run argv
 	try
 		tell application "System Events" to activate
 	end try
+	set chosenFile to missing value
 	if initialDir is not "" then
 		try
 			set chosenFile to choose file name with prompt "选择保存位置" default name suggestedName default location (POSIX file initialDir)
-		on error number -128
-			return ""
-		on error
-			set chosenFile to choose file name with prompt "选择保存位置" default name suggestedName
+		on error errMsg number errNum
+			if errNum is -128 then
+				return ""
+			end if
 		end try
-	else
-		set chosenFile to choose file name with prompt "选择保存位置" default name suggestedName
+	end if
+	if chosenFile is missing value then
+		try
+			set chosenFile to choose file name with prompt "选择保存位置" default name suggestedName
+		on error errMsg number errNum
+			if errNum is -128 then
+				return ""
+			end if
+			error errMsg number errNum
+		end try
 	end if
 	return POSIX path of chosenFile
 end run
@@ -51,16 +60,25 @@ const macPickDirScript = `on run argv
 	try
 		tell application "System Events" to activate
 	end try
+	set chosenFolder to missing value
 	if initialDir is not "" then
 		try
 			set chosenFolder to choose folder with prompt promptText default location (POSIX file initialDir)
-		on error number -128
-			return ""
-		on error
-			set chosenFolder to choose folder with prompt promptText
+		on error errMsg number errNum
+			if errNum is -128 then
+				return ""
+			end if
 		end try
-	else
-		set chosenFolder to choose folder with prompt promptText
+	end if
+	if chosenFolder is missing value then
+		try
+			set chosenFolder to choose folder with prompt promptText
+		on error errMsg number errNum
+			if errNum is -128 then
+				return ""
+			end if
+			error errMsg number errNum
+		end try
 	end if
 	return POSIX path of chosenFolder
 end run

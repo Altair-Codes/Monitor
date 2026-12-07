@@ -42,6 +42,7 @@ import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
 import { getContainerExecWsUrl } from '../api'
+import { loadSavedTerminalTheme, TERMINAL_THEMES } from '../utils/terminalTheme'
 
 const props = defineProps<{
   modelValue: boolean
@@ -89,16 +90,15 @@ const initTerminal = () => {
   if (!props.serverId || !props.containerId) return
 
   if (!term && terminalEl.value) {
+    const preset = TERMINAL_THEMES[loadSavedTerminalTheme()] || TERMINAL_THEMES['vivid-dark']
     term = new Terminal({
       cursorBlink: true,
       fontSize: 13.5,
+      lineHeight: 1.32,
+      scrollback: 5000,
+      minimumContrastRatio: 4.5,
       fontFamily: 'SF Mono, Menlo, Consolas, Monaco, monospace',
-      theme: {
-        background: '#16181d',
-        foreground: '#f2f4f8',
-        cursor: '#0a84ff',
-        selectionBackground: 'rgba(10, 132, 255, 0.3)'
-      }
+      theme: preset.theme
     })
     fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
@@ -192,12 +192,12 @@ onBeforeUnmount(() => {
 .exec-shell {
   display: flex;
   flex-direction: column;
-  height: 68vh;
-  min-height: 440px;
-  background: #16181d;
+  height: 76vh;
+  min-height: 460px;
+  background: #131722;
   border-radius: 10px;
   overflow: hidden;
-  border: 1px solid #2b2f3a;
+  border: 1px solid #2b354b;
 }
 
 .exec-toolbar {

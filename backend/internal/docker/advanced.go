@@ -91,6 +91,7 @@ type ContainerInspectDetail struct {
 	Created    string                     `json:"created"`
 	Platform   string                     `json:"platform"`
 	Driver     string                     `json:"driver"`
+	LogPath    string                     `json:"logPath,omitempty"`
 	State      ContainerInspectState      `json:"state"`
 	Config     ContainerInspectConfig     `json:"config"`
 	HostConfig ContainerInspectHostConfig `json:"hostConfig"`
@@ -191,6 +192,7 @@ type rawInspectDetail struct {
 	Created      string `json:"Created"`
 	Platform     string `json:"Platform"`
 	Driver       string `json:"Driver"`
+	LogPath      string `json:"LogPath"`
 	RestartCount int    `json:"RestartCount"`
 	State        struct {
 		Status     string `json:"Status"`
@@ -418,6 +420,7 @@ func parseInspectContainerDetail(rawJSON string) (*ContainerInspectDetail, error
 		Created:  raw.Created,
 		Platform: raw.Platform,
 		Driver:   raw.Driver,
+		LogPath:  strings.TrimSpace(raw.LogPath),
 		State: ContainerInspectState{
 			Status:       strings.ToLower(raw.State.Status),
 			Running:      raw.State.Running,

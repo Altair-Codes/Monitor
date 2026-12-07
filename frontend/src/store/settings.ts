@@ -1,15 +1,56 @@
 import { defineStore } from 'pinia'
 
 export type DashboardViewMode = 'cards' | 'list' | 'cockpit'
+export type ThemeMode = 'light' | 'dark' | 'system'
+export type ResolvedTheme = 'light' | 'dark'
 
 export interface GlobalSettingsState {
   hideSensitive: boolean
   groupByCategory: boolean
   dashboardViewMode: DashboardViewMode
+  themeMode: ThemeMode
+  resolvedTheme: ResolvedTheme
 }
 
 const SETTINGS_STORAGE_KEY = 'MONITOR_GLOBAL_SETTINGS'
 const LEGACY_VIEW_MODE_KEY = 'MONITOR_DASHBOARD_VIEW_MODE'
+
+let systemMediaQuery: MediaQueryList | null = null
+let themeWatcherBound = false
+
+function detectSystemTheme(): ResolvedTheme {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  }
+  return 'light'
+}
+
+export function resolveThemeMode(mode: ThemeMode): ResolvedTheme {
+  if (mode === 'light' || mode === 'dark') return mode
+  return detectSystemTheme()
+}
+
+export function applyThemeToDOM(mode: ThemeMode): ResolvedTheme {
+  const resolved = resolveThemeMode(mode)
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    root.classList.toggle('dark', resolved === 'dark')
+    root.dataset.theme = resolved
+    root.dataset.themeMode = mode
+    root.style.colorScheme = resolved
+  }
+  if (typeof window !== 'undefined') {
+    const desktop = (window as any).__MONITOR_DESKTOP__
+    if (desktop && typeof desktop.setAppearance === 'function') {
+      try {
+        desktop.setAppearance(mode)
+      } catch {
+        // 忽略旧版桌面外壳不支持的调用
+      }
+    }
+  }
+  return resolved
+}
 
 function loadInitialSettings(): GlobalSettingsState {
   let dashboardViewMode: DashboardViewMode = 'cards'
@@ -21,13 +62,19 @@ function loadInitialSettings(): GlobalSettingsState {
   const defaults: GlobalSettingsState = {
     hideSensitive: false,
     groupByCategory: true,
-    dashboardViewMode
+    dashboardViewMode,
+    themeMode: 'system',
+    resolvedTheme: resolveThemeMode('system')
   }
 
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY)
     if (!raw) return defaults
     const parsed = JSON.parse(raw)
+    const themeMode: ThemeMode =
+      parsed.themeMode === 'light' || parsed.themeMode === 'dark' || parsed.themeMode === 'system'
+        ? parsed.themeMode
+        : 'system'
     return {
       hideSensitive: Boolean(parsed.hideSensitive),
       groupByCategory: parsed.groupByCategory === undefined ? true : Boolean(parsed.groupByCategory),
@@ -36,7 +83,9 @@ function loadInitialSettings(): GlobalSettingsState {
         parsed.dashboardViewMode === 'list' ||
         parsed.dashboardViewMode === 'cockpit'
           ? parsed.dashboardViewMode
-          : defaults.dashboardViewMode
+          : defaults.dashboardViewMode,
+      themeMode,
+      resolvedTheme: resolveThemeMode(themeMode)
     }
   } catch {
     return defaults
@@ -53,10 +102,36 @@ export const useSettingsStore = defineStore('settings', {
         JSON.stringify({
           hideSensitive: this.hideSensitive,
           groupByCategory: this.groupByCategory,
-          dashboardViewMode: this.dashboardViewMode
+          dashboardViewMode: this.dashboardViewMode,
+          themeMode: this.themeMode
         })
       )
       localStorage.setItem(LEGACY_VIEW_MODE_KEY, this.dashboardViewMode)
+    },
+
+    initThemeSync() {
+      this.resolvedTheme = applyThemeToDOM(this.themeMode)
+      if (themeWatcherBound || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+        return
+      }
+      themeWatcherBound = true
+      systemMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+      const handleChange = () => {
+        if (this.themeMode === 'system') {
+          this.resolvedTheme = applyThemeToDOM('system')
+        }
+      }
+      if (typeof systemMediaQuery.addEventListener === 'function') {
+        systemMediaQuery.addEventListener('change', handleChange)
+      } else if (typeof (systemMediaQuery as any).addListener === 'function') {
+        ;(systemMediaQuery as any).addListener(handleChange)
+      }
+    },
+
+    setThemeMode(mode: ThemeMode) {
+      this.themeMode = mode
+      this.resolvedTheme = applyThemeToDOM(mode)
+      this.persist()
     },
 
     toggleHideSensitive() {
@@ -98,6 +173,14 @@ export const useSettingsStore = defineStore('settings', {
         partial.dashboardViewMode === 'cockpit'
       ) {
         this.dashboardViewMode = partial.dashboardViewMode
+      }
+      if (
+        partial.themeMode === 'light' ||
+        partial.themeMode === 'dark' ||
+        partial.themeMode === 'system'
+      ) {
+        this.themeMode = partial.themeMode
+        this.resolvedTheme = applyThemeToDOM(this.themeMode)
       }
       this.persist()
     },

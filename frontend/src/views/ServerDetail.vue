@@ -8,7 +8,7 @@
         <span class="server-title">{{ currentServer?.name || '服务器详情' }}</span>
         <span v-if="currentServer?.group" class="os-pill">{{ currentServer.group }}</span>
         <span class="host-pill tabular-nums">{{ settingsStore.maskHost(currentServer?.host, currentServer?.port) }}</span>
-        <span v-if="metrics" class="os-pill">{{ metrics.os }}</span>
+        <span v-if="metrics" class="os-pill server-os-pill">{{ metrics.os }}</span>
       </div>
 
       <div class="topbar-right">
@@ -42,6 +42,8 @@
             </span>
           </button>
         </Transition>
+
+        <ThemeModeSwitch />
 
         <button
           type="button"
@@ -217,7 +219,12 @@
       </aside>
 
       <!-- 右侧内容面板 -->
-      <main class="workspace-main">
+      <main
+        ref="workspaceMainRef"
+        class="workspace-main"
+        :class="{ 'is-terminal-mode': activeTab === 'terminal' }"
+        @scroll.passive="updateBackToTopState"
+      >
         <!-- 1. 系统与性能监控 -->
         <section v-show="activeTab === 'metrics'" class="panel-section">
           <div class="panel-header">
@@ -775,9 +782,38 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="320" fixed="right">
+              <el-table-column label="操作" width="360" fixed="right">
                 <template #default="{ row }">
                   <div class="action-buttons">
+                    <el-button
+                      v-if="(imageContainersMap.get(getImageKey(row)) || []).length === 1"
+                      size="small"
+                      type="primary"
+                      plain
+                      @click="openLogsForImageContainer((imageContainersMap.get(getImageKey(row)) || [])[0])"
+                    >
+                      日志
+                    </el-button>
+                    <el-dropdown
+                      v-else-if="(imageContainersMap.get(getImageKey(row)) || []).length > 1"
+                      trigger="click"
+                      @command="openLogsForImageContainer"
+                    >
+                      <el-button size="small" type="primary" plain>
+                        日志 ▾
+                      </el-button>
+                      <template #dropdown>
+                        <el-dropdown-menu>
+                          <el-dropdown-item
+                            v-for="cname in (imageContainersMap.get(getImageKey(row)) || [])"
+                            :key="cname"
+                            :command="cname"
+                          >
+                            {{ cname }}
+                          </el-dropdown-item>
+                        </el-dropdown-menu>
+                      </template>
+                    </el-dropdown>
                     <el-button
                       v-if="getRollbackTargetsForImage(row).length > 0"
                       size="small"
@@ -1454,6 +1490,7 @@
         <!-- 5.6 服务器文件管理（保留实例实现记忆目录与多页签切换不重置） -->
         <ServerFileManagerPanel
           v-if="filesTabActivated && currentServer"
+          ref="fileManagerRef"
           v-show="activeTab === 'files'"
           :server-id="currentServer.id"
           :attachment-paths="currentServer.attachmentPaths"
@@ -1461,22 +1498,38 @@
         />
 
         <!-- 6. Web SSH 终端 -->
-        <section v-show="activeTab === 'terminal'" class="panel-section">
-          <div class="panel-header">
+        <section v-show="activeTab === 'terminal'" class="panel-section terminal-section">
+          <div class="panel-header terminal-panel-header">
             <div>
               <h1 class="panel-title">Web SSH 终端</h1>
-              <p class="panel-subtitle">通过本地安全通道直连远端主机交互式 Shell</p>
+              <p class="panel-subtitle">通过本地安全通道直连远端主机交互式 Shell，支持窗口自适应扩展与多彩终端主题</p>
             </div>
           </div>
 
           <SshTerminal
             v-if="activeTab === 'terminal' && currentServer"
+            ref="sshTerminalRef"
             :server-id="currentServer.id"
             :server-name="currentServer.name"
             :server-host="currentServer.host"
           />
         </section>
       </main>
+
+      <transition name="backtop-fade">
+        <button
+          v-show="showBackToTop"
+          type="button"
+          class="back-to-top-btn"
+          :class="{ 'above-transfer-dock': hasTransferDock }"
+          title="回到顶部"
+          aria-label="回到顶部"
+          @click="scrollWorkspaceToTop"
+        >
+          <AppIcon name="arrow-up" :size="14" />
+          <span>回到顶部</span>
+        </button>
+      </transition>
     </div>
 
     <!-- 通用高危与二次确认弹窗 -->
@@ -1595,6 +1648,7 @@
       :log-mode="logModalMode"
       :service-type="logModalServiceType"
       :service-name="logModalServiceName"
+      @open-host-dir="jumpToServerFilesDir"
     />
 
     <!-- Nginx 配置树抽屉 -->
@@ -1704,6 +1758,8 @@
       :server-id="serverId"
       :container-id="inspectTargetId"
       :container-name="inspectTargetName"
+      @open-host-dir="jumpToServerFilesDir"
+      @open-logs="openLogsById"
     />
 
     <!-- 容器内部交互式终端弹窗 (docker exec -it) -->
@@ -1729,7 +1785,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, Refresh, VideoPlay, CopyDocument } from '@element-plus/icons-vue'
@@ -1784,9 +1840,11 @@ import NginxConfigDrawer from '../components/NginxConfigDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
+import ThemeModeSwitch from '../components/ThemeModeSwitch.vue'
 import AttachmentStoragePanel from '../components/AttachmentStoragePanel.vue'
 import ServerFileManagerPanel from '../components/ServerFileManagerPanel.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
+import { transferState } from '../utils/transferStore'
 
 const handleHeaderMouseDown = (e: MouseEvent) => {
   if ((e.target as HTMLElement).closest('button, .el-button, input, select, .el-select, a, .clickable, .el-tag, .el-dropdown')) {
@@ -1834,12 +1892,39 @@ const resolveQueryTab = (q: any): string => {
 
 const activeTab = ref(resolveQueryTab(route.query.tab))
 const filesTabActivated = ref(activeTab.value === 'files')
+const fileManagerRef = ref<InstanceType<typeof ServerFileManagerPanel> | null>(null)
+const sshTerminalRef = ref<InstanceType<typeof SshTerminal> | null>(null)
+const workspaceMainRef = ref<HTMLElement | null>(null)
+const showBackToTop = ref(false)
+const hasTransferDock = computed(() => Boolean(transferState.supported && transferState.tasks.length > 0))
+
+const updateBackToTopState = () => {
+  const containerTop = workspaceMainRef.value?.scrollTop || 0
+  const docTop = window.scrollY || document.documentElement.scrollTop || 0
+  showBackToTop.value = Math.max(containerTop, docTop) > 220
+}
+
+const scrollWorkspaceToTop = () => {
+  if (workspaceMainRef.value && workspaceMainRef.value.scrollTop > 0) {
+    workspaceMainRef.value.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+  if ((window.scrollY || document.documentElement.scrollTop || 0) > 0) {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+}
+
 watch(
   activeTab,
   (tab) => {
     if (tab === 'files') {
       filesTabActivated.value = true
     }
+    nextTick(() => {
+      updateBackToTopState()
+      if (tab === 'terminal') {
+        sshTerminalRef.value?.fit?.()
+      }
+    })
   },
   { immediate: true }
 )
@@ -3055,6 +3140,25 @@ const openLogs = (container: ContainerItem) => {
   showLogsModal.value = true
 }
 
+const openLogsForImageContainer = (containerName: string) => {
+  const matched = containers.value.find(c => c.names === containerName)
+  if (matched) {
+    openLogs(matched)
+    return
+  }
+  openLogsById(containerName, containerName)
+}
+
+const jumpToServerFilesDir = async (target: string | { dirPath: string; highlightPath?: string }) => {
+  const dirPath = typeof target === 'string' ? target : target?.dirPath
+  const highlightPath = typeof target === 'string' ? undefined : target?.highlightPath
+  if (!dirPath) return
+  filesTabActivated.value = true
+  activeTab.value = 'files'
+  await nextTick()
+  await fileManagerRef.value?.openDirectory(dirPath, highlightPath)
+}
+
 const triggerDeleteImage = (img: ImageItem) => {
   if (isImageInUse(img)) {
     const users = imageContainersMap.value.get(getImageKey(img)) || []
@@ -3213,6 +3317,7 @@ watch(activeTab, (tab) => {
 })
 
 onMounted(async () => {
+  window.addEventListener('scroll', updateBackToTopState, { passive: true })
   await serverStore.loadServers()
   silentCheckUpdate()
   await fetchMetrics()
@@ -3232,6 +3337,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  window.removeEventListener('scroll', updateBackToTopState)
   if (pollTimer) clearInterval(pollTimer)
   if (imageSearchRefreshTimer) clearTimeout(imageSearchRefreshTimer)
 })
@@ -3269,8 +3375,10 @@ onBeforeUnmount(() => {
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .divider {
@@ -3321,11 +3429,11 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0 11px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(56, 139, 253, 0.28);
-  background: linear-gradient(135deg, rgba(240, 247, 255, 0.8), rgba(246, 250, 255, 0.62));
+  border: 1px solid var(--hud-border);
+  background: var(--hud-bg);
   backdrop-filter: blur(16px) saturate(180%);
   -webkit-backdrop-filter: blur(16px) saturate(180%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 10px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--hud-shadow);
   color: var(--ink-primary);
   font-size: 11.5px;
   cursor: pointer;
@@ -3333,8 +3441,8 @@ onBeforeUnmount(() => {
 }
 
 .topbar-hud-pill:hover {
-  border-color: rgba(0, 113, 227, 0.5);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(0, 113, 227, 0.14);
+  border-color: var(--accent-primary);
+  box-shadow: var(--hud-shadow), 0 4px 14px var(--accent-primary-soft);
   transform: translateY(-0.5px);
 }
 
@@ -3403,6 +3511,16 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: translateY(-5px) scale(0.94);
   filter: blur(10px);
+}
+
+@media (max-width: 1380px) {
+  .detail-topbar {
+    padding: 0 14px 0 var(--topbar-padding-left, 14px);
+    gap: 8px;
+  }
+  .server-os-pill {
+    display: none;
+  }
 }
 
 @media (max-width: 1220px) {
@@ -3564,9 +3682,73 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding: 20px 24px;
+  padding: 20px 24px 80px;
   overflow-y: auto;
   overflow-x: hidden;
+}
+
+.workspace-main.is-terminal-mode {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px 18px;
+  overflow: hidden;
+}
+
+.terminal-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.terminal-panel-header {
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.back-to-top-btn {
+  position: fixed;
+  right: 26px;
+  bottom: 24px;
+  z-index: 1950;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-hover);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, bottom 0.2s ease;
+}
+
+.back-to-top-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.back-to-top-btn.above-transfer-dock {
+  bottom: 72px;
+}
+
+.backtop-fade-enter-active,
+.backtop-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.backtop-fade-enter-from,
+.backtop-fade-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
 }
 
 .panel-section {
@@ -3653,12 +3835,13 @@ onBeforeUnmount(() => {
 
 .chip-btn:hover {
   color: var(--ink-primary);
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--bg-hover);
 }
 
 .chip-btn.active {
-  background: var(--ink-primary);
-  color: #ffffff;
+  background: var(--chip-active-bg);
+  color: var(--chip-active-text);
+  border-color: var(--chip-active-border);
 }
 
 .chip-images {
@@ -4550,7 +4733,15 @@ onBeforeUnmount(() => {
   .workspace-main {
     height: auto;
     overflow: visible;
-    padding: 16px;
+    padding: 16px 16px 76px;
+  }
+  .workspace-main.is-terminal-mode {
+    overflow: visible;
+    padding: 14px 14px 20px;
+  }
+  .terminal-section {
+    height: calc(100vh - 180px);
+    min-height: 440px;
   }
 }
 </style>

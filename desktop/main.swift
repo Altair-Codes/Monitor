@@ -62,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.handlePickDirectory(payload: payload, replyHandler: replyHandler)
             case "revealInFinder":
                 self.handleRevealInFinder(payload: payload, replyHandler: replyHandler)
+            case "setAppearance":
+                self.handleSetAppearance(payload: payload, replyHandler: replyHandler)
             default:
                 replyHandler(nil, "不支持的原生操作: \(action)")
             }
@@ -170,6 +172,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSWorkspace.shared.open(targetURL)
         } else {
             NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+        }
+        replyHandler(["ok": true], nil)
+    }
+
+    private func handleSetAppearance(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        let mode = (payload["mode"] as? String)?.lowercased() ?? "system"
+        switch mode {
+        case "light":
+            window?.appearance = NSAppearance(named: .aqua)
+        case "dark":
+            window?.appearance = NSAppearance(named: .darkAqua)
+        default:
+            window?.appearance = nil
         }
         replyHandler(["ok": true], nil)
     }
@@ -470,6 +485,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return window.webkit.messageHandlers.nativeBridge.postMessage({
               action: 'revealInFinder',
               payload: { path: path || '' }
+            });
+          },
+          setAppearance: function(mode) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'setAppearance',
+              payload: { mode: mode || 'system' }
             });
           }
         };

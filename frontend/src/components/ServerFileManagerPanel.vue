@@ -131,9 +131,17 @@
           {{ settingsStore.hideSensitive && idx >= 1 ? '•••' : seg }}
         </button>
       </template>
-      <span class="entry-count tabular-nums">
-        共 {{ filteredEntries.length }} 项{{ result?.truncated ? '（已截断前 500 项）' : '' }}
-      </span>
+      <div class="breadcrumb-meta">
+        <span v-if="activeHighlightedEntry" class="located-file-pill">
+          <AppIcon name="crosshair" :size="12" />
+          <span class="located-label">已定位</span>
+          <span class="mono-val located-file-name" :title="activeHighlightedEntry.name">{{ activeHighlightedEntry.name }}</span>
+          <button type="button" class="located-clear-btn" title="取消定位高亮" @click="clearHighlight">×</button>
+        </span>
+        <span class="entry-count tabular-nums">
+          共 {{ filteredEntries.length }} 项{{ result?.truncated ? '（已截断前 500 项）' : '' }}
+        </span>
+      </div>
     </div>
 
     <!-- 多选批量操作条 -->
@@ -167,6 +175,7 @@
         ref="tableRef"
         :data="filteredEntries"
         row-key="path"
+        :row-class-name="getEntryRowClass"
         v-loading="loading"
         stripe
         style="width: 100%;"
@@ -192,6 +201,10 @@
               >
                 {{ row.name }}
               </span>
+              <span v-if="isHighlightedRow(row)" class="target-file-badge">
+                <AppIcon name="crosshair" :size="11" />
+                <span>目标文件</span>
+              </span>
               <span v-if="row.type === 'link' && row.linkTarget" class="link-target mono-val">
                 -> {{ settingsStore.maskPath(row.linkTarget) }}
               </span>
@@ -199,9 +212,9 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="sizeHuman" label="大小" width="96">
+        <el-table-column prop="sizeHuman" label="大小" width="114">
           <template #default="{ row }">
-            <span class="tabular-nums">{{ row.type === 'dir' ? '目录' : row.sizeHuman }}</span>
+            <span class="tabular-nums metric-nowrap">{{ row.type === 'dir' ? '目录' : row.sizeHuman }}</span>
           </template>
         </el-table-column>
 
@@ -219,9 +232,9 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="modTimeStr" label="修改时间" width="164">
+        <el-table-column prop="modTimeStr" label="修改时间" width="176">
           <template #default="{ row }">
-            <span class="tabular-nums">{{ row.modTimeStr }}</span>
+            <span class="tabular-nums metric-nowrap time-metric">{{ row.modTimeStr }}</span>
           </template>
         </el-table-column>
 
@@ -486,36 +499,23 @@
       </template>
     </el-dialog>
 
-    <!-- 在线预览弹窗 -->
-    <el-dialog
+    <!-- 统一多格式大屏在线预览弹窗 -->
+    <FilePreviewDialog
       v-model="showPreviewDialog"
-      :title="`文件预览: ${previewItem?.name || ''}`"
-      width="760px"
-      destroy-on-close
+      :file-name="previewItem?.name || ''"
+      :file-ext="previewItem?.ext || ''"
+      :size-human="previewItem?.sizeHuman || ''"
+      :loading="previewLoading"
+      :downloading="Boolean(previewItem && downloadingPath === previewItem.path)"
+      :error="previewError"
+      :blob-url="previewBlobUrl"
+      :raw-text="previewText"
+      :encoding="previewEncoding"
+      :text-truncated="previewTruncated"
+      :office-data="previewOfficeData"
+      @download="previewItem && handleDownloadFile(previewItem)"
       @closed="cleanupPreview"
-    >
-      <div v-loading="previewLoading" class="preview-body">
-        <div v-if="previewError" class="preview-error">{{ previewError }}</div>
-        <div v-else-if="previewKind === 'image' && previewBlobUrl" class="preview-image-wrap">
-          <img :src="previewBlobUrl" :alt="previewItem?.name" class="preview-image" />
-        </div>
-        <pre v-else-if="previewKind === 'text'" class="preview-text-code">{{ previewText }}</pre>
-      </div>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button class="apple-btn" @click="showPreviewDialog = false">关闭</el-button>
-          <el-button
-            v-if="previewItem"
-            type="primary"
-            class="apple-btn primary-btn"
-            :loading="downloadingPath === previewItem.path"
-            @click="handleDownloadFile(previewItem)"
-          >
-            下载到本地
-          </el-button>
-        </span>
-      </template>
-    </el-dialog>
+    />
 
     <!-- 删除双重确认弹窗 -->
     <ConfirmDialog
@@ -537,15 +537,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import SearchHistoryInput from './SearchHistoryInput.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import DownloadDirControl from './DownloadDirControl.vue'
+import FilePreviewDialog from './FilePreviewDialog.vue'
 import { useSettingsStore } from '../store/settings'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { downloadServerFile, downloadBatchServerFiles } from '../utils/localDownload'
+import { isPreviewableExtension, loadPreviewPayload } from '../utils/previewFormatter'
+import type { OfficePreviewResult } from '../api'
 import {
   AttachmentPath,
   ServerFileEntry,
@@ -565,6 +568,7 @@ interface FileWorkspaceTab {
   pathInput: string
   showHidden: boolean
   filterQuery: string
+  highlightPath?: string
   result: ServerFileListResult | null
   loading: boolean
 }
@@ -671,9 +675,11 @@ const showPreviewDialog = ref(false)
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewItem = ref<ServerFileEntry | null>(null)
-const previewKind = ref<'image' | 'text'>('text')
 const previewBlobUrl = ref('')
 const previewText = ref('')
+const previewEncoding = ref('')
+const previewTruncated = ref(false)
+const previewOfficeData = ref<OfficePreviewResult | null>(null)
 
 // 双重确认删除
 const showDeleteConfirm = ref(false)
@@ -774,12 +780,9 @@ const filteredEntries = computed(() => {
   return entries.filter(e => matchesAnyTerm([e.name, e.owner, e.linkTarget], terms))
 })
 
-const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp'])
-const TEXT_EXTS = new Set(['.txt', '.log', '.json', '.xml', '.yml', '.yaml', '.md', '.csv', '.conf', '.ini', '.properties', '.sh', '.env'])
-
 const isPreviewable = (item: ServerFileEntry) => {
   if (item.type !== 'file') return false
-  return IMAGE_EXTS.has((item.ext || '').toLowerCase()) || TEXT_EXTS.has((item.ext || '').toLowerCase())
+  return isPreviewableExtension(item.name, item.ext)
 }
 
 const clearSelection = () => {
@@ -791,25 +794,80 @@ const handleSelectionChange = (rows: ServerFileEntry[]) => {
   selectedEntries.value = rows || []
 }
 
+const activeHighlightedEntry = computed<ServerFileEntry | null>(() => {
+  const hp = activeTab.value.highlightPath
+  if (!hp) return null
+  return filteredEntries.value.find(e => e.path === hp) || null
+})
+
+const isHighlightedRow = (row: ServerFileEntry) => {
+  const hp = activeTab.value.highlightPath
+  return Boolean(hp && row.path === hp)
+}
+
+const getEntryRowClass = ({ row }: { row: ServerFileEntry }) => {
+  return isHighlightedRow(row) ? 'target-highlight-row' : ''
+}
+
+const clearHighlight = () => {
+  activeTab.value.highlightPath = undefined
+}
+
+let highlightScrollTimer: number | null = null
+
+const scrollToHighlightedRowIfNeeded = async (tab: FileWorkspaceTab) => {
+  if (!tab.highlightPath || tab.id !== activeTabId.value) return
+  const hit = (tab.result?.entries || []).find(e => e.path === tab.highlightPath)
+  if (!hit) return
+  await nextTick()
+  if (tableRef.value?.clearSelection && tableRef.value?.toggleRowSelection) {
+    tableRef.value.clearSelection()
+    tableRef.value.toggleRowSelection(hit, true)
+  }
+  const scrollNow = () => {
+    if (tab.id !== activeTabId.value || !tab.highlightPath) return
+    const el = tableRef.value?.$el?.querySelector?.('.target-highlight-row') as HTMLElement | null
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }
+  await nextTick()
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => scrollNow())
+  } else {
+    scrollNow()
+  }
+  if (highlightScrollTimer !== null) {
+    window.clearTimeout(highlightScrollTimer)
+  }
+  // 弹窗关闭动画约 300ms 结束后再次兜底居中滚动，避免 body overflow 锁定期失效
+  highlightScrollTimer = window.setTimeout(() => {
+    highlightScrollTimer = null
+    scrollNow()
+  }, 340)
+}
+
 const fetchDirForTab = async (tab: FileWorkspaceTab) => {
   if (!props.serverId) return
-  tab.loading = true
+  const reactiveTab = tabs.value.find(t => t.id === tab.id) || tab
+  reactiveTab.loading = true
   try {
     const res: any = await listServerFiles(props.serverId, {
-      path: tab.path,
-      showHidden: tab.showHidden,
+      path: reactiveTab.path,
+      showHidden: reactiveTab.showHidden,
       limit: 500
     })
-    tab.result = res.data || null
+    reactiveTab.result = res.data || null
     if (res.data?.path) {
-      tab.path = res.data.path
-      tab.pathInput = res.data.path
+      reactiveTab.path = res.data.path
+      reactiveTab.pathInput = res.data.path
     }
     saveWorkspacesToStorage()
+    await scrollToHighlightedRowIfNeeded(reactiveTab)
   } catch (err: any) {
     ElMessage.error(`读取目录失败: ${err.message}`)
   } finally {
-    tab.loading = false
+    reactiveTab.loading = false
   }
 }
 
@@ -826,20 +884,24 @@ const switchWorkspaceTab = async (tabId: string) => {
   saveWorkspacesToStorage()
   if (!target.result && !target.loading) {
     await fetchDirForTab(target)
+  } else {
+    await scrollToHighlightedRowIfNeeded(target)
   }
 }
 
-const addWorkspaceTab = async (startPath = '/') => {
+const addWorkspaceTab = async (startPath = '/', highlightFilePath?: string) => {
   if (tabs.value.length >= 10) {
     ElMessage.warning('最多同时开启 10 个目录标签页')
     return
   }
   const newTab = makeTab(startPath || '/', activeTab.value.showHidden)
+  newTab.highlightPath = highlightFilePath
   tabs.value.push(newTab)
   activeTabId.value = newTab.id
+  const reactiveTab = tabs.value.find(t => t.id === newTab.id) || activeTab.value
   clearSelection()
   saveWorkspacesToStorage()
-  await fetchDirForTab(newTab)
+  await fetchDirForTab(reactiveTab)
 }
 
 const closeWorkspaceTab = async (tabId: string) => {
@@ -865,6 +927,7 @@ const navigateTo = (target: string) => {
   activeTab.value.path = normalized
   activeTab.value.pathInput = normalized
   activeTab.value.filterQuery = ''
+  activeTab.value.highlightPath = undefined
   saveWorkspacesToStorage()
   fetchDir()
 }
@@ -962,6 +1025,9 @@ const cleanupPreview = () => {
     previewBlobUrl.value = ''
   }
   previewText.value = ''
+  previewEncoding.value = ''
+  previewTruncated.value = false
+  previewOfficeData.value = null
   previewError.value = ''
 }
 
@@ -972,19 +1038,16 @@ const handlePreviewFile = async (row: ServerFileEntry) => {
   }
   cleanupPreview()
   previewItem.value = row
-  previewKind.value = IMAGE_EXTS.has((row.ext || '').toLowerCase()) ? 'image' : 'text'
   showPreviewDialog.value = true
   previewLoading.value = true
   try {
     const { blob } = await fetchServerFileBlob(props.serverId, row.path, true)
-    if (previewKind.value === 'image') {
-      previewBlobUrl.value = URL.createObjectURL(blob)
-    } else {
-      const txt = await blob.text()
-      previewText.value = txt.length > 100000
-        ? `${txt.slice(0, 100000)}\n\n... [文本过长已截断显示前 10 万字符，请下载查看完整文件]`
-        : txt
-    }
+    const loaded = await loadPreviewPayload(row.name, row.ext, blob)
+    previewBlobUrl.value = loaded.blobUrl
+    previewText.value = loaded.rawText
+    previewEncoding.value = loaded.encoding
+    previewTruncated.value = loaded.textTruncated
+    previewOfficeData.value = loaded.officeData
   } catch (err: any) {
     previewError.value = err.message || '预览失败'
   } finally {
@@ -1248,10 +1311,43 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  if (highlightScrollTimer !== null) {
+    window.clearTimeout(highlightScrollTimer)
+    highlightScrollTimer = null
+  }
   cleanupPreview()
 })
 
-defineExpose({ refresh: fetchDir })
+const openDirectory = async (targetPath: string, highlightFilePath?: string) => {
+  const raw = (targetPath || '').trim()
+  if (!raw.startsWith('/')) return
+  const normalized = raw === '/' ? '/' : raw.replace(/\/+$/, '')
+  const normalizedHighlight = highlightFilePath?.trim()
+    ? highlightFilePath.trim().replace(/\/+$/, '')
+    : undefined
+  const existing = tabs.value.find(t => t.path === normalized)
+  if (existing) {
+    existing.highlightPath = normalizedHighlight
+    existing.filterQuery = ''
+    activeTabId.value = existing.id
+    clearSelection()
+    saveWorkspacesToStorage()
+    await fetchDirForTab(existing)
+    return
+  }
+  if (tabs.value.length < 10) {
+    await addWorkspaceTab(normalized, normalizedHighlight)
+    return
+  }
+  activeTab.value.path = normalized
+  activeTab.value.pathInput = normalized
+  activeTab.value.filterQuery = ''
+  activeTab.value.highlightPath = normalizedHighlight
+  saveWorkspacesToStorage()
+  await fetchDir()
+}
+
+defineExpose({ refresh: fetchDir, openDirectory })
 </script>
 
 <style scoped>
@@ -1292,8 +1388,8 @@ defineExpose({ refresh: fetchDir })
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
-  padding: 6px 8px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
@@ -1387,8 +1483,8 @@ defineExpose({ refresh: fetchDir })
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px 8px;
+  margin-bottom: 10px;
 }
 
 .bookmark-label {
@@ -1464,8 +1560,16 @@ defineExpose({ refresh: fetchDir })
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  padding: 7px 12px;
-  margin-bottom: 12px;
+  padding: 6px 12px;
+  margin-bottom: 10px;
+}
+
+.breadcrumb-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .crumb-btn {
@@ -1494,22 +1598,29 @@ defineExpose({ refresh: fetchDir })
 }
 
 .entry-count {
-  margin-left: auto;
   font-size: 12px;
   color: var(--ink-muted);
+  white-space: nowrap;
 }
 
-/* 批量下载操作条 */
+/* 批量下载操作条（滚动长目录时吸附顶部便于随时下载） */
 .batch-action-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 14px;
+  padding: 8px 14px;
   margin-bottom: 10px;
-  background: linear-gradient(135deg, rgba(0, 113, 227, 0.08), rgba(56, 189, 248, 0.06));
-  border: 1px solid rgba(0, 113, 227, 0.24);
+  background: var(--bg-surface);
+  background-image: linear-gradient(135deg, rgba(0, 113, 227, 0.09), rgba(56, 189, 248, 0.05));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(0, 113, 227, 0.25);
   border-radius: var(--radius-md);
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.07);
 }
 
 .batch-info {
@@ -1859,5 +1970,87 @@ defineExpose({ refresh: fetchDir })
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.metric-nowrap {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.time-metric {
+  color: var(--ink-secondary);
+}
+
+.located-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 113, 227, 0.1);
+  border: 1px solid rgba(0, 113, 227, 0.26);
+  color: var(--accent-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.located-label {
+  flex-shrink: 0;
+}
+
+.located-file-name {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.located-clear-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.72;
+}
+
+.located-clear-btn:hover {
+  opacity: 1;
+}
+
+.target-file-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(0, 113, 227, 0.13);
+  border: 1px solid rgba(0, 113, 227, 0.28);
+  color: var(--accent-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.table-wrap :deep(.el-table__cell) {
+  padding: 8px 0;
+}
+
+:deep(.el-table__row.target-highlight-row > td.el-table__cell) {
+  background-color: rgba(0, 113, 227, 0.08) !important;
+  border-top: 1px solid rgba(0, 113, 227, 0.22);
+  border-bottom: 1px solid rgba(0, 113, 227, 0.22);
+}
+
+:deep(.el-table__row.target-highlight-row:hover > td.el-table__cell) {
+  background-color: rgba(0, 113, 227, 0.12) !important;
+}
+
+:deep(.el-table__row.target-highlight-row > td.el-table__cell:first-child) {
+  box-shadow: inset 3px 0 0 var(--accent-primary);
 }
 </style>

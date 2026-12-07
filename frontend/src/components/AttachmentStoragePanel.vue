@@ -416,36 +416,23 @@
       </template>
     </el-dialog>
 
-    <!-- 附件在线预览弹窗 -->
-    <el-dialog
+    <!-- 附件统一大屏在线预览弹窗 -->
+    <FilePreviewDialog
       v-model="showPreviewDialog"
-      :title="`附件预览: ${previewItem?.name || ''}`"
-      width="760px"
-      destroy-on-close
+      :file-name="previewItem?.name || ''"
+      :file-ext="previewItem?.ext || ''"
+      :size-human="previewItem?.sizeHuman || ''"
+      :loading="previewLoading"
+      :downloading="Boolean(previewItem && downloadingPath === previewItem.path)"
+      :error="previewError"
+      :blob-url="previewBlobUrl"
+      :raw-text="previewText"
+      :encoding="previewEncoding"
+      :text-truncated="previewTruncated"
+      :office-data="previewOfficeData"
+      @download="previewItem && handleDownloadFile(previewItem)"
       @closed="cleanupPreview"
-    >
-      <div v-loading="previewLoading" class="preview-body">
-        <div v-if="previewError" class="preview-error">{{ previewError }}</div>
-        <div v-else-if="previewKind === 'image' && previewBlobUrl" class="preview-image-wrap">
-          <img :src="previewBlobUrl" :alt="previewItem?.name" class="preview-image" />
-        </div>
-        <pre v-else-if="previewKind === 'text'" class="preview-text-code">{{ previewText }}</pre>
-      </div>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button class="apple-btn" @click="showPreviewDialog = false">关闭</el-button>
-          <el-button
-            v-if="previewItem"
-            type="primary"
-            class="apple-btn primary-btn"
-            :loading="downloadingPath === previewItem.path"
-            @click="handleDownloadFile(previewItem)"
-          >
-            下载到本地
-          </el-button>
-        </span>
-      </template>
-    </el-dialog>
+    />
 
     <!-- 上传附件到当前浏览目录 -->
     <el-dialog v-model="showUploadDialog" title="上传文件到当前附件目录" width="520px" destroy-on-close>
@@ -503,8 +490,11 @@ import AppIcon from './AppIcon.vue'
 import SearchHistoryInput from './SearchHistoryInput.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import DownloadDirControl from './DownloadDirControl.vue'
+import FilePreviewDialog from './FilePreviewDialog.vue'
 import { useSettingsStore } from '../store/settings'
 import { downloadAttachmentDirectory, downloadAttachmentFile } from '../utils/localDownload'
+import { isPreviewableExtension, loadPreviewPayload } from '../utils/previewFormatter'
+import type { OfficePreviewResult } from '../api'
 import {
   AttachmentPath,
   AttachmentDirStat,
@@ -573,9 +563,11 @@ const showPreviewDialog = ref(false)
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewItem = ref<AttachmentFileItem | null>(null)
-const previewKind = ref<'image' | 'text'>('image')
 const previewBlobUrl = ref('')
 const previewText = ref('')
+const previewEncoding = ref('')
+const previewTruncated = ref(false)
+const previewOfficeData = ref<OfficePreviewResult | null>(null)
 
 const overviewDirs = computed<AttachmentDirStat[]>(() => {
   if (overviewReport.value?.directories && overviewReport.value.directories.length > 0) {
@@ -603,13 +595,9 @@ const subPathSegments = computed(() => {
   return currentSubPath.value.split('/').filter(Boolean)
 })
 
-const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp'])
-const TEXT_EXTS = new Set(['.txt', '.log', '.json', '.xml', '.yml', '.yaml', '.md', '.csv', '.conf', '.ini', '.properties'])
-
 const isPreviewable = (item: AttachmentFileItem) => {
   if (item.type !== 'file') return false
-  const ext = (item.ext || '').toLowerCase()
-  return IMAGE_EXTS.has(ext) || TEXT_EXTS.has(ext)
+  return isPreviewableExtension(item.name, item.ext)
 }
 
 const fetchOverview = async () => {
@@ -739,6 +727,9 @@ const cleanupPreview = () => {
     previewBlobUrl.value = ''
   }
   previewText.value = ''
+  previewEncoding.value = ''
+  previewTruncated.value = false
+  previewOfficeData.value = null
   previewError.value = ''
 }
 
@@ -749,21 +740,17 @@ const handlePreviewFile = async (item: AttachmentFileItem) => {
   }
   cleanupPreview()
   previewItem.value = item
-  const ext = (item.ext || '').toLowerCase()
-  previewKind.value = IMAGE_EXTS.has(ext) ? 'image' : 'text'
   showPreviewDialog.value = true
   previewLoading.value = true
 
   try {
     const { blob } = await fetchAttachmentBlob(props.serverId, item.rootPath, item.path, true)
-    if (previewKind.value === 'image') {
-      previewBlobUrl.value = URL.createObjectURL(blob)
-    } else {
-      const fullText = await blob.text()
-      previewText.value = fullText.length > 100000
-        ? `${fullText.slice(0, 100000)}\n\n... [文本过长已截断显示前 10 万字符，请下载查看完整文件]`
-        : fullText
-    }
+    const loaded = await loadPreviewPayload(item.name, item.ext, blob)
+    previewBlobUrl.value = loaded.blobUrl
+    previewText.value = loaded.rawText
+    previewEncoding.value = loaded.encoding
+    previewTruncated.value = loaded.textTruncated
+    previewOfficeData.value = loaded.officeData
   } catch (err: any) {
     previewError.value = err.message || '预览加载失败'
   } finally {

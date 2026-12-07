@@ -210,6 +210,7 @@ export interface ContainerInspectDetail {
   created: string
   platform: string
   driver: string
+  logPath?: string
   state: {
     status: string
     running: boolean
@@ -354,17 +355,89 @@ export const getDockerNetworks = (id: string) => apiClient.get(`/api/servers/${i
 export const createDockerNetwork = (id: string, payload: CreateNetworkPayload) => apiClient.post(`/api/servers/${id}/docker/networks/create`, payload)
 export const removeDockerNetwork = (id: string, networkId: string) => apiClient.post(`/api/servers/${id}/docker/networks/remove`, { networkId })
 
-export const getContainerExecWsUrl = (id: string, cid: string, shell = 'auto'): string => {
-  const bridgeUrl = getBridgeBaseUrl()
-  let baseWs = ''
-  if (bridgeUrl) {
-    baseWs = bridgeUrl.replace(/^http/, 'ws')
-  } else {
-    const loc = window.location
-    baseWs = (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host
-  }
-  return `${baseWs}/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/exec/ws?shell=${encodeURIComponent(shell)}`
+export type ContainerLogSourceType = 'host_mount' | 'docker_json' | 'container_internal'
+
+export interface ContainerLogFile {
+  id: string
+  name: string
+  sourceType: ContainerLogSourceType
+  hostPath?: string
+  containerPath?: string
+  mountSource?: string
+  mountDest?: string
+  sizeBytes: number
+  sizeHuman: string
+  modTimeUnix: number
+  modTimeStr: string
+  isToday: boolean
+  openedByProcess: boolean
+  recentModified: boolean
+  isCompressed: boolean
 }
+
+export interface ContainerMountLogSummary {
+  type: string
+  name?: string
+  source: string
+  destination: string
+  rw: boolean
+  logCount: number
+  latestModTimeStr?: string
+  hasRecentWrite: boolean
+}
+
+export interface ContainerLogDiagnosis {
+  level: 'healthy' | 'warn' | 'info'
+  title: string
+  detail: string
+  mountedLogDirs: string[]
+  activeProcessFiles: string[]
+  unmountedLogPaths: string[]
+}
+
+export interface ContainerHostLogsReport {
+  containerId: string
+  containerName: string
+  image: string
+  running: boolean
+  pid: number
+  workingDir: string
+  logDriver: string
+  dockerLogPath?: string
+  dockerLogSizeBytes: number
+  dockerLogSizeHuman?: string
+  dockerLogModTimeStr?: string
+  mounts: ContainerMountLogSummary[]
+  files: ContainerLogFile[]
+  diagnosis: ContainerLogDiagnosis
+}
+
+export const getWsBaseUrl = (): string => {
+  const bridgeUrl = getBridgeBaseUrl()
+  if (bridgeUrl) {
+    return bridgeUrl.replace(/^http/, 'ws')
+  }
+  const loc = window.location
+  return (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host
+}
+
+export const getContainerHostLogs = (id: string, cid: string): Promise<{ data: ContainerHostLogsReport }> =>
+  apiClient.get(`/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/host-logs`, { timeout: 25000 }) as unknown as Promise<{ data: ContainerHostLogsReport }>
+
+export const getContainerLogsWsUrl = (id: string, cid: string, tail = 200): string =>
+  `${getWsBaseUrl()}/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/logs/ws?tail=${tail}`
+
+export const getContainerHostLogWsUrl = (
+  id: string,
+  cid: string,
+  sourceType: ContainerLogSourceType,
+  path: string,
+  tail = 200
+): string =>
+  `${getWsBaseUrl()}/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/host-logs/ws?sourceType=${encodeURIComponent(sourceType)}&path=${encodeURIComponent(path)}&tail=${tail}`
+
+export const getContainerExecWsUrl = (id: string, cid: string, shell = 'auto'): string =>
+  `${getWsBaseUrl()}/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/exec/ws?shell=${encodeURIComponent(shell)}`
 
 export const getBackups = (id: string, paths?: string[]) => {
   const query = paths && paths.length ? `?paths=${encodeURIComponent(paths.join(','))}` : ''
@@ -435,29 +508,11 @@ export const getNginxConfigs = (id: string) => apiClient.get(`/api/servers/${id}
 export const getNginxConfigContent = (id: string, path: string) => apiClient.get(`/api/servers/${id}/nginx/config-content?path=${encodeURIComponent(path)}`)
 export const getServiceLogsList = (id: string, serviceType = 'nginx') => apiClient.get(`/api/servers/${id}/service-logs/list?type=${encodeURIComponent(serviceType)}`)
 
-export const getHostLogsWsUrl = (id: string, path: string, tail = 200): string => {
-  const bridgeUrl = getBridgeBaseUrl()
-  let baseWs = ''
-  if (bridgeUrl) {
-    baseWs = bridgeUrl.replace(/^http/, 'ws')
-  } else {
-    const loc = window.location
-    baseWs = (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host
-  }
-  return `${baseWs}/api/servers/${id}/service-logs/ws?path=${encodeURIComponent(path)}&tail=${tail}`
-}
+export const getHostLogsWsUrl = (id: string, path: string, tail = 200): string =>
+  `${getWsBaseUrl()}/api/servers/${id}/service-logs/ws?path=${encodeURIComponent(path)}&tail=${tail}`
 
-export const getTerminalWsUrl = (id: string): string => {
-  const bridgeUrl = getBridgeBaseUrl()
-  let baseWs = ''
-  if (bridgeUrl) {
-    baseWs = bridgeUrl.replace(/^http/, 'ws')
-  } else {
-    const loc = window.location
-    baseWs = (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host
-  }
-  return `${baseWs}/api/servers/${id}/terminal/ws`
-}
+export const getTerminalWsUrl = (id: string): string =>
+  `${getWsBaseUrl()}/api/servers/${id}/terminal/ws`
 
 export interface UpdateInfo {
   version: string
@@ -930,3 +985,106 @@ export const deleteTransfer = (taskId: string) =>
 
 export const clearCompletedTransfers = () =>
   apiClient.post('/api/transfers/clear-completed', {}, { timeout: 5000 })
+
+// ---- 容器标准输出 / 宿主机关联日志文件流式下载 ----
+export const fetchContainerLogsBlob = async (
+  id: string,
+  cid: string,
+  opts: { tail?: number; since?: string; gzip?: boolean; fileName?: string } = {}
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const params = new URLSearchParams()
+  if (opts.tail && opts.tail > 0) params.set('tail', String(opts.tail))
+  if (opts.since) params.set('since', opts.since)
+  if (opts.gzip) params.set('gzip', '1')
+  if (opts.fileName) params.set('fileName', opts.fileName)
+  const qs = params.toString()
+  return downloadStreamBlob(
+    `/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/logs/download${qs ? `?${qs}` : ''}`,
+    opts.fileName || `${cid}-stdout.log`
+  )
+}
+
+export const downloadContainerLogsToLocal = (
+  id: string,
+  cid: string,
+  payload: { tail?: number; since?: string; gzip?: boolean; fileName?: string; savePath?: string; saveDir?: string }
+): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post(`/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/logs/download-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+export const fetchContainerHostLogBlob = async (
+  id: string,
+  cid: string,
+  opts: { sourceType: ContainerLogSourceType; path: string; tail?: number; gzip?: boolean; fileName?: string }
+): Promise<{ blob: Blob; filename: string; contentType: string }> => {
+  const params = new URLSearchParams({
+    sourceType: opts.sourceType,
+    path: opts.path
+  })
+  if (opts.tail && opts.tail > 0) params.set('tail', String(opts.tail))
+  if (opts.gzip) params.set('gzip', '1')
+  if (opts.fileName) params.set('fileName', opts.fileName)
+  return downloadStreamBlob(
+    `/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/host-logs/download?${params.toString()}`,
+    opts.fileName || opts.path.split('/').pop() || 'container.log'
+  )
+}
+
+export const downloadContainerHostLogToLocal = (
+  id: string,
+  cid: string,
+  payload: {
+    sourceType: ContainerLogSourceType
+    path: string
+    tail?: number
+    gzip?: boolean
+    fileName?: string
+    savePath?: string
+    saveDir?: string
+  }
+): Promise<{ data: LocalSaveResult }> =>
+  apiClient.post(`/api/servers/${id}/docker/containers/${encodeURIComponent(cid)}/host-logs/download-local`, payload, { timeout: 0 }) as unknown as Promise<{ data: LocalSaveResult }>
+
+// ---- Office 文档结构化预览 ----
+export interface OfficeSheetData {
+  name: string
+  rows: string[][]
+  totalRows: number
+  totalCols: number
+  truncated?: boolean
+}
+
+export interface OfficeTextRun {
+  text: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strike?: boolean
+  color?: string
+}
+
+export interface OfficeDocBlock {
+  type: 'heading' | 'paragraph' | 'list_item' | 'table'
+  level?: number
+  text?: string
+  runs?: OfficeTextRun[]
+  rows?: string[][]
+}
+
+export interface OfficePreviewResult {
+  kind: 'excel' | 'word'
+  formatLabel: string
+  sheets?: OfficeSheetData[]
+  blocks?: OfficeDocBlock[]
+  paragraphs?: number
+  truncated?: boolean
+  notice?: string
+}
+
+export const parseOfficePreviewBlob = (
+  fileName: string,
+  blob: Blob
+): Promise<{ data: OfficePreviewResult }> =>
+  apiClient.post(`/api/tools/office-preview?filename=${encodeURIComponent(fileName)}`, blob, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+    timeout: 30000
+  }) as unknown as Promise<{ data: OfficePreviewResult }>

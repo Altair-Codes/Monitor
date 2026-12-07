@@ -3,9 +3,10 @@
     v-model="dialogVisible"
     :width="isFullscreen ? '98vw' : `${dialogWidth}px`"
     :fullscreen="isFullscreen"
-    top="4vh"
+    top="3vh"
     draggable
     class="logs-dialog"
+    :style="isFullscreen ? {} : { height: `${dialogHeight}px` }"
     destroy-on-close
   >
     <!-- 自定义可拖拽头部与全屏按钮 -->
@@ -14,7 +15,11 @@
         <div class="header-title-box">
           <span class="header-icon">{{ logMode === 'host' ? '🖥️' : '📑' }}</span>
           <span class="header-title-text">
-            {{ logMode === 'host' ? `宿主机实时日志: ${serviceName || serviceType} (${currentHostLogName || '日志追踪'})` : `容器实时日志: ${containerName || containerId}` }}
+            {{
+              logMode === 'host'
+                ? `宿主机实时日志: ${serviceName || serviceType} (${currentHostLogName || '日志追踪'})`
+                : `容器日志与宿主机追踪: ${containerName || containerId}`
+            }}
           </span>
           <span class="drag-hint" title="可按住头部在屏幕任意拖动">✥ 可拖拽</span>
           <span v-if="!isFullscreen" class="size-hint" title="边框与右下角均可拉伸缩放">
@@ -22,6 +27,17 @@
           </span>
         </div>
         <div class="header-actions">
+          <el-button
+            v-if="logMode === 'docker'"
+            size="small"
+            class="header-tool-btn"
+            :type="showHostFilesPanel ? 'primary' : 'default'"
+            plain
+            :loading="hostLogsLoading"
+            @click="showHostFilesPanel = !showHostFilesPanel"
+          >
+            📂 宿主机文件 ({{ hostReport?.files.length || 0 }})
+          </el-button>
           <el-button
             size="small"
             class="header-tool-btn"
@@ -34,10 +50,183 @@
       </div>
     </template>
 
+    <!-- Docker 模式：宿主机真实日志文件定位与写入诊断条 -->
+    <div v-if="logMode === 'docker'" class="host-locator-wrap">
+      <div class="host-locator-bar" :class="`diag-${hostReport?.diagnosis?.level || 'info'}`">
+        <div class="locator-left">
+          <span class="diag-badge" :class="`badge-${hostReport?.diagnosis?.level || 'info'}`">
+            {{
+              hostLogsLoading
+                ? '探测中...'
+                : hostReport?.diagnosis?.level === 'healthy'
+                  ? '● 写入正常'
+                  : hostReport?.diagnosis?.level === 'warn'
+                    ? '⚠ 路径诊断'
+                    : 'ℹ 日志定位'
+            }}
+          </span>
+          <span
+            class="diag-title"
+            :title="hostReport?.diagnosis?.detail || '正在扫描容器挂载卷、Docker LogPath 与进程实际写入文件'"
+          >
+            {{ hostLogsLoading ? '正在反查容器挂载目录与宿主机真实日志文件...' : (hostReport?.diagnosis?.title || '已就绪') }}
+          </span>
+        </div>
+
+        <div class="locator-right">
+          <el-select
+            v-model="activeDockerSource"
+            size="small"
+            style="width: 248px;"
+            :disabled="hostLogsLoading"
+            @change="handleDockerSourceChange"
+          >
+            <el-option label="📺 容器标准输出 (docker logs)" value="stdout" />
+            <el-option
+              v-for="item in dockerSelectableFiles"
+              :key="item.id"
+              :label="formatFileOptionLabel(item)"
+              :value="item.id"
+            />
+          </el-select>
+
+          <el-button
+            v-if="primaryDirectHostFile"
+            size="small"
+            type="success"
+            plain
+            :loading="downloading"
+            :title="`直接下载当前容器真实日志文件 (${primaryDirectHostFile.hostPath ? settingsStore.maskPath(primaryDirectHostFile.hostPath) : primaryDirectHostFile.containerPath})`"
+            @click="handleDownloadSingleFile(primaryDirectHostFile)"
+          >
+            ⬇ 下载 {{ primaryDirectHostFile.name }} ({{ primaryDirectHostFile.sizeHuman }})
+          </el-button>
+
+          <el-button
+            v-if="primaryHostLocation"
+            size="small"
+            plain
+            :title="primaryHostLocation.highlightPath ? '跳转到服务器文件管理对应目录并高亮定位该日志文件' : '跳转到服务器文件管理对应宿主机目录'"
+            @click="jumpToHostTarget(primaryHostLocation)"
+          >
+            {{ primaryHostLocation.highlightPath ? '定位文件' : '前往宿主机目录' }}
+          </el-button>
+
+          <el-button
+            size="small"
+            plain
+            :loading="hostLogsLoading"
+            title="重新探测宿主机挂载与进程打开的日志文件"
+            @click="fetchDockerHostLogs"
+          >
+            重测
+          </el-button>
+        </div>
+      </div>
+
+      <div v-if="hostReport?.diagnosis?.detail && showHostFilesPanel" class="diag-detail-box">
+        {{ hostReport.diagnosis.detail }}
+      </div>
+
+      <!-- 展开的宿主机关联日志文件列表（支持直下/批量打包/切换追踪） -->
+      <div v-if="showHostFilesPanel" class="host-files-drawer">
+        <div class="host-files-header">
+          <div class="hf-header-left">
+            <span class="hf-title">宿主机及容器关联日志文件</span>
+            <span v-if="hostReport?.mounts?.length" class="hf-mount-summary">
+              挂载目录：
+              <template v-for="(m, idx) in hostReport.mounts.slice(0, 3)" :key="m.source + idx">
+                <button type="button" class="mount-jump-link mono-val" @click="jumpToHostDir(m.source)">
+                  {{ settingsStore.maskPath(m.source) }} ({{ m.logCount }}个)
+                </button>
+              </template>
+            </span>
+          </div>
+          <div class="hf-header-right">
+            <el-button
+              v-if="selectedHostFiles.length > 0"
+              size="small"
+              type="primary"
+              plain
+              :loading="downloading"
+              @click="handleDownloadSelectedHostFiles"
+            >
+              {{ selectedFilesActionLabel }} ({{ selectedHostFiles.length }})
+            </el-button>
+            <el-button size="small" link @click="showHostFilesPanel = false">收起 ▲</el-button>
+          </div>
+        </div>
+
+        <el-table
+          ref="hostFilesTableRef"
+          :data="hostReport?.files || []"
+          size="small"
+          max-height="180"
+          stripe
+          empty-text="未探测到宿主机挂载或容器内日志文件，可直接使用下方标准输出导出"
+          @selection-change="handleHostFileSelectionChange"
+        >
+          <el-table-column type="selection" width="38" />
+          <el-table-column label="日志文件" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div class="hf-name-cell">
+                <span class="hf-name mono-val">{{ row.name }}</span>
+                <span v-if="row.openedByProcess" class="tag-active">正在写入</span>
+                <span v-else-if="row.isToday" class="tag-today">今日</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="来源与真实路径" min-width="260" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div class="hf-path-cell">
+                <span class="src-pill" :class="`src-${row.sourceType}`">
+                  {{ formatSourceLabel(row.sourceType) }}
+                </span>
+                <span class="mono-val hf-path">{{ row.hostPath ? settingsStore.maskPath(row.hostPath) : row.containerPath }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="sizeHuman" label="大小" width="96" />
+          <el-table-column prop="modTimeStr" label="修改时间" width="160" />
+          <el-table-column label="操作" width="186" fixed="right" align="right">
+            <template #default="{ row }">
+              <div class="hf-row-actions">
+                <el-button
+                  size="small"
+                  link
+                  type="primary"
+                  @click="switchToDockerFile(row)"
+                >
+                  {{ row.isCompressed ? '预览' : '追踪' }}
+                </el-button>
+                <el-button
+                  size="small"
+                  link
+                  type="success"
+                  :loading="downloading"
+                  @click="handleDownloadSingleFile(row)"
+                >
+                  下载
+                </el-button>
+                <el-button
+                  v-if="row.hostPath && (row.sourceType === 'host_mount' || row.sourceType === 'docker_json')"
+                  size="small"
+                  link
+                  @click="jumpToHostTarget({ dirPath: getParentDir(row.hostPath), highlightPath: row.hostPath })"
+                >
+                  定位
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </div>
+
     <!-- 顶部极客控制栏 -->
     <div class="logs-toolbar">
       <div class="toolbar-left">
-        <!-- 宿主机日志文件下拉切换 -->
+        <!-- 宿主机日志文件下拉切换 (host 模式) -->
         <el-select
           v-if="logMode === 'host' && hostLogFiles.length > 0"
           v-model="currentHostLogPath"
@@ -128,6 +317,60 @@
         </el-button>
         <el-button size="small" @click="clearLogs">清屏</el-button>
         <el-button size="small" type="primary" plain @click="copyLogs">全部复制</el-button>
+        <el-dropdown trigger="click" @command="handleDownloadCommand">
+          <el-button size="small" type="success" plain :loading="downloading">
+            ⬇ 下载日志 ▾
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <template v-if="logMode === 'docker' && activeSelectedDockerFile">
+                <el-dropdown-item command="file_full">
+                  下载完整当前文件 ({{ activeSelectedDockerFile.sizeHuman }})
+                </el-dropdown-item>
+                <el-dropdown-item v-if="!activeSelectedDockerFile.isCompressed" command="file_gzip">
+                  压缩下载完整文件 (.gz)
+                </el-dropdown-item>
+                <el-dropdown-item v-if="!activeSelectedDockerFile.isCompressed" command="file_tail_10000">
+                  仅下载末尾 10000 行 (.log)
+                </el-dropdown-item>
+                <el-dropdown-item command="view_snapshot" divided>
+                  导出当前视窗筛选日志 (.log)
+                </el-dropdown-item>
+              </template>
+              <template v-else-if="logMode === 'docker'">
+                <el-dropdown-item v-if="primaryDirectHostFile" command="primary_direct_file">
+                  ⬇ 下载直接日志 ({{ primaryDirectHostFile.name }} · {{ primaryDirectHostFile.sizeHuman }})
+                </el-dropdown-item>
+                <el-dropdown-item command="stdout_full" :divided="Boolean(primaryDirectHostFile)">
+                  下载完整标准输出日志 (.log)
+                </el-dropdown-item>
+                <el-dropdown-item command="stdout_gzip">
+                  压缩下载全部标准输出 (.log.gz)
+                </el-dropdown-item>
+                <el-dropdown-item command="stdout_today">
+                  下载今天全部标准输出 (.log)
+                </el-dropdown-item>
+                <el-dropdown-item command="stdout_1h">
+                  下载最近 1 小时日志 (.log)
+                </el-dropdown-item>
+                <el-dropdown-item command="stdout_tail_5000">
+                  下载最新 5000 行日志 (.log)
+                </el-dropdown-item>
+                <el-dropdown-item command="view_snapshot" divided>
+                  导出当前视窗筛选日志 (.log)
+                </el-dropdown-item>
+              </template>
+              <template v-else>
+                <el-dropdown-item v-if="currentHostLogPath" command="host_file_full">
+                  下载完整宿主机日志文件
+                </el-dropdown-item>
+                <el-dropdown-item command="view_snapshot">
+                  导出当前视窗筛选日志 (.log)
+                </el-dropdown-item>
+              </template>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
 
@@ -136,7 +379,7 @@
       <template v-if="connectionStatus === 'connected'">
         <div class="status-left">
           <span class="live-dot pulse"></span>
-          <span class="status-text">实时流式追踪中 (Docker Logs -f)</span>
+          <span class="status-text">{{ streamStatusLabel }}</span>
           <span v-if="idleTimeout > 0" class="idle-hint">
             · 若连续 {{ remainingIdleSeconds }}s 无新日志将自动挂起断开以释放服务器资源
           </span>
@@ -159,7 +402,7 @@
       <template v-else>
         <div class="status-left">
           <span class="offline-dot"></span>
-          <span class="status-text">连接已断开</span>
+          <span class="status-text">{{ activeSelectedDockerFile?.isCompressed ? '归档预览已加载完成' : '连接已断开' }}</span>
         </div>
         <el-button size="small" type="primary" class="reconnect-btn" :loading="connecting" @click="connectWebSocket">
           重新连接
@@ -167,11 +410,10 @@
       </template>
     </div>
 
-    <!-- 终端日志输出视窗 (严格受限高度，100% 严禁溢出顶出弹窗) -->
+    <!-- 终端日志输出视窗 (flex 自适应容器剩余高度，100% 严禁溢出弹窗) -->
     <div
       ref="logContainer"
       class="log-viewer"
-      :style="{ height: `${viewerHeight}px` }"
       @scroll="handleScroll"
     >
       <div v-if="connecting && !logs" class="loading-box">
@@ -272,9 +514,27 @@
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
-import { getServiceLogsList, getHostLogsWsUrl, type ServiceLogFile } from '../api'
-import { getBridgeBaseUrl } from '../api/client'
+import {
+  getServiceLogsList,
+  getHostLogsWsUrl,
+  getContainerHostLogs,
+  getContainerLogsWsUrl,
+  getContainerHostLogWsUrl,
+  type ServiceLogFile,
+  type ContainerHostLogsReport,
+  type ContainerLogFile
+} from '../api'
+import {
+  downloadBatchServerFiles,
+  downloadContainerAssociatedLog,
+  downloadContainerStdoutLogs,
+  downloadServerFile,
+  downloadTextContent
+} from '../utils/localDownload'
+import { useSettingsStore } from '../store/settings'
 import SearchHistoryInput from './SearchHistoryInput.vue'
+
+const settingsStore = useSettingsStore()
 
 interface Props {
   modelValue: boolean
@@ -296,9 +556,281 @@ const props = withDefaults(defineProps<Props>(), {
   hostLogPath: ''
 })
 
+export interface HostDirJumpTarget {
+  dirPath: string
+  highlightPath?: string
+}
+
 const emit = defineEmits<{
   'update:modelValue': [val: boolean]
+  'open-host-dir': [target: HostDirJumpTarget]
 }>()
+
+const hostLogsLoading = ref(false)
+const hostReport = ref<ContainerHostLogsReport | null>(null)
+const activeDockerSource = ref<string>('stdout')
+const showHostFilesPanel = ref(false)
+const hostFilesTableRef = ref<any>(null)
+const selectedHostFiles = ref<ContainerLogFile[]>([])
+const downloading = ref(false)
+
+const dockerSelectableFiles = computed(() => hostReport.value?.files || [])
+const activeSelectedDockerFile = computed<ContainerLogFile | null>(() => {
+  if (activeDockerSource.value === 'stdout' || !hostReport.value) return null
+  return hostReport.value.files.find(f => f.id === activeDockerSource.value) || null
+})
+
+const primaryDirectHostFile = computed<ContainerLogFile | null>(() => {
+  const files = hostReport.value?.files || []
+  if (files.length === 0) return null
+  return (
+    files.find(f => f.sourceType === 'host_mount' && f.openedByProcess && Boolean(f.hostPath)) ||
+    files.find(f => f.sourceType === 'host_mount' && Boolean(f.hostPath)) ||
+    files.find(f => f.sourceType === 'container_internal' && f.openedByProcess) ||
+    files.find(f => f.sourceType === 'docker_json' && Boolean(f.hostPath)) ||
+    null
+  )
+})
+
+const primaryHostLocation = computed<HostDirJumpTarget | null>(() => {
+  if (!hostReport.value) return null
+  // 若直接日志文件在宿主机上（host_mount 或 docker_json），直接跳到它所在子目录并高亮对应文件
+  if (primaryDirectHostFile.value?.hostPath) {
+    return {
+      dirPath: getParentDir(primaryDirectHostFile.value.hostPath),
+      highlightPath: primaryDirectHostFile.value.hostPath
+    }
+  }
+  const logDir = hostReport.value.diagnosis?.mountedLogDirs?.[0]
+  if (logDir) return { dirPath: logDir }
+  const firstMount = hostReport.value.mounts.find(m => m.source.startsWith('/'))
+  return firstMount?.source ? { dirPath: firstMount.source } : null
+})
+
+const streamStatusLabel = computed(() => {
+  if (props.logMode === 'host') {
+    return `宿主机实时追踪中 (tail -f ${currentHostLogName.value || ''})`
+  }
+  if (activeSelectedDockerFile.value) {
+    const f = activeSelectedDockerFile.value
+    if (f.sourceType === 'container_internal') {
+      return `容器内部日志追踪中 (${f.containerPath})`
+    }
+    return `宿主机关联日志追踪中 (${f.hostPath ? settingsStore.maskPath(f.hostPath) : f.name})`
+  }
+  return '实时流式追踪中 (Docker Logs -f)'
+})
+
+const formatSourceLabel = (st: string) => {
+  switch (st) {
+    case 'host_mount':
+      return '宿主机挂载'
+    case 'container_internal':
+      return '容器内部'
+    case 'docker_json':
+      return 'Docker引擎'
+    default:
+      return st
+  }
+}
+
+const formatFileOptionLabel = (f: ContainerLogFile) => {
+  const prefix = f.openedByProcess ? '● ' : ''
+  const srcTag = formatSourceLabel(f.sourceType)
+  return `${prefix}${f.name} [${srcTag} · ${f.sizeHuman}]`
+}
+
+const getParentDir = (fullPath: string) => {
+  const clean = (fullPath || '').replace(/\/+$/, '')
+  const idx = clean.lastIndexOf('/')
+  if (idx <= 0) return '/'
+  return clean.slice(0, idx)
+}
+
+const fetchDockerHostLogs = async () => {
+  if (!props.serverId || !props.containerId || props.logMode !== 'docker') return
+  hostLogsLoading.value = true
+  try {
+    const res = await getContainerHostLogs(props.serverId, props.containerId)
+    hostReport.value = res.data || null
+    selectedHostFiles.value = []
+    if (hostReport.value?.diagnosis?.level === 'warn' && hostReport.value.files.length > 0) {
+      showHostFilesPanel.value = true
+    }
+  } catch (err: any) {
+    ElMessage.warning(`探测宿主机关联日志失败: ${err.message}`)
+  } finally {
+    hostLogsLoading.value = false
+  }
+}
+
+const handleDockerSourceChange = () => {
+  logs.value = ''
+  selectedBlockId.value = null
+  autoScroll.value = true
+  connectWebSocket()
+}
+
+const switchToDockerFile = (file: ContainerLogFile) => {
+  activeDockerSource.value = file.id
+  showHostFilesPanel.value = false
+  handleDockerSourceChange()
+}
+
+const jumpToHostTarget = (target: HostDirJumpTarget) => {
+  if (!target?.dirPath) return
+  dialogVisible.value = false
+  emit('open-host-dir', target)
+}
+
+const jumpToHostDir = (dirPath: string) => {
+  if (!dirPath) return
+  jumpToHostTarget({ dirPath })
+}
+
+const handleHostFileSelectionChange = (rows: ContainerLogFile[]) => {
+  selectedHostFiles.value = rows || []
+}
+
+const selectedFilesActionLabel = computed(() => {
+  if (selectedHostFiles.value.length <= 1) return '下载选中日志'
+  const hostItems = selectedHostFiles.value.filter(f => f.sourceType === 'host_mount' && f.hostPath)
+  if (hostItems.length === selectedHostFiles.value.length) {
+    const dirs = new Set(hostItems.map(f => getParentDir(f.hostPath!)))
+    if (dirs.size === 1) return '打包下载 (.zip)'
+  }
+  return '批量下载选中日志'
+})
+
+const handleDownloadSingleFile = async (file: ContainerLogFile) => {
+  if (!props.serverId || !props.containerId) return
+  downloading.value = true
+  try {
+    await downloadContainerAssociatedLog(
+      props.serverId,
+      props.containerId,
+      props.containerName || props.containerId,
+      file
+    )
+  } catch (err: any) {
+    ElMessage.error(`下载失败: ${err.message}`)
+  } finally {
+    downloading.value = false
+  }
+}
+
+const handleDownloadSelectedHostFiles = async () => {
+  if (selectedHostFiles.value.length === 0) return
+  if (selectedHostFiles.value.length === 1) {
+    await handleDownloadSingleFile(selectedHostFiles.value[0])
+    return
+  }
+
+  downloading.value = true
+  try {
+    const hostItems = selectedHostFiles.value.filter(f => f.sourceType === 'host_mount' && f.hostPath)
+    if (hostItems.length === selectedHostFiles.value.length) {
+      const dirs = new Set(hostItems.map(f => getParentDir(f.hostPath!)))
+      if (dirs.size === 1) {
+        const baseDir = Array.from(dirs)[0]
+        const names = hostItems.map(f => f.name)
+        const cName = (props.containerName || props.containerId || 'container').replace(/[^a-zA-Z0-9._-]/g, '_')
+        await downloadBatchServerFiles(props.serverId, baseDir, names, `${cName}-logs.zip`)
+        hostFilesTableRef.value?.clearSelection?.()
+        return
+      }
+    }
+
+    for (const f of selectedHostFiles.value) {
+      await downloadContainerAssociatedLog(
+        props.serverId,
+        props.containerId,
+        props.containerName || props.containerId,
+        f
+      )
+    }
+    hostFilesTableRef.value?.clearSelection?.()
+  } catch (err: any) {
+    ElMessage.error(`批量下载失败: ${err.message}`)
+  } finally {
+    downloading.value = false
+  }
+}
+
+const handleDownloadCommand = async (cmd: string) => {
+  if (!props.serverId) return
+  if (cmd === 'view_snapshot') {
+    const content = filteredBlocks.value.map(b => b.rawText).join('\n')
+    if (!content) {
+      ElMessage.warning('当前视窗暂无可导出的日志内容')
+      return
+    }
+    const base = (props.containerName || props.serviceName || props.containerId || 'logs').replace(/[^a-zA-Z0-9._-]/g, '_')
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+    downloading.value = true
+    try {
+      await downloadTextContent(`${base}-view-${stamp}.log`, content, 'text/plain;charset=utf-8')
+    } catch (err: any) {
+      ElMessage.error(`导出失败: ${err.message}`)
+    } finally {
+      downloading.value = false
+    }
+    return
+  }
+
+  downloading.value = true
+  try {
+    if (props.logMode === 'host') {
+      if (!currentHostLogPath.value) return
+      await downloadServerFile(props.serverId, currentHostLogPath.value, currentHostLogName.value || 'service.log')
+      return
+    }
+
+    const cName = props.containerName || props.containerId
+    const f = activeSelectedDockerFile.value
+    if (f) {
+      switch (cmd) {
+        case 'file_full':
+          await downloadContainerAssociatedLog(props.serverId, props.containerId, cName, f)
+          break
+        case 'file_gzip':
+          await downloadContainerAssociatedLog(props.serverId, props.containerId, cName, f, { gzip: true })
+          break
+        case 'file_tail_10000':
+          await downloadContainerAssociatedLog(props.serverId, props.containerId, cName, f, { tail: 10000 })
+          break
+      }
+      return
+    }
+
+    switch (cmd) {
+      case 'primary_direct_file':
+        if (primaryDirectHostFile.value) {
+          await downloadContainerAssociatedLog(props.serverId, props.containerId, cName, primaryDirectHostFile.value)
+        }
+        break
+      case 'stdout_full':
+        await downloadContainerStdoutLogs(props.serverId, props.containerId, cName, { tail: 0 })
+        break
+      case 'stdout_gzip':
+        await downloadContainerStdoutLogs(props.serverId, props.containerId, cName, { tail: 0, gzip: true })
+        break
+      case 'stdout_today':
+        await downloadContainerStdoutLogs(props.serverId, props.containerId, cName, { since: 'today' })
+        break
+      case 'stdout_1h':
+        await downloadContainerStdoutLogs(props.serverId, props.containerId, cName, { since: '1h' })
+        break
+      case 'stdout_tail_5000':
+        await downloadContainerStdoutLogs(props.serverId, props.containerId, cName, { tail: 5000 })
+        break
+    }
+  } catch (err: any) {
+    ElMessage.error(`下载日志失败: ${err.message}`)
+  } finally {
+    downloading.value = false
+  }
+}
 
 const hostLogFiles = ref<ServiceLogFile[]>([])
 const currentHostLogPath = ref('')
@@ -356,10 +888,10 @@ const getInitialHeight = () => {
     const saved = localStorage.getItem('container_logs_size')
     if (saved) {
       const parsed = JSON.parse(saved)
-      if (parsed.height) return Math.min(window.innerHeight - 80, Math.max(460, parsed.height))
+      if (parsed.height) return Math.min(window.innerHeight - 60, Math.max(520, parsed.height))
     }
   } catch (_) {}
-  return Math.min(640, Math.max(460, Math.floor(window.innerHeight * 0.70)))
+  return Math.min(760, Math.max(540, Math.floor(window.innerHeight * 0.82)))
 }
 
 const dialogWidth = ref(getInitialWidth())
@@ -367,17 +899,11 @@ const dialogHeight = ref(getInitialHeight())
 const isResizing = ref(false)
 const resizeCursor = ref('default')
 
-// 终端日志视窗的精准绝对高度：杜绝一切溢出顶出弹窗底部的可能
-const viewerHeight = computed(() => {
-  if (isFullscreen.value) {
-    return Math.max(300, window.innerHeight - 200)
-  }
-  return Math.max(260, dialogHeight.value - 165)
-})
+// 弹窗自适应尺寸记忆
 
 const resetDefaultSize = () => {
   dialogWidth.value = Math.min(1280, Math.floor(window.innerWidth * 0.85))
-  dialogHeight.value = Math.min(640, Math.floor(window.innerHeight * 0.70))
+  dialogHeight.value = Math.min(760, Math.max(540, Math.floor(window.innerHeight * 0.82)))
   try {
     localStorage.removeItem('container_logs_size')
   } catch (_) {}
@@ -474,6 +1000,32 @@ let ws: WebSocket | null = null
 let idleTicker: any = null
 let lastLogTime = Date.now()
 const remainingIdleSeconds = ref(60)
+let pendingLogChunk = ''
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+const flushPendingLogs = () => {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  if (!pendingLogChunk) return
+  const combined = logs.value + pendingLogChunk
+  pendingLogChunk = ''
+  logs.value = combined.length > MAX_LOG_LENGTH
+    ? combined.slice(combined.length - MAX_LOG_LENGTH)
+    : combined
+  lastLogTime = Date.now()
+  remainingIdleSeconds.value = idleTimeout.value
+  nextTick(scrollToBottom)
+}
+
+const clearPendingLogs = () => {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  pendingLogChunk = ''
+}
 
 const MAX_LOG_LENGTH = 160000 // 最大字符缓冲区保护
 
@@ -675,6 +1227,7 @@ const toggleAutoScroll = () => {
 }
 
 const clearLogs = () => {
+  clearPendingLogs()
   logs.value = ''
   selectedBlockId.value = null
   ElMessage.info('已清空当前视窗日志')
@@ -693,25 +1246,28 @@ const connectWebSocket = () => {
   if (props.logMode === 'docker' && !props.containerId) return
   if (props.logMode === 'host' && !currentHostLogPath.value) return
   closeWebSocket()
+  clearPendingLogs()
 
   connecting.value = true
   let wsUrl = ''
   if (props.logMode === 'host') {
     wsUrl = getHostLogsWsUrl(props.serverId, currentHostLogPath.value, tailLines.value)
-  } else {
-    const bridgeUrl = getBridgeBaseUrl()
-    let baseWs = ''
-    if (bridgeUrl) {
-      baseWs = bridgeUrl.replace(/^http/, 'ws')
-    } else {
-      const loc = window.location
-      baseWs = (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host
+  } else if (activeSelectedDockerFile.value) {
+    const f = activeSelectedDockerFile.value
+    const targetPath = f.sourceType === 'container_internal' ? (f.containerPath || '') : (f.hostPath || f.containerPath || '')
+    if (!targetPath) {
+      connecting.value = false
+      return
     }
-    wsUrl = `${baseWs}/api/servers/${props.serverId}/docker/containers/${props.containerId}/logs/ws?tail=${tailLines.value}`
+    wsUrl = getContainerHostLogWsUrl(props.serverId, props.containerId, f.sourceType, targetPath, tailLines.value)
+  } else {
+    wsUrl = getContainerLogsWsUrl(props.serverId, props.containerId, tailLines.value)
   }
 
+  let currentWs: WebSocket
   try {
-    ws = new WebSocket(wsUrl)
+    currentWs = new WebSocket(wsUrl)
+    ws = currentWs
   } catch (err: any) {
     connecting.value = false
     connectionStatus.value = 'disconnected'
@@ -719,7 +1275,8 @@ const connectWebSocket = () => {
     return
   }
 
-  ws.onopen = () => {
+  currentWs.onopen = () => {
+    if (ws !== currentWs) return
     connecting.value = false
     connectionStatus.value = 'connected'
     lastLogTime = Date.now()
@@ -727,24 +1284,29 @@ const connectWebSocket = () => {
     startIdleCheck()
   }
 
-  ws.onmessage = (event) => {
+  currentWs.onmessage = (event) => {
+    if (ws !== currentWs) return
     if (typeof event.data === 'string') {
-      logs.value += event.data
-      if (logs.value.length > MAX_LOG_LENGTH) {
-        logs.value = logs.value.slice(logs.value.length - MAX_LOG_LENGTH)
+      pendingLogChunk += event.data
+      if (pendingLogChunk.length > MAX_LOG_LENGTH) {
+        pendingLogChunk = pendingLogChunk.slice(pendingLogChunk.length - MAX_LOG_LENGTH)
       }
-      lastLogTime = Date.now()
-      remainingIdleSeconds.value = idleTimeout.value
-      nextTick(scrollToBottom)
+      // 合并高频日志帧（60ms 批量刷新一次），避免大流量容器追踪时 UI 主线程卡顿转圈
+      if (flushTimer === null) {
+        flushTimer = setTimeout(flushPendingLogs, 60)
+      }
     }
   }
 
-  ws.onerror = (err) => {
+  currentWs.onerror = (err) => {
+    if (ws !== currentWs) return
     console.error('WebSocket 日志通道异常', err)
     connecting.value = false
   }
 
-  ws.onclose = () => {
+  currentWs.onclose = () => {
+    if (ws !== currentWs) return
+    flushPendingLogs()
     connecting.value = false
     if (connectionStatus.value === 'connected') {
       connectionStatus.value = 'disconnected'
@@ -755,7 +1317,10 @@ const connectWebSocket = () => {
 
 // 安全关闭长连接（触发 Go 后端立即杀掉远端 docker logs 进程）
 const closeWebSocket = () => {
+  clearPendingLogs()
   if (ws) {
+    ws.onopen = null
+    ws.onmessage = null
     ws.onclose = null
     ws.onerror = null
     ws.close()
@@ -811,14 +1376,21 @@ watch(() => props.modelValue, (isOpen) => {
     logs.value = ''
     selectedBlockId.value = null
     autoScroll.value = true
+    activeDockerSource.value = 'stdout'
+    hostReport.value = null
+    selectedHostFiles.value = []
+    showHostFilesPanel.value = false
     if (props.logMode === 'host') {
       fetchHostLogFiles()
     } else {
+      fetchDockerHostLogs()
       connectWebSocket()
     }
   } else {
     // 关键：弹窗一旦关闭，立即 100% 斩断 WebSocket 连接，后端杀死远端追踪进程
     closeWebSocket()
+    connecting.value = false
+    hostLogsLoading.value = false
     connectionStatus.value = 'disconnected'
   }
 })
@@ -857,7 +1429,7 @@ onBeforeUnmount(() => {
   border-radius: 12px !important;
   box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.45) !important;
   transition: none !important;
-  background: #ffffff !important;
+  background: var(--bg-surface) !important;
   box-sizing: border-box !important;
 }
 
@@ -865,13 +1437,21 @@ onBeforeUnmount(() => {
   margin-right: 0 !important;
   padding: 12px 18px 8px 18px !important;
   flex-shrink: 0 !important;
-  border-bottom: 1px solid #f1f5f9 !important;
+  border-bottom: 1px solid var(--border-hairline) !important;
 }
 
 .el-dialog.logs-dialog .el-dialog__body {
   padding: 8px 16px 14px 16px !important;
   overflow: hidden !important;
   box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 !important;
+  min-height: 0 !important;
+}
+
+.el-dialog.logs-dialog.is-fullscreen {
+  height: 98vh !important;
 }
 </style>
 
@@ -899,13 +1479,13 @@ onBeforeUnmount(() => {
 .header-title-text {
   font-weight: 700;
   font-size: 15px;
-  color: #0f172a;
+  color: var(--ink-primary);
 }
 
 .drag-hint {
   font-size: 11px;
-  color: #94a3b8;
-  background: #f1f5f9;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
   padding: 1px 6px;
   border-radius: 8px;
   font-weight: 500;
@@ -913,8 +1493,8 @@ onBeforeUnmount(() => {
 
 .size-hint {
   font-size: 11px;
-  color: #64748b;
-  background: rgba(15, 23, 42, 0.05);
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
   padding: 1px 7px;
   border-radius: 8px;
   font-family: monospace;
@@ -933,8 +1513,236 @@ onBeforeUnmount(() => {
   padding: 0 10px;
 }
 
+/* 宿主机日志文件反查定位条与展开列表 */
+.host-locator-wrap {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.host-locator-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.host-locator-bar.diag-healthy {
+  background: rgba(16, 185, 129, 0.06);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.host-locator-bar.diag-warn {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.locator-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.diag-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.badge-healthy {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.badge-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.badge-info {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+}
+
+.diag-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.locator-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.diag-detail-box {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--status-warn);
+}
+
+.host-files-drawer {
+  margin-top: 6px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.host-files-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.hf-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hf-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.hf-mount-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  flex-wrap: wrap;
+}
+
+.mount-jump-link {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mount-jump-link:hover {
+  border-color: var(--accent-primary);
+}
+
+.hf-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hf-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hf-name {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.mono-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.tag-active {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  flex-shrink: 0;
+}
+
+.tag-today {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #0284c7;
+  flex-shrink: 0;
+}
+
+.hf-path-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.src-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.src-host_mount {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.src-container_internal {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.src-docker_json {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+}
+
+.hf-path {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hf-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 /* 顶部控制栏：固定高度 */
 .logs-toolbar {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1039,6 +1847,7 @@ onBeforeUnmount(() => {
 
 /* 实时状态提示横幅 */
 .stream-status-bar {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1126,9 +1935,11 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-/* 终端输出视窗：严格受限高度，100% 严禁溢出顶出弹窗底框 */
+/* 终端输出视窗：flex 自适应剩余空间，100% 严禁溢出顶出弹窗底框 */
 .log-viewer {
   display: block;
+  flex: 1;
+  min-height: 180px;
   box-sizing: border-box;
   background: #0b1120;
   border-radius: 8px;

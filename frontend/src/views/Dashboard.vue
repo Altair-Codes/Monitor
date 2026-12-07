@@ -12,7 +12,7 @@
 
         <div class="network-pill">
           <span class="status-indicator ok"></span>
-          <span>本机网络直通 (VPN / 内网直连)</span>
+          <span>本机网络直通<span class="network-detail"> (VPN / 内网直连)</span></span>
         </div>
 
         <div class="count-pill tabular-nums">
@@ -21,6 +21,8 @@
       </div>
 
       <div class="toolbar-right">
+        <ThemeModeSwitch />
+
         <button
           type="button"
           class="privacy-pill"
@@ -1043,6 +1045,7 @@ import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import ImportExportModal from '../components/ImportExportModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
+import ThemeModeSwitch from '../components/ThemeModeSwitch.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { reorderSubsetIds, reorderGroupSections } from '../utils/reorder'
 
@@ -1583,7 +1586,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand {
@@ -1829,9 +1834,9 @@ onBeforeUnmount(() => {
 }
 
 .chip-btn.active {
-  background: var(--ink-primary);
-  border-color: var(--ink-primary);
-  color: #ffffff;
+  background: var(--chip-active-bg);
+  border-color: var(--chip-active-border);
+  color: var(--chip-active-text);
 }
 
 .mini-dot {
@@ -2648,6 +2653,22 @@ onBeforeUnmount(() => {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
+}
+
+@media (max-width: 1380px) {
+  .apple-topbar {
+    padding: 0 16px 0 var(--topbar-padding-left, 16px);
+    gap: 8px;
+  }
+  .network-detail {
+    display: none;
+  }
+}
+
+@media (max-width: 1120px) {
+  .count-pill {
+    display: none;
+  }
 }
 
 .gf-label {
