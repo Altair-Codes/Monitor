@@ -1479,9 +1479,10 @@
           </div>
         </section>
 
-        <!-- 5.5 附件存储管理 -->
+        <!-- 5.5 附件存储管理（保留实例实现切换菜单不重置、不重复统计） -->
         <AttachmentStoragePanel
-          v-if="activeTab === 'attachments' && currentServer"
+          v-if="attachmentsTabActivated && currentServer"
+          v-show="activeTab === 'attachments'"
           :server-id="currentServer.id"
           :attachment-paths="currentServer.attachmentPaths"
           @paths-updated="serverStore.loadServers()"
@@ -1891,6 +1892,7 @@ const resolveQueryTab = (q: any): string => {
 }
 
 const activeTab = ref(resolveQueryTab(route.query.tab))
+const attachmentsTabActivated = ref(activeTab.value === 'attachments')
 const filesTabActivated = ref(activeTab.value === 'files')
 const fileManagerRef = ref<InstanceType<typeof ServerFileManagerPanel> | null>(null)
 const sshTerminalRef = ref<InstanceType<typeof SshTerminal> | null>(null)
@@ -1916,6 +1918,9 @@ const scrollWorkspaceToTop = () => {
 watch(
   activeTab,
   (tab) => {
+    if (tab === 'attachments') {
+      attachmentsTabActivated.value = true
+    }
     if (tab === 'files') {
       filesTabActivated.value = true
     }

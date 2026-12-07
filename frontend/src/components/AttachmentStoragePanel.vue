@@ -4,7 +4,7 @@
       <div>
         <h1 class="panel-title">附件存储管理</h1>
         <p class="panel-subtitle">
-          独立配置并监控该主机的附件存储目录（如 FastDFS data），支持容量统计、最近新增追踪、路径检索与安全下载
+          配置固定附件根目录后直接展开浏览与检索（切换页面不丢失状态），目录占用与最近新增按需手动统计，避免大目录耗时等待
         </p>
       </div>
       <div class="view-controls">
@@ -17,10 +17,21 @@
           v-if="normalizedPaths.length > 0"
           size="small"
           class="apple-btn"
+          :loading="browseLoading"
+          title="重新读取当前展开目录内容"
+          @click="fetchBrowse"
+        >
+          刷新目录
+        </el-button>
+        <el-button
+          v-if="normalizedPaths.length > 0"
+          size="small"
+          class="apple-btn"
           :loading="overviewLoading"
+          title="手动统计所有配置目录的磁盘占用、文件数及近 24 小时新增（FastDFS 等大目录按需点击）"
           @click="fetchOverview"
         >
-          刷新统计
+          {{ overviewReport ? '重新统计占用' : '手动统计占用' }}
         </el-button>
       </div>
     </div>
@@ -40,13 +51,13 @@
     </div>
 
     <template v-else>
-      <!-- 各附件目录容量概览卡片 -->
-      <div v-loading="overviewLoading && !overviewReport" class="dir-cards-grid">
+      <!-- 各附件目录快捷卡片（默认直接进入展开，占用统计按需手动触发） -->
+      <div class="dir-cards-grid">
         <div
           v-for="dir in overviewDirs"
           :key="dir.path"
           class="dir-stat-card"
-          :class="{ active: workMode === 'browse' && selectedRoot === dir.path, missing: dir.exists === false }"
+          :class="{ active: workMode === 'browse' && selectedRoot === dir.path, missing: overviewReport && dir.exists === false }"
           @click="enterBrowseRoot(dir.path)"
         >
           <div class="dir-card-top">
@@ -58,6 +69,16 @@
             <span v-else-if="overviewReport" class="pill-ok tabular-nums">
               近24h +{{ dir.recent24hCount }}
             </span>
+            <button
+              v-else
+              type="button"
+              class="card-stat-trigger"
+              :disabled="overviewLoading"
+              title="按需手动扫描目录占用、文件数与近24h新增"
+              @click.stop="fetchOverview"
+            >
+              {{ overviewLoading ? '统计中...' : '统计占用' }}
+            </button>
           </div>
 
           <div class="dir-path mono-val" :title="settingsStore.hideSensitive ? '' : dir.path">
@@ -68,17 +89,17 @@
             <div class="dir-metric">
               <span class="k">目录占用</span>
               <span class="v">
-                {{ overviewReport ? (dir.sizeTimedOut ? `${dir.sizeHuman}+` : dir.sizeHuman) : '-' }}
+                {{ overviewReport ? (dir.sizeTimedOut ? `${dir.sizeHuman}+` : dir.sizeHuman) : '未统计' }}
               </span>
             </div>
             <div class="dir-metric">
               <span class="k">文件数</span>
-              <span class="v">{{ overviewReport ? dir.fileCount.toLocaleString() : '-' }}</span>
+              <span class="v">{{ overviewReport ? dir.fileCount.toLocaleString() : '按需查看' }}</span>
             </div>
             <div class="dir-metric">
               <span class="k">磁盘分区</span>
               <span class="v">
-                {{ overviewReport && dir.diskTotalBytes > 0 ? `${dir.diskUsagePercent.toFixed(1)}%` : '-' }}
+                {{ overviewReport && dir.diskTotalBytes > 0 ? `${dir.diskUsagePercent.toFixed(1)}%` : '—' }}
               </span>
             </div>
           </div>
@@ -96,17 +117,9 @@
         </div>
       </div>
 
-      <!-- 双模式切换工具栏：最近新增 / 目录浏览与检索 -->
+      <!-- 双模式切换工具栏：默认目录浏览与检索 / 按需最近新增 -->
       <div class="action-bar attachment-toolbar">
         <div class="segmented-control">
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: workMode === 'recent' }"
-            @click="workMode = 'recent'"
-          >
-            最近新增附件 ({{ overviewReport?.recentFiles?.length || 0 }})
-          </button>
           <button
             type="button"
             class="seg-btn"
@@ -114,6 +127,14 @@
             @click="switchToBrowseMode"
           >
             目录浏览与检索
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: workMode === 'recent' }"
+            @click="workMode = 'recent'"
+          >
+            最近新增附件{{ overviewReport ? ` (${overviewReport.recentFiles?.length || 0})` : '' }}
           </button>
         </div>
 
@@ -174,9 +195,19 @@
         </div>
       </div>
 
-      <!-- 模式 1：最近新增附件 -->
+      <!-- 模式 1：最近新增附件（手动按需统计） -->
       <div v-if="workMode === 'recent'" class="surface-box table-wrap">
+        <div v-if="!overviewReport && !overviewLoading" class="manual-scan-guide">
+          <div class="manual-scan-title">已关闭进入时自动全局统计</div>
+          <div class="manual-scan-desc">
+            为避免 FastDFS 等百万级子目录反复阻塞耗时，切换页面与进入时仅直开目录浏览；如需查看近 24 小时新增附件或目录总占用，请点击手动扫描。
+          </div>
+          <el-button type="primary" size="small" class="apple-btn primary-btn" @click="fetchOverview">
+            立即手动扫描统计
+          </el-button>
+        </div>
         <el-table
+          v-else
           :data="overviewReport?.recentFiles || []"
           v-loading="overviewLoading"
           stripe
@@ -207,14 +238,14 @@
               <span class="pill-gray mono-val">{{ settingsStore.maskPath(row.rootPath) }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="sizeHuman" label="大小" width="100">
+          <el-table-column prop="sizeHuman" label="大小" width="112">
             <template #default="{ row }">
-              <span class="tabular-nums">{{ row.sizeHuman }}</span>
+              <span class="tabular-nums metric-nowrap">{{ row.sizeHuman }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="modTimeStr" label="修改时间" width="168">
+          <el-table-column prop="modTimeStr" label="修改时间" width="174">
             <template #default="{ row }">
-              <span class="tabular-nums">{{ row.modTimeStr }}</span>
+              <span class="tabular-nums metric-nowrap">{{ row.modTimeStr }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="ageHuman" label="时效" width="98" />
@@ -297,14 +328,14 @@
                 <span class="mono-val font-muted">{{ settingsStore.maskPath(row.relPath) }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="sizeHuman" label="大小" width="105">
+            <el-table-column prop="sizeHuman" label="大小" width="112">
               <template #default="{ row }">
-                <span class="tabular-nums">{{ row.type === 'dir' ? '目录' : row.sizeHuman }}</span>
+                <span class="tabular-nums metric-nowrap">{{ row.type === 'dir' ? '目录' : row.sizeHuman }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="modTimeStr" label="修改时间" width="168">
+            <el-table-column prop="modTimeStr" label="修改时间" width="174">
               <template #default="{ row }">
-                <span class="tabular-nums">{{ row.modTimeStr }}</span>
+                <span class="tabular-nums metric-nowrap">{{ row.modTimeStr }}</span>
               </template>
             </el-table-column>
             <el-table-column label="操作" width="268" fixed="right">
@@ -524,7 +555,7 @@ const normalizedPaths = computed<AttachmentPath[]>(() => {
   return (props.attachmentPaths || []).filter(p => p.path && p.path.trim())
 })
 
-const workMode = ref<'recent' | 'browse'>('recent')
+const workMode = ref<'recent' | 'browse'>('browse')
 const overviewLoading = ref(false)
 const overviewReport = ref<AttachmentOverviewReport | null>(null)
 
@@ -843,7 +874,6 @@ const executeAttachUpload = async () => {
     ElMessage.success(`成功上传 ${okCount} 个文件`)
     showUploadDialog.value = false
     await fetchBrowse()
-    fetchOverview()
   } catch (err: any) {
     ElMessage.error(`上传失败: ${err.message}`)
   } finally {
@@ -869,7 +899,6 @@ const executeConfirmedDelete = async () => {
     showDeleteConfirm.value = false
     deleteTarget.value = null
     await fetchBrowse()
-    fetchOverview()
   } catch (err: any) {
     ElMessage.error(`删除失败: ${err.message}`)
   } finally {
@@ -890,13 +919,10 @@ watch(
     selectedRoot.value = normalizedPaths.value[0]?.path || ''
     currentSubPath.value = ''
     browseResult.value = null
+    overviewReport.value = null
     if (normalizedPaths.value.length > 0) {
-      fetchOverview()
-      if (workMode.value === 'browse') {
-        fetchBrowse()
-      }
-    } else {
-      overviewReport.value = null
+      workMode.value = 'browse'
+      fetchBrowse()
     }
   },
   { immediate: true }
@@ -906,7 +932,7 @@ onBeforeUnmount(() => {
   cleanupPreview()
 })
 
-defineExpose({ refresh: fetchOverview })
+defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
 </script>
 
 <style scoped>
@@ -1273,10 +1299,55 @@ defineExpose({ refresh: fetchOverview })
   flex-wrap: wrap;
 }
 
-.preview-body {
-  min-height: 220px;
-  max-height: 65vh;
-  overflow: auto;
+.card-stat-trigger {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--accent-primary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.card-stat-trigger:hover:not(:disabled) {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+}
+
+.card-stat-trigger:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.manual-scan-guide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 44px 20px;
+}
+
+.manual-scan-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.manual-scan-desc {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  max-width: 520px;
+  line-height: 1.6;
+}
+
+.metric-nowrap {
+  display: inline-block;
+  white-space: nowrap;
 }
 
 .preview-error {
