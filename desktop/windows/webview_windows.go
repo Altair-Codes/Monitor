@@ -78,6 +78,23 @@ const desktopSplashHTML = `<!doctype html>
   @keyframes spin {
     to { transform: rotate(360deg); }
   }
+  @media (prefers-color-scheme: dark) {
+    html, body {
+      background: #0f1116;
+      color: #f1f5f9;
+    }
+    .splash-card {
+      background: #181b22;
+      border-color: rgba(255, 255, 255, 0.09);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    }
+    .logo-badge {
+      background: #3b82f6;
+    }
+    .subtitle {
+      color: #94a3b8;
+    }
+  }
 </style>
 </head>
 <body>
@@ -132,7 +149,8 @@ const windowsDesktopInitScript = `
     hasNativeDialog: true,
     pickSavePath: function(opts) { return invokeNative('pickSavePath', opts || {}); },
     pickDirectory: function(opts) { return invokeNative('pickDirectory', opts || {}); },
-    revealInFinder: function(path) { return invokeNative('revealInFinder', { path: path || '' }); }
+    revealInFinder: function(path) { return invokeNative('revealInFinder', { path: path || '' }); },
+    setAppearance: function(mode, resolved) { return invokeNative('setAppearance', { mode: mode || 'system', resolved: resolved || '' }); }
   };
 })();
 if (document.documentElement) {
@@ -160,6 +178,8 @@ type winNativeInvokePayload struct {
 	InitialDir    string `json:"initialDir"`
 	Prompt        string `json:"prompt"`
 	Path          string `json:"path"`
+	Mode          string `json:"mode"`
+	Resolved      string `json:"resolved"`
 }
 
 func bindWindowsNativeBridge(w webview2.WebView) {
@@ -167,6 +187,20 @@ func bindWindowsNativeBridge(w webview2.WebView) {
 	_ = w.Bind("__monitorWinNativeInvoke", func(reqID string, action string, payloadJSON string) {
 		var payload winNativeInvokePayload
 		_ = json.Unmarshal([]byte(payloadJSON), &payload)
+
+		// 非阻塞视觉属性直接调度至 Win32 UI 线程执行并返回
+		if action == "setAppearance" {
+			dark := resolveWindowsDarkMode(payload.Mode, payload.Resolved)
+			dataBytes, _ := json.Marshal(map[string]any{"ok": true, "dark": dark})
+			reqArg, _ := json.Marshal(reqID)
+			payloadArg, _ := json.Marshal(string(dataBytes))
+			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, true, %s);", string(reqArg), string(payloadArg))
+			w.Dispatch(func() {
+				applyNativeWindowAppearance(hwnd, dark)
+				w.Eval(script)
+			})
+			return
+		}
 
 		// 异步在独立 OS 线程运行模态对话框，避免阻塞 WebView2 WebMessageReceived 主线程
 		go func() {

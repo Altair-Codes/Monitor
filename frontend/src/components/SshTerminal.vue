@@ -31,12 +31,16 @@
       <div class="right">
         <el-button
           size="small"
+          :type="autoColorEnabled ? 'success' : 'default'"
           plain
-          :disabled="!connected"
-          title="若当前主机未启用 ls 彩色或提示符为纯单色，可点击一键激活目录/文件/命令配色"
-          @click="applyShellColors"
+          :title="
+            autoColorEnabled
+              ? '已开启自动彩色命令（打开或重连终端时自动激活彩色 ls 与提示符；点击可关闭并记住）'
+              : '已关闭自动彩色命令（已记住；点击重新开启，若当前已连接将立即启用）'
+          "
+          @click="toggleAutoShellColors"
         >
-          启用彩色命令
+          {{ autoColorEnabled ? '彩色命令: 开' : '彩色命令: 关' }}
         </el-button>
 
         <el-select v-model="themeId" size="small" style="width: 138px;" @change="handleThemeChange">
@@ -66,6 +70,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
@@ -73,8 +78,10 @@ import { getTerminalWsUrl } from '../api'
 import { useSettingsStore } from '../store/settings'
 import {
   ENABLE_SHELL_COLORS_SNIPPET,
+  loadSavedTerminalAutoColor,
   loadSavedTerminalFontSize,
   loadSavedTerminalTheme,
+  saveTerminalAutoColor,
   saveTerminalFontSize,
   saveTerminalTheme,
   TERMINAL_THEMES,
@@ -95,6 +102,7 @@ const connected = ref(false)
 const isFullscreen = ref(false)
 const themeId = ref<TerminalThemeId>(loadSavedTerminalTheme())
 const fontSize = ref<number>(loadSavedTerminalFontSize())
+const autoColorEnabled = ref<boolean>(loadSavedTerminalAutoColor())
 const ptyCols = ref(0)
 const ptyRows = ref(0)
 
@@ -107,6 +115,34 @@ let fitAddon: FitAddon | null = null
 let ws: WebSocket | null = null
 let resizeObserver: ResizeObserver | null = null
 let fitRafId: number | null = null
+let autoColorTimer: number | null = null
+let autoColorApplied = false
+
+const clearAutoColorTimer = () => {
+  if (autoColorTimer !== null) {
+    window.clearTimeout(autoColorTimer)
+    autoColorTimer = null
+  }
+}
+
+const applyShellColors = () => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false
+  autoColorApplied = true
+  clearAutoColorTimer()
+  ws.send(ENABLE_SHELL_COLORS_SNIPPET)
+  term?.focus()
+  return true
+}
+
+const scheduleAutoShellColors = (delayMs: number) => {
+  clearAutoColorTimer()
+  autoColorTimer = window.setTimeout(() => {
+    autoColorTimer = null
+    if (autoColorEnabled.value && !autoColorApplied) {
+      applyShellColors()
+    }
+  }, delayMs)
+}
 
 const sendResize = (cols: number, rows: number) => {
   ptyCols.value = cols
@@ -132,6 +168,8 @@ const scheduleFit = () => {
 }
 
 const initTerminal = () => {
+  clearAutoColorTimer()
+  autoColorApplied = false
   if (ws) {
     ws.close()
     ws = null
@@ -182,19 +220,32 @@ const initTerminal = () => {
     term?.writeln('\x1b[1;32mSSH 会话连接成功！（已启用 xterm-256color 鲜明配色与自适应尺寸）\x1b[0m\r\n')
     handleResize()
     window.setTimeout(handleResize, 90)
+    if (autoColorEnabled.value) {
+      scheduleAutoShellColors(650)
+    }
     term?.focus()
   }
 
   ws.onmessage = (event) => {
     term?.write(event.data)
+    if (
+      autoColorEnabled.value &&
+      !autoColorApplied &&
+      typeof event.data === 'string' &&
+      /[#$%>]\s*(?:\x1b\[[0-9;]*[mK])?\s*$/.test(event.data)
+    ) {
+      scheduleAutoShellColors(120)
+    }
   }
 
   ws.onclose = () => {
+    clearAutoColorTimer()
     connected.value = false
     term?.writeln('\r\n\x1b[1;33m[SSH 会话已结束]\x1b[0m')
   }
 
   ws.onerror = () => {
+    clearAutoColorTimer()
     connected.value = false
     term?.writeln('\r\n\x1b[1;31m[WebSocket 连接异常，请确认本地 Bridge 是否启动且目标服务器网络可通]\x1b[0m')
   }
@@ -218,10 +269,20 @@ const adjustFontSize = (delta: number) => {
   }
 }
 
-const applyShellColors = () => {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return
-  ws.send(ENABLE_SHELL_COLORS_SNIPPET)
-  term?.focus()
+const toggleAutoShellColors = () => {
+  const next = !autoColorEnabled.value
+  autoColorEnabled.value = next
+  saveTerminalAutoColor(next)
+  if (next) {
+    if (applyShellColors()) {
+      ElMessage.success('已开启彩色命令并立即应用（已记住，后续打开默认开启）')
+    } else {
+      ElMessage.success('已开启自动彩色命令（已记住，连接后自动应用）')
+    }
+  } else {
+    clearAutoColorTimer()
+    ElMessage.info('已关闭自动彩色命令（已记住，新打开或重连终端时不再自动启用）')
+  }
 }
 
 const toggleFullscreen = () => {
@@ -245,6 +306,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearAutoColorTimer()
   window.removeEventListener('resize', scheduleFit)
   if (fitRafId !== null) {
     cancelAnimationFrame(fitRafId)

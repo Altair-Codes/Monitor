@@ -114,6 +114,7 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
 
 const STORAGE_THEME_KEY = 'monitor_terminal_theme_v1'
 const STORAGE_FONT_KEY = 'monitor_terminal_fontsize_v1'
+const STORAGE_AUTO_COLOR_KEY = 'monitor_terminal_auto_color_v1'
 
 export function loadSavedTerminalTheme(): TerminalThemeId {
   try {
@@ -151,6 +152,25 @@ export function saveTerminalFontSize(size: number): void {
   }
 }
 
-// 兼容极简系统/容器未默认开启 ls 彩色与彩色提示符时的显式一键开启脚本
+// 默认开启（更新升级后默认自动启用彩色命令，仅在用户显式关闭并记忆时返回 false）
+export function loadSavedTerminalAutoColor(): boolean {
+  try {
+    const val = localStorage.getItem(STORAGE_AUTO_COLOR_KEY)
+    if (val === 'false' || val === '0') return false
+  } catch {
+    // 忽略存储读取异常
+  }
+  return true
+}
+
+export function saveTerminalAutoColor(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_AUTO_COLOR_KEY, enabled ? 'true' : 'false')
+  } catch {
+    // 忽略存储写入异常
+  }
+}
+
+// 兼容极简系统/容器未默认开启 ls 彩色与彩色提示符时的自动/手动着色命令（前置空格兼容 bash 忽略历史记录）
 export const ENABLE_SHELL_COLORS_SNIPPET =
-  "export CLICOLOR=1; alias ls='ls --color=auto' ll='ls -la --color=auto' grep='grep --color=auto'; export PS1='\\[\\e[1;36m\\]\\u\\[\\e[0m\\]@\\[\\e[1;32m\\]\\h\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n"
+  " export CLICOLOR=1; alias ls='ls --color=auto' ll='ls -la --color=auto' grep='grep --color=auto'; export PS1='\\[\\e[1;36m\\]\\u\\[\\e[0m\\]@\\[\\e[1;32m\\]\\h\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n"

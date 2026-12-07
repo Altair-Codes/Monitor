@@ -43,7 +43,7 @@ export function applyThemeToDOM(mode: ThemeMode): ResolvedTheme {
     const desktop = (window as any).__MONITOR_DESKTOP__
     if (desktop && typeof desktop.setAppearance === 'function') {
       try {
-        desktop.setAppearance(mode)
+        desktop.setAppearance(mode, resolved)
       } catch {
         // 忽略旧版桌面外壳不支持的调用
       }
