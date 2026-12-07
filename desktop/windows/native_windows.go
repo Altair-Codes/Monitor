@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -18,11 +19,15 @@ var (
 	dwmapiDLL   = syscall.NewLazyDLL("dwmapi.dll")
 	advapi32DLL = syscall.NewLazyDLL("advapi32.dll")
 	gdi32DLL    = syscall.NewLazyDLL("gdi32.dll")
+	psapiDLL    = syscall.NewLazyDLL("psapi.dll")
 
 	procCreateMutexW                  = kernel32DLL.NewProc("CreateMutexW")
 	procCloseHandle                   = kernel32DLL.NewProc("CloseHandle")
 	procLoadLibraryW                  = kernel32DLL.NewProc("LoadLibraryW")
 	procGetProcAddress                = kernel32DLL.NewProc("GetProcAddress")
+	procGetCurrentProcess             = kernel32DLL.NewProc("GetCurrentProcess")
+	procOpenProcess                   = kernel32DLL.NewProc("OpenProcess")
+	procSetProcessWorkingSetSize      = kernel32DLL.NewProc("SetProcessWorkingSetSize")
 	procSetProcessDpiAwarenessContext = user32DLL.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDpiAwareness        = shcoreDLL.NewProc("SetProcessDpiAwareness")
 	procSetProcessDPIAware            = user32DLL.NewProc("SetProcessDPIAware")
@@ -41,14 +46,35 @@ var (
 	procRegCloseKey                   = advapi32DLL.NewProc("RegCloseKey")
 	procCreateSolidBrush              = gdi32DLL.NewProc("CreateSolidBrush")
 	procDeleteObject                  = gdi32DLL.NewProc("DeleteObject")
+	procGetProcessMemoryInfo          = psapiDLL.NewProc("GetProcessMemoryInfo")
 
 	uxthemeOnce             sync.Once
 	procAllowDarkModeWin    uintptr
 	procSetPreferredAppMode uintptr
 	procFlushMenuThemes     uintptr
 
-	winBrushMu    sync.Mutex
-	winClassBrush uintptr
+	winBrushMu     sync.Mutex
+	winClassBrush  uintptr
+	winCorePID     atomic.Uint32
+)
+
+type winProcessMemoryCountersEx struct {
+	CB                         uint32
+	PageFaultCount             uint32
+	PeakWorkingSetSize         uintptr
+	WorkingSetSize             uintptr
+	QuotaPeakPagedPoolUsage    uintptr
+	QuotaPagedPoolUsage        uintptr
+	QuotaPeakNonPagedPoolUsage uintptr
+	QuotaNonPagedPoolUsage     uintptr
+	PagefileUsage              uintptr
+	PeakPagefileUsage          uintptr
+	PrivateUsage               uintptr
+}
+
+const (
+	winProcessQueryLimitedInfo = 0x1000
+	winProcessSetQuota         = 0x0100
 )
 
 const (
@@ -321,4 +347,70 @@ func showErrorDialog(title, message string) {
 	tPtr, _ := syscall.UTF16PtrFromString(title)
 	mPtr, _ := syscall.UTF16PtrFromString(message)
 	_, _, _ = procMessageBoxW.Call(0, uintptr(unsafe.Pointer(mPtr)), uintptr(unsafe.Pointer(tPtr)), mbOK|mbIconError)
+}
+
+func setWindowsCorePID(pid int) {
+	if pid <= 0 {
+		winCorePID.Store(0)
+		return
+	}
+	winCorePID.Store(uint32(pid))
+}
+
+func readProcessHandleMemory(hProc uintptr) uint64 {
+	if hProc == 0 || procGetProcessMemoryInfo.Find() != nil {
+		return 0
+	}
+	var pmc winProcessMemoryCountersEx
+	pmc.CB = uint32(unsafe.Sizeof(pmc))
+	r1, _, _ := procGetProcessMemoryInfo.Call(hProc, uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.CB))
+	if r1 == 0 {
+		return 0
+	}
+	if pmc.PrivateUsage > 0 {
+		return uint64(pmc.PrivateUsage)
+	}
+	return uint64(pmc.WorkingSetSize)
+}
+
+func getWindowsMemoryStats() map[string]any {
+	var shellBytes uint64
+	if procGetCurrentProcess.Find() == nil {
+		hSelf, _, _ := procGetCurrentProcess.Call()
+		shellBytes = readProcessHandleMemory(hSelf)
+	}
+	var coreBytes uint64
+	if pid := winCorePID.Load(); pid > 0 && procOpenProcess.Find() == nil {
+		hCore, _, _ := procOpenProcess.Call(winProcessQueryLimitedInfo, 0, uintptr(pid))
+		if hCore != 0 {
+			coreBytes = readProcessHandleMemory(hCore)
+			_, _, _ = procCloseHandle.Call(hCore)
+		}
+	}
+	return map[string]any{
+		"platform":   "windows",
+		"shellBytes": shellBytes,
+		"coreBytes":  coreBytes,
+		"totalBytes": shellBytes + coreBytes,
+	}
+}
+
+func trimWindowsMemory() map[string]any {
+	if procSetProcessWorkingSetSize.Find() == nil {
+		maxMask := ^uintptr(0)
+		if procGetCurrentProcess.Find() == nil {
+			hSelf, _, _ := procGetCurrentProcess.Call()
+			if hSelf != 0 {
+				_, _, _ = procSetProcessWorkingSetSize.Call(hSelf, maxMask, maxMask)
+			}
+		}
+		if pid := winCorePID.Load(); pid > 0 && procOpenProcess.Find() == nil {
+			hCore, _, _ := procOpenProcess.Call(winProcessQueryLimitedInfo|winProcessSetQuota, 0, uintptr(pid))
+			if hCore != 0 {
+				_, _, _ = procSetProcessWorkingSetSize.Call(hCore, maxMask, maxMask)
+				_, _, _ = procCloseHandle.Call(hCore)
+			}
+		}
+	}
+	return getWindowsMemoryStats()
 }

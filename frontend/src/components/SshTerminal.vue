@@ -180,7 +180,7 @@ const initTerminal = () => {
       cursorBlink: true,
       fontSize: fontSize.value,
       lineHeight: 1.32,
-      scrollback: 5000,
+      scrollback: 2000,
       minimumContrastRatio: 4.5,
       fontFamily: 'SF Mono, Menlo, Monaco, Consolas, "Courier New", monospace',
       theme: activePreset.value.theme

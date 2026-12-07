@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -223,6 +225,27 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			})
 		}
 
+		// 1.6 低占用事件驱动运行时状态与内存/连接即时释放
+		systemGroup := api.Group("/system")
+		{
+			systemGroup.GET("/runtime-stats", func(c *gin.Context) {
+				c.JSON(http.StatusOK, gin.H{"data": buildRuntimeStatsSnapshot(app)})
+			})
+
+			systemGroup.POST("/low-power/trim", func(c *gin.Context) {
+				releasedConns := 0
+				if app.Pool != nil {
+					releasedConns = app.Pool.ReleaseIdle()
+					app.Pool.ClearCache()
+				}
+				runtime.GC()
+				debug.FreeOSMemory()
+				stats := buildRuntimeStatsSnapshot(app)
+				stats["releasedConnections"] = releasedConns
+				c.JSON(http.StatusOK, gin.H{"data": stats})
+			})
+		}
+
 		// 2. 服务器列表与配置
 		api.GET("/servers", func(c *gin.Context) {
 			safeQuery := c.DefaultQuery("safe", "true")
@@ -378,7 +401,8 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				return
 			}
 
-			metrics, err := app.Collector.Collect(cfg)
+			force := c.Query("force") == "1" || c.Query("force") == "true"
+			metrics, err := app.Collector.CollectWithOptions(cfg, force)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
@@ -395,7 +419,8 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				return
 			}
 
-			list, err := app.Detector.Detect(cfg)
+			force := c.Query("force") == "1" || c.Query("force") == "true"
+			list, err := app.Detector.DetectWithOptions(cfg, force)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
@@ -500,7 +525,8 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 				withStats := c.DefaultQuery("stats", "true") == "true"
-				list, err := app.Docker.ListContainers(cfg, withStats)
+				force := c.Query("force") == "1" || c.Query("force") == "true"
+				list, err := app.Docker.ListContainersWithOptions(cfg, withStats, force)
 				if err != nil {
 					if errors.Is(err, docker.ErrDockerNotInstalled) {
 						c.JSON(http.StatusOK, gin.H{
@@ -816,7 +842,8 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 					return
 				}
-				list, err := app.Docker.ListImages(cfg)
+				force := c.Query("force") == "1" || c.Query("force") == "true"
+				list, err := app.Docker.ListImagesWithOptions(cfg, force)
 				if err != nil {
 					if errors.Is(err, docker.ErrDockerNotInstalled) {
 						c.JSON(http.StatusOK, gin.H{
@@ -2253,4 +2280,42 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func buildRuntimeStatsSnapshot(app *ServerApp) gin.H {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+
+	var approxFootprint uint64
+	if ms.Sys > ms.HeapReleased {
+		approxFootprint = ms.Sys - ms.HeapReleased
+	} else {
+		approxFootprint = ms.HeapInuse + ms.StackInuse
+	}
+
+	var poolStats sshpool.PoolStats
+	if app != nil && app.Pool != nil {
+		poolStats = app.Pool.Stats()
+	}
+
+	appVer := "1.0.0"
+	if app != nil && app.Updater != nil {
+		appVer = app.Updater.GetInfo().Version
+	}
+
+	return gin.H{
+		"version":            appVer,
+		"eventDriven":        true,
+		"budgetBytes":        uint64(100 << 20),
+		"memoryLimitBytes":   uint64(48 << 20),
+		"heapAllocBytes":     ms.HeapAlloc,
+		"heapInuseBytes":     ms.HeapInuse,
+		"stackInuseBytes":    ms.StackInuse,
+		"sysBytes":           ms.Sys,
+		"heapReleasedBytes":  ms.HeapReleased,
+		"coreFootprintBytes": approxFootprint,
+		"numGoroutine":       runtime.NumGoroutine(),
+		"numGC":              ms.NumGC,
+		"sshPool":            poolStats,
+	}
 }

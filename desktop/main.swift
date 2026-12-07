@@ -1,5 +1,6 @@
 import AppKit
 import CFNetwork
+import Darwin
 import WebKit
 
 class DraggableWKWebView: WKWebView {
@@ -24,10 +25,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var restartTimestamps: [Date] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 严控本地共享缓存上限，降低 WebKit 与底座物理内存占用
+        URLCache.shared = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 16 * 1024 * 1024, diskPath: nil)
         setupMenu()
         startBackendProcess()
         createMainWindow()
         loadWebInterface()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleLowPowerCacheTrimNotification),
+            name: NSApplication.didHideNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleLowPowerCacheTrimNotification),
+            name: NSWindow.didMiniaturizeNotification,
+            object: window
+        )
+    }
+
+    @objc private func handleLowPowerCacheTrimNotification() {
+        trimTransientCaches(completion: nil)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -64,6 +83,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.handleRevealInFinder(payload: payload, replyHandler: replyHandler)
             case "setAppearance":
                 self.handleSetAppearance(payload: payload, replyHandler: replyHandler)
+            case "getMemoryStats":
+                replyHandler(self.collectMemoryStats(), nil)
+            case "trimMemory":
+                self.trimTransientCaches {
+                    replyHandler(self.collectMemoryStats(), nil)
+                }
             default:
                 replyHandler(nil, "不支持的原生操作: \(action)")
             }
@@ -174,6 +199,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSWorkspace.shared.activateFileViewerSelecting([targetURL])
         }
         replyHandler(["ok": true], nil)
+    }
+
+    private func readProcessFootprintBytes(pid: pid_t) -> UInt64 {
+        guard pid > 0 else { return 0 }
+        if pid == getpid() {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+            let kerr = withUnsafeMutablePointer(to: &info) { ptr in
+                ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            if kerr == KERN_SUCCESS {
+                return UInt64(info.phys_footprint)
+            }
+        }
+        var r4 = rusage_info_v4()
+        let rc = withUnsafeMutablePointer(to: &r4) { ptr in
+            ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { p in
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, p)
+            }
+        }
+        if rc == 0 {
+            return r4.ri_phys_footprint
+        }
+        return 0
+    }
+
+    private func collectMemoryStats() -> [String: Any] {
+        let shellBytes = readProcessFootprintBytes(pid: getpid())
+        var coreBytes: UInt64 = 0
+        if let proc = backendProcess, proc.isRunning {
+            coreBytes = readProcessFootprintBytes(pid: proc.processIdentifier)
+        }
+        return [
+            "platform": "macos",
+            "shellBytes": shellBytes,
+            "coreBytes": coreBytes,
+            "totalBytes": shellBytes + coreBytes
+        ]
+    }
+
+    private func trimTransientCaches(completion: (() -> Void)?) {
+        URLCache.shared.removeAllCachedResponses()
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: [WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache],
+            modifiedSince: Date.distantPast
+        ) {
+            completion?()
+        }
     }
 
     private func handleSetAppearance(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
@@ -491,6 +566,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return window.webkit.messageHandlers.nativeBridge.postMessage({
               action: 'setAppearance',
               payload: { mode: mode || 'system' }
+            });
+          },
+          getMemoryStats: function() {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'getMemoryStats',
+              payload: {}
+            });
+          },
+          trimMemory: function() {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'trimMemory',
+              payload: {}
             });
           }
         };

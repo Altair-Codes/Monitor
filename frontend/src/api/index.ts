@@ -154,9 +154,11 @@ export interface ImportServersPayload {
 
 export const importServers = (data: Partial<ServerItem>[] | ImportServersPayload) => apiClient.post('/api/servers/import', data)
 
-export const getMetrics = (id: string) => apiClient.get(`/api/servers/${id}/metrics`)
+export const getMetrics = (id: string, force = false) =>
+  apiClient.get(`/api/servers/${id}/metrics${force ? '?force=1' : ''}`)
 export const checkDocker = (id: string) => apiClient.get(`/api/servers/${id}/docker/check`)
-export const getContainers = (id: string, stats = true) => apiClient.get(`/api/servers/${id}/docker/containers?stats=${stats}`)
+export const getContainers = (id: string, stats = true, force = false) =>
+  apiClient.get(`/api/servers/${id}/docker/containers?stats=${stats}${force ? '&force=1' : ''}`)
 export const startContainer = (id: string, containerId: string) => apiClient.post(`/api/servers/${id}/docker/containers/start`, { containerId })
 export const stopContainer = (id: string, containerId: string) => apiClient.post(`/api/servers/${id}/docker/containers/stop`, { containerId })
 export const restartContainer = (id: string, containerId: string) => apiClient.post(`/api/servers/${id}/docker/containers/restart`, { containerId })
@@ -186,7 +188,8 @@ export interface RollbackResult {
   output: string
 }
 
-export const getImages = (id: string) => apiClient.get(`/api/servers/${id}/docker/images`)
+export const getImages = (id: string, force = false) =>
+  apiClient.get(`/api/servers/${id}/docker/images${force ? '?force=1' : ''}`)
 export const removeImage = (id: string, imageId: string, force = false) => apiClient.post(`/api/servers/${id}/docker/images/remove`, { imageId, force })
 export const pruneImages = (id: string) => apiClient.post(`/api/servers/${id}/docker/images/prune`)
 export const saveImage = (id: string, imageTag: string, targetPath: string) => apiClient.post(`/api/servers/${id}/docker/images/save`, { imageTag, targetPath })
@@ -467,7 +470,40 @@ export interface MiddlewareItem {
 }
 
 export const getAuditLogs = (limit = 100) => apiClient.get(`/api/audit?limit=${limit}`)
-export const getMiddlewares = (id: string) => apiClient.get(`/api/servers/${id}/middlewares`)
+export const getMiddlewares = (id: string, force = false) =>
+  apiClient.get(`/api/servers/${id}/middlewares${force ? '?force=1' : ''}`)
+
+export interface RuntimeSshPoolStats {
+  activeConnections: number
+  idleConnections: number
+  inFlightCommands: number
+  coalescedHits: number
+  cacheHits: number
+  reapedConnections: number
+  cacheEntries: number
+  idleTimeoutSec: number
+  maxPerHost: number
+}
+
+export interface RuntimeStatsPayload {
+  version: string
+  eventDriven: boolean
+  budgetBytes: number
+  memoryLimitBytes: number
+  heapAllocBytes: number
+  heapInuseBytes: number
+  stackInuseBytes: number
+  sysBytes: number
+  heapReleasedBytes: number
+  coreFootprintBytes: number
+  numGoroutine: number
+  numGC: number
+  releasedConnections?: number
+  sshPool: RuntimeSshPoolStats
+}
+
+export const getRuntimeStats = () => apiClient.get('/api/system/runtime-stats')
+export const trimRuntimeMemory = () => apiClient.post('/api/system/low-power/trim', {})
 
 export interface NginxConfigFile {
   path: string

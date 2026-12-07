@@ -95,7 +95,7 @@ const initTerminal = () => {
       cursorBlink: true,
       fontSize: 13.5,
       lineHeight: 1.32,
-      scrollback: 5000,
+      scrollback: 2000,
       minimumContrastRatio: 4.5,
       fontFamily: 'SF Mono, Menlo, Consolas, Monaco, monospace',
       theme: preset.theme

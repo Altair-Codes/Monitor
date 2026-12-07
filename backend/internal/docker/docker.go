@@ -106,8 +106,30 @@ func (dm *DockerManager) CheckDockerInstalled(cfg config.ServerConfig) (bool, st
 	return true, strings.TrimSpace(out), nil
 }
 
-// ListContainers 获取容器列表及其实时资源占用 (超时放宽至 35s，保障 50+ 大规模容器稳定呈现)
+// ListContainers 获取容器列表及其实时资源占用 (通过连接池并发合并 + 短 TTL 缓存控制目标机负载)
 func (dm *DockerManager) ListContainers(cfg config.ServerConfig, includeStats bool) ([]ContainerInfo, error) {
+	return dm.ListContainersWithOptions(cfg, includeStats, false)
+}
+
+func (dm *DockerManager) ListContainersWithOptions(cfg config.ServerConfig, includeStats, force bool) ([]ContainerInfo, error) {
+	ttl := 4 * time.Second
+	mode := "ps"
+	if includeStats {
+		ttl = 15 * time.Second
+		mode = "stats"
+	}
+	key := fmt.Sprintf("docker-containers:%s|%s", mode, sshpool.ServerCachePrefix(cfg))
+	val, err := dm.pool.DoCoalesced(key, ttl, force, func() (any, error) {
+		return dm.listContainersUncached(cfg, includeStats)
+	})
+	if err != nil {
+		return nil, err
+	}
+	list, _ := val.([]ContainerInfo)
+	return list, nil
+}
+
+func (dm *DockerManager) listContainersUncached(cfg config.ServerConfig, includeStats bool) ([]ContainerInfo, error) {
 	// 获取所有容器列表，优先使用精简字段加速解析
 	cmd := "docker ps -a --format '{\"ID\":\"{{.ID}}\",\"Names\":\"{{.Names}}\",\"Image\":\"{{.Image}}\",\"Command\":{{json .Command}},\"CreatedAt\":\"{{.CreatedAt}}\",\"RunningFor\":\"{{.RunningFor}}\",\"Ports\":\"{{.Ports}}\",\"State\":\"{{.State}}\",\"Status\":\"{{.Status}}\"}'"
 	out, err := dm.pool.RunCommand(cfg, cmd, 35*time.Second)
@@ -209,7 +231,11 @@ func (dm *DockerManager) StartContainer(cfg config.ServerConfig, idOrName string
 		return "", errors.New("容器标识不能为空")
 	}
 	cmd := fmt.Sprintf("docker start %s", safeArg(idOrName))
-	return dm.pool.RunCommand(cfg, cmd, 15*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 15*time.Second)
+	if err == nil {
+		dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	}
+	return out, err
 }
 
 // StopContainer 停止容器
@@ -218,7 +244,11 @@ func (dm *DockerManager) StopContainer(cfg config.ServerConfig, idOrName string)
 		return "", errors.New("容器标识不能为空")
 	}
 	cmd := fmt.Sprintf("docker stop %s", safeArg(idOrName))
-	return dm.pool.RunCommand(cfg, cmd, 20*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 20*time.Second)
+	if err == nil {
+		dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	}
+	return out, err
 }
 
 // RestartContainer 重启容器
@@ -227,7 +257,11 @@ func (dm *DockerManager) RestartContainer(cfg config.ServerConfig, idOrName stri
 		return "", errors.New("容器标识不能为空")
 	}
 	cmd := fmt.Sprintf("docker restart %s", safeArg(idOrName))
-	return dm.pool.RunCommand(cfg, cmd, 25*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 25*time.Second)
+	if err == nil {
+		dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	}
+	return out, err
 }
 
 // RemoveContainer 删除容器 (可强制)
@@ -240,7 +274,11 @@ func (dm *DockerManager) RemoveContainer(cfg config.ServerConfig, idOrName strin
 		flag = "-f"
 	}
 	cmd := fmt.Sprintf("docker rm %s %s", flag, safeArg(idOrName))
-	return dm.pool.RunCommand(cfg, cmd, 15*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 15*time.Second)
+	if err == nil {
+		dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	}
+	return out, err
 }
 
 // GetContainerLogs 获取指定容器的最近日志
@@ -255,8 +293,24 @@ func (dm *DockerManager) GetContainerLogs(cfg config.ServerConfig, idOrName stri
 	return dm.pool.RunCommand(cfg, cmd, 10*time.Second)
 }
 
-// ListImages 获取 Docker 镜像列表
+// ListImages 获取 Docker 镜像列表 (短 TTL 缓存 + 并发合并)
 func (dm *DockerManager) ListImages(cfg config.ServerConfig) ([]ImageInfo, error) {
+	return dm.ListImagesWithOptions(cfg, false)
+}
+
+func (dm *DockerManager) ListImagesWithOptions(cfg config.ServerConfig, force bool) ([]ImageInfo, error) {
+	key := "docker-images|" + sshpool.ServerCachePrefix(cfg)
+	val, err := dm.pool.DoCoalesced(key, 10*time.Second, force, func() (any, error) {
+		return dm.listImagesUncached(cfg)
+	})
+	if err != nil {
+		return nil, err
+	}
+	list, _ := val.([]ImageInfo)
+	return list, nil
+}
+
+func (dm *DockerManager) listImagesUncached(cfg config.ServerConfig) ([]ImageInfo, error) {
 	cmd := "docker images --format '{{json .}}'"
 	out, err := dm.pool.RunCommand(cfg, cmd, 25*time.Second)
 	if err != nil {
@@ -360,13 +414,21 @@ func (dm *DockerManager) RemoveImage(cfg config.ServerConfig, imageID string, fo
 		flag = "-f"
 	}
 	cmd := fmt.Sprintf("docker rmi %s %s", flag, safeArg(imageID))
-	return dm.pool.RunCommand(cfg, cmd, 15*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 15*time.Second)
+	if err == nil {
+		dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	}
+	return out, err
 }
 
 // PruneImages 清理悬空/未使用镜像
 func (dm *DockerManager) PruneImages(cfg config.ServerConfig) (string, error) {
 	cmd := "docker image prune -f"
-	return dm.pool.RunCommand(cfg, cmd, 30*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 30*time.Second)
+	if err == nil {
+		dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	}
+	return out, err
 }
 
 // SaveImageBackup 导出并保存镜像为本地/远程 tar 包备份文件

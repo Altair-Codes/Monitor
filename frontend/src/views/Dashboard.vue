@@ -62,6 +62,9 @@
 
     <!-- 主工作区 -->
     <main class="apple-content">
+      <!-- 低占用事件驱动状态与内存预算看板 -->
+      <LowPowerCard :display-version="appVersion" />
+
       <!-- 空状态 -->
       <div v-if="!loading && serverStore.servers.length === 0" class="empty-stage">
         <div class="empty-card">
@@ -1042,6 +1045,7 @@ import { getMetrics, deleteServer, checkHealth, checkUpdate, ServerItem } from '
 import ServerConfig from './ServerConfig.vue'
 import AuditDrawer from '../components/AuditDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
+import LowPowerCard from '../components/LowPowerCard.vue'
 import UpdateModal from '../components/UpdateModal.vue'
 import ImportExportModal from '../components/ImportExportModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
@@ -1092,9 +1096,15 @@ const toggleGroupCollapse = (name: string) => {
 }
 
 const serverStatus = ref<Record<string, { online: boolean; latency?: string; metrics?: any }>>({})
+const offlineStreak: Record<string, number> = {}
 let pollTimer: any = null
 let isRefreshingMetrics = false
 let isUnmounted = false
+let autoCycleSeq = 0
+let lastMetricsCompletedAt = 0
+let lastHiddenAt = 0
+const DASHBOARD_POLL_INTERVAL_MS = 30000
+const DASHBOARD_CONCURRENCY = 2
 
 const onlineCount = computed(() => {
   return serverStore.servers.filter(s => serverStatus.value[s.id]?.online).length
@@ -1432,7 +1442,7 @@ const loadData = async () => {
   loading.value = true
   try {
     await serverStore.loadServers()
-    await refreshMetrics()
+    await refreshMetrics(false)
   } catch (err: any) {
     console.error('加载列表失败', err)
   } finally {
@@ -1440,9 +1450,24 @@ const loadData = async () => {
   }
 }
 
-const refreshMetrics = async () => {
+const runWithConcurrency = async <T>(items: T[], limit: number, worker: (item: T) => Promise<void>) => {
+  if (items.length === 0) return
+  let idx = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!isUnmounted) {
+      const current = idx++
+      if (current >= items.length) return
+      await worker(items[current])
+    }
+  })
+  await Promise.allSettled(workers)
+}
+
+const refreshMetrics = async (force = false) => {
   if (isRefreshingMetrics || isUnmounted) return
+  if (!force && typeof document !== 'undefined' && document.hidden) return
   isRefreshingMetrics = true
+  autoCycleSeq++
   try {
     if (serverStore.servers.length === 0) {
       try {
@@ -1451,24 +1476,35 @@ const refreshMetrics = async () => {
     }
     if (isUnmounted) return
 
-    await Promise.allSettled(
-      serverStore.servers.map(async (s) => {
-        try {
-          const res: any = await getMetrics(s.id)
-          if (isUnmounted) return
-          serverStatus.value[s.id] = {
-            online: true,
-            latency: res.latency,
-            metrics: res.data
-          }
-        } catch (_err: any) {
-          if (isUnmounted) return
-          serverStatus.value[s.id] = {
-            online: false
-          }
+    // 限制同时并发仅 2 台且离线主机自动退避降频，避免对目标机群与本机造成并发突发压力
+    const targets = serverStore.servers.filter((s) => {
+      if (force) return true
+      const streak = offlineStreak[s.id] || 0
+      if (streak >= 2 && autoCycleSeq % 3 !== 0) {
+        return false
+      }
+      return true
+    })
+
+    await runWithConcurrency(targets, DASHBOARD_CONCURRENCY, async (s) => {
+      try {
+        const res: any = await getMetrics(s.id, force)
+        if (isUnmounted) return
+        offlineStreak[s.id] = 0
+        serverStatus.value[s.id] = {
+          online: true,
+          latency: res.latency,
+          metrics: res.data
         }
-      })
-    )
+      } catch (_err: any) {
+        if (isUnmounted) return
+        offlineStreak[s.id] = (offlineStreak[s.id] || 0) + 1
+        serverStatus.value[s.id] = {
+          online: false
+        }
+      }
+    })
+    lastMetricsCompletedAt = Date.now()
   } finally {
     isRefreshingMetrics = false
   }
@@ -1491,7 +1527,7 @@ const silentCheckUpdate = async () => {
 
 const refreshAll = async () => {
   refreshing.value = true
-  await refreshMetrics()
+  await refreshMetrics(true)
   refreshing.value = false
   ElMessage.success('已刷新最新状态')
 }
@@ -1544,15 +1580,52 @@ const handleImportExport = () => {
   showImportExportModal.value = true
 }
 
+const startDashboardPolling = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (typeof document !== 'undefined' && document.hidden) return
+  pollTimer = setInterval(() => {
+    refreshMetrics(false)
+  }, DASHBOARD_POLL_INTERVAL_MS)
+}
+
+const handleDashboardVisibility = () => {
+  if (isUnmounted) return
+  if (document.hidden) {
+    lastHiddenAt = Date.now()
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  } else {
+    if (lastHiddenAt > 0 && Date.now() - lastMetricsCompletedAt >= 15000) {
+      refreshMetrics(false)
+    }
+    startDashboardPolling()
+  }
+}
+
 onMounted(() => {
   loadData()
   silentCheckUpdate()
-  pollTimer = setInterval(refreshMetrics, 8000)
+  startDashboardPolling()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleDashboardVisibility)
+  }
 })
 
 onBeforeUnmount(() => {
   isUnmounted = true
-  if (pollTimer) clearInterval(pollTimer)
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleDashboardVisibility)
+  }
+  serverStatus.value = {}
 })
 </script>
 

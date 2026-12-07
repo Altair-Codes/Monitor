@@ -243,11 +243,23 @@ type DockerContainerInfo struct {
 }
 
 func (d *Detector) Detect(cfg config.ServerConfig) ([]MiddlewareInfo, error) {
-	out, err := d.pool.RunCommand(cfg, detectBatchScript, 10*time.Second)
+	return d.DetectWithOptions(cfg, false)
+}
+
+func (d *Detector) DetectWithOptions(cfg config.ServerConfig, force bool) ([]MiddlewareInfo, error) {
+	key := "middlewares|" + sshpool.ServerCachePrefix(cfg)
+	val, err := d.pool.DoCoalesced(key, 15*time.Second, force, func() (any, error) {
+		out, err := d.pool.RunCommand(cfg, detectBatchScript, 10*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("执行中间件雷达嗅探失败: %w", err)
+		}
+		return ParseDetectOutput(out), nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("执行中间件雷达嗅探失败: %w", err)
+		return nil, err
 	}
-	return ParseDetectOutput(out), nil
+	list, _ := val.([]MiddlewareInfo)
+	return list, nil
 }
 
 // ParseDetectOutput 解析一次嗅探脚本输出并识别 Docker / 宿主机 / 宝塔托管服务

@@ -98,8 +98,7 @@ echo "===UPTIME==="
 cat /proc/uptime 2>/dev/null
 echo "===DOCKER_SUMMARY==="
 if command -v docker >/dev/null 2>&1; then
-  docker ps -q 2>/dev/null | wc -l
-  docker ps -aq 2>/dev/null | wc -l
+  docker ps -a --format '{{.State}}' 2>/dev/null | awk '{t++; if($1=="running")r++} END{printf "%d\n%d\n", r+0, t+0}'
   docker images -q 2>/dev/null | wc -l
 else
   echo "0"; echo "0"; echo "0"
@@ -108,12 +107,23 @@ echo "===END==="
 `
 
 func (c *Collector) Collect(cfg config.ServerConfig) (*SystemMetrics, error) {
-	out, err := c.pool.RunCommand(cfg, CollectBatchScript, 10*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("采集服务器指标失败: %w", err)
-	}
+	return c.CollectWithOptions(cfg, false)
+}
 
-	return ParseMetricsOutput(out)
+func (c *Collector) CollectWithOptions(cfg config.ServerConfig, force bool) (*SystemMetrics, error) {
+	key := "metrics|" + sshpool.ServerCachePrefix(cfg)
+	val, err := c.pool.DoCoalesced(key, 4*time.Second, force, func() (any, error) {
+		out, err := c.pool.RunCommand(cfg, CollectBatchScript, 10*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("采集服务器指标失败: %w", err)
+		}
+		return ParseMetricsOutput(out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	metrics, _ := val.(*SystemMetrics)
+	return metrics, nil
 }
 
 // ParseMetricsOutput 解析 Shell 输出的各个区块

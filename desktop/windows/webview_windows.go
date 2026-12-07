@@ -150,7 +150,9 @@ const windowsDesktopInitScript = `
     pickSavePath: function(opts) { return invokeNative('pickSavePath', opts || {}); },
     pickDirectory: function(opts) { return invokeNative('pickDirectory', opts || {}); },
     revealInFinder: function(path) { return invokeNative('revealInFinder', { path: path || '' }); },
-    setAppearance: function(mode, resolved) { return invokeNative('setAppearance', { mode: mode || 'system', resolved: resolved || '' }); }
+    setAppearance: function(mode, resolved) { return invokeNative('setAppearance', { mode: mode || 'system', resolved: resolved || '' }); },
+    getMemoryStats: function() { return invokeNative('getMemoryStats', {}); },
+    trimMemory: function() { return invokeNative('trimMemory', {}); }
   };
 })();
 if (document.documentElement) {
@@ -214,6 +216,10 @@ func bindWindowsNativeBridge(w webview2.WebView) {
 			case "revealInFinder":
 				err = winRevealPath(payload.Path)
 				res = map[string]bool{"ok": true}
+			case "getMemoryStats":
+				res = getWindowsMemoryStats()
+			case "trimMemory":
+				res = trimWindowsMemory()
 			default:
 				err = fmt.Errorf("不支持的原生操作: %s", action)
 			}

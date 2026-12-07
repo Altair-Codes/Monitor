@@ -195,6 +195,7 @@ func (r *coreRunner) start() error {
 		return err
 	}
 	r.cmd = cmd
+	setWindowsCorePID(cmd.Process.Pid)
 	log.Printf("monitor-core.exe 已启动 (PID: %d, Port: %d)", cmd.Process.Pid, listenPort)
 	r.mu.Unlock()
 
@@ -208,6 +209,7 @@ func (r *coreRunner) watchProcess(cmd *exec.Cmd) {
 	r.mu.Lock()
 	if r.cmd == cmd {
 		r.cmd = nil
+		setWindowsCorePID(0)
 	}
 	if r.terminating {
 		r.mu.Unlock()
@@ -277,6 +279,7 @@ func (r *coreRunner) stop() {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 	}
+	setWindowsCorePID(0)
 	if lf != nil {
 		_ = lf.Close()
 	}

@@ -193,6 +193,14 @@
       <circle cx="12" cy="12" r="9" />
       <polyline points="12 7 12 12 15.5 14" />
     </template>
+    <template v-else-if="name === 'shield-bolt'">
+      <path d="M12 2.5 4.5 5.6v5.7c0 5.1 3.2 9.4 7.5 10.7 4.3-1.3 7.5-5.6 7.5-10.7V5.6L12 2.5Z" />
+      <path d="m12.8 7.5-3.2 4.8h2.6l-.8 4.2 3.2-4.8h-2.6l.8-4.2Z" />
+    </template>
+    <template v-else-if="name === 'refresh'">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </template>
     <template v-else-if="name === 'close'">
       <line x1="18" y1="6" x2="6" y2="18" />
       <line x1="6" y1="6" x2="18" y2="18" />

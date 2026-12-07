@@ -67,10 +67,11 @@
           <span v-if="hasAvailableUpdate" class="update-dot"></span>
         </button>
 
-        <el-select v-model="refreshInterval" size="small" style="width: 126px;" @change="setupPolling">
-          <el-option label="3 秒自动刷新" :value="3" />
+        <el-select v-model="refreshInterval" size="small" style="width: 132px;" @change="setupPolling">
           <el-option label="5 秒自动刷新" :value="5" />
           <el-option label="10 秒自动刷新" :value="10" />
+          <el-option label="15 秒自动刷新" :value="15" />
+          <el-option label="30 秒自动刷新" :value="30" />
           <el-option label="关闭自动刷新" :value="0" />
         </el-select>
 
@@ -103,8 +104,8 @@
         >
           <AppIcon name="container" :size="16" />
           <span class="nav-label">{{ isDockerInstalled ? 'Docker 容器管理' : 'Docker (未安装)' }}</span>
-          <span v-if="isDockerInstalled && containers.length > 0" class="nav-badge tabular-nums">
-            {{ containers.length }}
+          <span v-if="isDockerInstalled && (containers.length > 0 || (metrics?.dockerTotal || 0) > 0)" class="nav-badge tabular-nums">
+            {{ containers.length || metrics?.dockerTotal }}
           </span>
         </button>
 
@@ -699,7 +700,7 @@
               <el-button size="small" type="danger" plain @click="triggerPruneImages">
                 清理悬空镜像
               </el-button>
-              <el-button size="small" class="apple-btn" :icon="Refresh" :loading="imagesLoading" @click="fetchImages">
+              <el-button size="small" class="apple-btn" :icon="Refresh" :loading="imagesLoading" @click="fetchImages(true)">
                 刷新镜像
               </el-button>
             </div>
@@ -1265,7 +1266,7 @@
                 class="apple-btn primary-btn"
                 :icon="Refresh"
                 :loading="middlewaresLoading"
-                @click="fetchMiddlewares"
+                @click="fetchMiddlewares(true)"
               >
                 重新智能扫描
               </el-button>
@@ -1820,6 +1821,7 @@ import {
   executeBackup,
   checkHealth,
   checkUpdate,
+  trimRuntimeMemory,
   SystemMetrics,
   ContainerItem,
   MiddlewareItem,
@@ -1942,11 +1944,12 @@ watch(
     }
   }
 )
-const refreshInterval = ref(5)
+const refreshInterval = ref(15)
 let pollTimer: any = null
 let isFetchingContainers = false
 let isUnmounted = false
 let lastContainerErrorAt = 0
+let lastPollTickAt = 0
 
 const showUpdateModal = ref(false)
 const appVersion = ref('1.0.0')
@@ -1967,7 +1970,7 @@ const backupReport = ref<BackupReport | null>(null)
 // 容器与镜像控制状态
 const containerViewMode = ref<'matrix' | 'table'>('matrix')
 const filterStatus = ref<'all' | 'running' | 'stopped'>('all')
-const autoTelemetry = ref(true)
+const autoTelemetry = ref(false)
 const containerSearch = ref('')
 const imageSearch = ref('')
 const imageUsageFilter = ref<'all' | 'used' | 'unused'>('all')
@@ -2394,13 +2397,14 @@ const silentCheckUpdate = async () => {
   } catch (_) {}
 }
 
-const fetchMetrics = async () => {
+const fetchMetrics = async (force = false) => {
   if (metricsLoading.value || isUnmounted) return
   metricsLoading.value = true
   try {
-    const res: any = await getMetrics(serverId.value)
+    const res: any = await getMetrics(serverId.value, force === true)
     if (isUnmounted) return
     metrics.value = res.data
+    lastPollTickAt = Date.now()
   } catch (err: any) {
     console.error('获取指标失败', err)
   } finally {
@@ -2408,15 +2412,15 @@ const fetchMetrics = async () => {
   }
 }
 
-// 双阶段极速渲染流水线：阶段一基础列表，阶段二异步遥测
-const fetchContainers = async (triggerTelemetry = true) => {
+// 双阶段极速渲染流水线：阶段一基础列表，阶段二异步遥测（默认不触发重型 docker stats 以保护目标主机）
+const fetchContainers = async (triggerTelemetry = true, force = false) => {
   if (isFetchingContainers || isUnmounted) return
   isFetchingContainers = true
   if (containers.value.length === 0) {
     containersLoading.value = true
   }
   try {
-    const res: any = await getContainers(serverId.value, false)
+    const res: any = await getContainers(serverId.value, false, force === true)
     if (isUnmounted) return
     if (res.installed === false) {
       isDockerInstalled.value = false
@@ -2454,7 +2458,7 @@ const fetchContainers = async (triggerTelemetry = true) => {
     if (triggerTelemetry && autoTelemetry.value && containers.value.length > 0 && !telemetryLoading.value && !isUnmounted) {
       telemetryLoading.value = true
       try {
-        const statsRes: any = await getContainers(serverId.value, true)
+        const statsRes: any = await getContainers(serverId.value, true, force === true)
         if (isUnmounted) return
         if (statsRes.data && Array.isArray(statsRes.data)) {
           const statsMap = new Map()
@@ -2516,11 +2520,11 @@ const handleTelemetryToggle = (val: any) => {
 let lastImagesFetchedAt = 0
 let imageSearchRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
-const fetchImages = async () => {
+const fetchImages = async (force = false) => {
   if (imagesLoading.value || isUnmounted) return
   imagesLoading.value = true
   try {
-    const res: any = await getImages(serverId.value)
+    const res: any = await getImages(serverId.value, force === true)
     if (isUnmounted) return
     if (res.installed === false) {
       images.value = []
@@ -2607,11 +2611,11 @@ const filteredMiddlewares = computed(() => {
   return list
 })
 
-const fetchMiddlewares = async () => {
+const fetchMiddlewares = async (force = false) => {
   if (middlewaresLoading.value || isUnmounted) return
   middlewaresLoading.value = true
   try {
-    const res: any = await getMiddlewares(serverId.value)
+    const res: any = await getMiddlewares(serverId.value, force === true)
     if (isUnmounted) return
     middlewares.value = res.data || []
   } catch (err: any) {
@@ -2680,13 +2684,13 @@ const openNginxConfigs = () => {
 const refreshAllData = async () => {
   loading.value = true
   if (activeTab.value === 'metrics') {
-    await fetchMetrics()
+    await fetchMetrics(true)
   } else if (activeTab.value === 'containers') {
-    await fetchContainers(true)
+    await fetchContainers(autoTelemetry.value, true)
   } else if (activeTab.value === 'middlewares') {
-    await fetchMiddlewares()
+    await fetchMiddlewares(true)
   } else if (activeTab.value === 'images') {
-    await fetchImages()
+    await fetchImages(true)
   } else if (activeTab.value === 'compose') {
     await fetchComposeStacks()
   } else if (activeTab.value === 'volumes') {
@@ -3062,21 +3066,37 @@ const formatHudBytes = (bytes?: number) => {
 }
 
 const setupPolling = () => {
-  if (pollTimer) clearInterval(pollTimer)
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (typeof document !== 'undefined' && document.hidden) return
   if (refreshInterval.value > 0) {
     pollTimer = setInterval(() => {
-      if (isUnmounted) return
-      fetchMetrics()
-      if (activeTab.value === 'containers') {
-        if (!isFetchingContainers && isDockerInstalled.value) {
-          fetchContainers(autoTelemetry.value)
-        }
-      } else if (activeTab.value === 'images') {
-        if (isDockerInstalled.value) {
-          fetchImages()
-        }
+      if (isUnmounted || (typeof document !== 'undefined' && document.hidden)) return
+      fetchMetrics(false)
+      if (activeTab.value === 'containers' && !isFetchingContainers && isDockerInstalled.value) {
+        fetchContainers(autoTelemetry.value, false)
       }
     }, refreshInterval.value * 1000)
+  }
+}
+
+const handleDetailVisibilityChange = () => {
+  if (isUnmounted) return
+  if (document.hidden) {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  } else {
+    if (refreshInterval.value > 0 && Date.now() - lastPollTickAt >= refreshInterval.value * 1000) {
+      fetchMetrics(false)
+      if (activeTab.value === 'containers' && !isFetchingContainers && isDockerInstalled.value) {
+        fetchContainers(autoTelemetry.value, false)
+      }
+    }
+    setupPolling()
   }
 }
 
@@ -3306,9 +3326,11 @@ const triggerBackupScript = () => {
 }
 
 watch(activeTab, (tab) => {
-  if (tab === 'middlewares' && middlewares.value.length === 0) {
+  if (tab === 'containers' && containers.value.length === 0 && isDockerInstalled.value) {
+    fetchContainers(autoTelemetry.value)
+  } else if (tab === 'middlewares' && middlewares.value.length === 0) {
     fetchMiddlewares()
-  } else if (tab === 'images' && isDockerInstalled.value) {
+  } else if (tab === 'images' && isDockerInstalled.value && images.value.length === 0) {
     fetchImages()
   } else if (tab === 'compose' && composeStacks.value.length === 0 && isDockerInstalled.value) {
     fetchComposeStacks()
@@ -3323,19 +3345,21 @@ watch(activeTab, (tab) => {
 
 onMounted(async () => {
   window.addEventListener('scroll', updateBackToTopState, { passive: true })
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleDetailVisibilityChange)
+  }
   await serverStore.loadServers()
   silentCheckUpdate()
   await fetchMetrics()
-  await fetchContainers(true)
-  if (isDockerInstalled.value && !isUnmounted) {
-    fetchImages()
+  // 按需懒加载：仅初始化当前激活标签页所需数据，避免进入瞬间并发轰炸目标服务器
+  if (!isUnmounted) {
+    if (activeTab.value === 'containers') await fetchContainers(false)
+    if (activeTab.value === 'images') fetchImages()
     if (activeTab.value === 'compose') fetchComposeStacks()
     if (activeTab.value === 'volumes') fetchVolumes()
     if (activeTab.value === 'networks') fetchNetworks()
-  }
-  fetchMiddlewares()
-  if (activeTab.value === 'backups') {
-    fetchBackups()
+    if (activeTab.value === 'middlewares') fetchMiddlewares()
+    if (activeTab.value === 'backups') fetchBackups()
   }
   setupPolling()
 })
@@ -3343,8 +3367,27 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   isUnmounted = true
   window.removeEventListener('scroll', updateBackToTopState)
-  if (pollTimer) clearInterval(pollTimer)
-  if (imageSearchRefreshTimer) clearTimeout(imageSearchRefreshTimer)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleDetailVisibilityChange)
+  }
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (imageSearchRefreshTimer) {
+    clearTimeout(imageSearchRefreshTimer)
+    imageSearchRefreshTimer = null
+  }
+  // 离开主机详情时自动释放可重建大数组与后端空闲连接
+  metrics.value = null
+  containers.value = []
+  images.value = []
+  composeStacks.value = []
+  volumes.value = []
+  networks.value = []
+  middlewares.value = []
+  backupReport.value = null
+  trimRuntimeMemory().catch(() => {})
 })
 </script>
 

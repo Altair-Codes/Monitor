@@ -5,6 +5,7 @@ import (
 	"embed"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -13,6 +14,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -75,6 +77,10 @@ func resolveWebContentType(ext string, data []byte) string {
 }
 
 func main() {
+	// 极致低内存模式：压缩堆增长比率并设置 48 MiB 软上限，确保总运行占用严控在 100 MB 以内
+	debug.SetGCPercent(35)
+	debug.SetMemoryLimit(48 << 20)
+
 	mode := flag.String("mode", "standalone", "运行模式: standalone(本地一体化全功能), bridge(纯本地网关中继), server(仅远程Web控制台)")
 	port := flag.Int("port", 28800, "服务监听端口")
 	cfgPath := flag.String("config", "configs/servers.json", "服务器配置文件路径")
@@ -145,6 +151,9 @@ func main() {
 	if app.Transfers != nil {
 		app.Transfers.Shutdown()
 	}
+	if app.Pool != nil {
+		app.Pool.CloseAll()
+	}
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Fatalf("服务强制关闭: %v", err)
 	}
@@ -161,7 +170,7 @@ func mountSPA(r *gin.Engine, updaterMgr *updater.Manager) {
 		return
 	}
 
-	// 动态静态资产路由：优先命中热更新目录 <data-dir>/web-dist/assets，缺失时回退 embed.FS
+	// 动态静态资产路由：优先命中热更新目录 <data-dir>/web-dist/assets，采用流式传输 + 304 协商，避免大文件整块读入堆内存
 	r.GET("/assets/*filepath", func(c *gin.Context) {
 		rel := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(c.Param("filepath"))), "/")
 		if rel == "" || rel == "." || strings.Contains(rel, "..") {
@@ -170,26 +179,43 @@ func mountSPA(r *gin.Engine, updaterMgr *updater.Manager) {
 		}
 
 		ext := path.Ext(rel)
+		if ct := resolveWebContentType(ext, nil); ct != "" && !strings.HasPrefix(ct, "application/octet-stream") {
+			c.Header("Content-Type", ct)
+		}
 		if updaterMgr != nil && updaterMgr.HasWebDistOverride() {
 			localAsset := filepath.Join(updaterMgr.WebDistDir(), "assets", filepath.FromSlash(rel))
-			if info, statErr := os.Stat(localAsset); statErr == nil && !info.IsDir() {
-				if data, readErr := os.ReadFile(localAsset); readErr == nil {
-					contentType := resolveWebContentType(ext, data)
+			if f, openErr := os.Open(localAsset); openErr == nil {
+				defer f.Close()
+				if info, statErr := f.Stat(); statErr == nil && !info.IsDir() {
 					c.Header("Cache-Control", "public, max-age=31536000, immutable")
-					c.Data(http.StatusOK, contentType, data)
+					http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), f)
 					return
 				}
 			}
 		}
 
-		data, readErr := fs.ReadFile(sub, "assets/"+rel)
+		f, openErr := sub.Open("assets/" + rel)
+		if openErr != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		defer f.Close()
+		info, statErr := f.Stat()
+		if statErr != nil || info.IsDir() {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		if rs, ok := f.(io.ReadSeeker); ok {
+			http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), rs)
+			return
+		}
+		data, readErr := io.ReadAll(f)
 		if readErr != nil {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		contentType := resolveWebContentType(ext, data)
-		c.Header("Cache-Control", "public, max-age=31536000, immutable")
-		c.Data(http.StatusOK, contentType, data)
+		c.Data(http.StatusOK, resolveWebContentType(ext, data), data)
 	})
 
 	// SPA 兜底路由：优先返回热更新后的 index.html
