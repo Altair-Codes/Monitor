@@ -38,10 +38,12 @@ var (
 	procFindWindowW                   = user32DLL.NewProc("FindWindowW")
 	procShowWindow                    = user32DLL.NewProc("ShowWindow")
 	procIsZoomed                      = user32DLL.NewProc("IsZoomed")
+	procIsIconic                      = user32DLL.NewProc("IsIconic")
 	procSetForegroundWindow           = user32DLL.NewProc("SetForegroundWindow")
 	procGetForegroundWindow           = user32DLL.NewProc("GetForegroundWindow")
 	procGetActiveWindow               = user32DLL.NewProc("GetActiveWindow")
 	procGetWindowRect                 = user32DLL.NewProc("GetWindowRect")
+	procGetWindowPlacement            = user32DLL.NewProc("GetWindowPlacement")
 	procGetCursorPos                  = user32DLL.NewProc("GetCursorPos")
 	procReleaseCapture                = user32DLL.NewProc("ReleaseCapture")
 	procGetSystemMetrics              = user32DLL.NewProc("GetSystemMetrics")
@@ -56,6 +58,7 @@ var (
 	procSetWindowLongPtrW             = user32DLL.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW               = user32DLL.NewProc("CallWindowProcW")
 	procMonitorFromWindow             = user32DLL.NewProc("MonitorFromWindow")
+	procMonitorFromRect               = user32DLL.NewProc("MonitorFromRect")
 	procGetMonitorInfoW               = user32DLL.NewProc("GetMonitorInfoW")
 	procSetPropW                      = user32DLL.NewProc("SetPropW")
 	procDwmSetWindowAttribute         = dwmapiDLL.NewProc("DwmSetWindowAttribute")
@@ -74,13 +77,17 @@ var (
 	procSetPreferredAppMode uintptr
 	procFlushMenuThemes     uintptr
 
-	winBrushMu         sync.Mutex
-	winClassBrush      uintptr
-	winCorePID         atomic.Uint32
-	winSubclassMu      sync.Mutex
-	winPrevWndProc     uintptr
-	winCustomCallback  uintptr
-	winMaxStateHandler func(bool)
+	winBrushMu           sync.Mutex
+	winClassBrush        uintptr
+	winCorePID           atomic.Uint32
+	winBoundsReady       atomic.Bool
+	winBoundsMu          sync.Mutex
+	winLastSavedBounds   *windowsBoundsState
+	winSubclassMu        sync.Mutex
+	winPrevWndProc       uintptr
+	winCustomCallback    uintptr
+	winMaxStateHandler   func(bool)
+	winBoundsSaveHandler func()
 )
 
 type winRect struct {
@@ -93,6 +100,15 @@ type winRect struct {
 type winPoint struct {
 	X int32
 	Y int32
+}
+
+type winWindowPlacement struct {
+	Length           uint32
+	Flags            uint32
+	ShowCmd          uint32
+	PtMinPosition    winPoint
+	PtMaxPosition    winPoint
+	RcNormalPosition winRect
 }
 
 type winNCCalcSizeParams struct {
@@ -151,6 +167,8 @@ const (
 	wmNCPaint       = 0x0085
 	wmNCActivate    = 0x0086
 	wmNCLButtonDown = 0x00A1
+	wmExitSizeMove  = 0x0232
+	swShowMaximized = 3
 	iconSmall       = 0
 	iconBig         = 1
 	mbOK            = 0x00000000
@@ -289,6 +307,236 @@ type windowsAppearanceState struct {
 	Mode     string `json:"mode"`
 	Resolved string `json:"resolved"`
 	Dark     bool   `json:"dark"`
+}
+
+type windowsBoundsState struct {
+	X         int32 `json:"x"`
+	Y         int32 `json:"y"`
+	Width     int32 `json:"width"`
+	Height    int32 `json:"height"`
+	Maximized bool  `json:"maximized"`
+}
+
+func resolveWindowStatePath(dataDir string) string {
+	return filepath.Join(dataDir, "window_state.json")
+}
+
+func isWindowMinimized(hwnd uintptr) bool {
+	if hwnd == 0 || procIsIconic.Find() != nil {
+		return false
+	}
+	r1, _, _ := procIsIconic.Call(hwnd)
+	return r1 != 0
+}
+
+func captureWindowBounds(hwnd uintptr) (windowsBoundsState, bool) {
+	if hwnd == 0 || isWindowMinimized(hwnd) {
+		return windowsBoundsState{}, false
+	}
+	if procGetWindowPlacement.Find() == nil {
+		var wp winWindowPlacement
+		wp.Length = uint32(unsafe.Sizeof(wp))
+		r1, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+		if r1 != 0 {
+			rc := wp.RcNormalPosition
+			w := rc.Right - rc.Left
+			h := rc.Bottom - rc.Top
+			if w >= 400 && h >= 300 {
+				return windowsBoundsState{
+					X:         rc.Left,
+					Y:         rc.Top,
+					Width:     w,
+					Height:    h,
+					Maximized: wp.ShowCmd == swShowMaximized || isWindowZoomed(hwnd),
+				}, true
+			}
+		}
+	}
+	if procGetWindowRect.Find() == nil {
+		var wr winRect
+		r1, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+		if r1 != 0 {
+			w := wr.Right - wr.Left
+			h := wr.Bottom - wr.Top
+			if w >= 400 && h >= 300 {
+				return windowsBoundsState{
+					X:         wr.Left,
+					Y:         wr.Top,
+					Width:     w,
+					Height:    h,
+					Maximized: isWindowZoomed(hwnd),
+				}, true
+			}
+		}
+	}
+	return windowsBoundsState{}, false
+}
+
+func saveWindowsBounds(hwnd uintptr, dataDir string) {
+	if !winBoundsReady.Load() || strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	state, ok := captureWindowBounds(hwnd)
+	if !ok {
+		return
+	}
+	winBoundsMu.Lock()
+	if winLastSavedBounds != nil && *winLastSavedBounds == state {
+		winBoundsMu.Unlock()
+		return
+	}
+	copied := state
+	winLastSavedBounds = &copied
+	winBoundsMu.Unlock()
+
+	data, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	path := resolveWindowStatePath(dataDir)
+	tmpFile, err := os.CreateTemp(dataDir, ".window_state.*.tmp")
+	if err != nil {
+		_ = os.WriteFile(path, data, 0644)
+		return
+	}
+	tmpName := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpName, path); err == nil {
+		cleanup = false
+	}
+}
+
+func clampRectToMonitorWork(rc winRect, work winRect) (x, y, w, h int32) {
+	const minW = int32(980)
+	const minH = int32(640)
+
+	workW := work.Right - work.Left
+	workH := work.Bottom - work.Top
+	if workW <= 0 || workH <= 0 {
+		return rc.Left, rc.Top, rc.Right - rc.Left, rc.Bottom - rc.Top
+	}
+
+	w = rc.Right - rc.Left
+	h = rc.Bottom - rc.Top
+	if w < minW {
+		w = minW
+	}
+	if h < minH {
+		h = minH
+	}
+	if w > workW {
+		w = workW
+	}
+	if h > workH {
+		h = workH
+	}
+
+	// 若原窗口坐标完全脱离可见工作区（如外接显示器拔出），自动居中至最近有效屏幕
+	offScreen := rc.Right < work.Left+80 || rc.Left > work.Right-80 || rc.Bottom < work.Top+60 || rc.Top > work.Bottom-60
+	if offScreen {
+		x = work.Left + (workW-w)/2
+		y = work.Top + (workH-h)/2
+		return x, y, w, h
+	}
+
+	x = rc.Left
+	y = rc.Top
+	if x < work.Left {
+		x = work.Left
+	}
+	if y < work.Top {
+		y = work.Top
+	}
+	if x+w > work.Right {
+		x = work.Right - w
+	}
+	if y+h > work.Bottom {
+		y = work.Bottom - h
+	}
+	return x, y, w, h
+}
+
+func applySavedWindowBounds(hwnd uintptr, dataDir string) (applied bool, maximized bool) {
+	if hwnd == 0 || strings.TrimSpace(dataDir) == "" {
+		return false, false
+	}
+	raw, err := os.ReadFile(resolveWindowStatePath(dataDir))
+	if err != nil {
+		return false, false
+	}
+	var state windowsBoundsState
+	if err := json.Unmarshal(raw, &state); err != nil || state.Width <= 0 || state.Height <= 0 {
+		return false, false
+	}
+
+	targetRect := winRect{
+		Left:   state.X,
+		Top:    state.Y,
+		Right:  state.X + state.Width,
+		Bottom: state.Y + state.Height,
+	}
+
+	var work winRect
+	hasWork := false
+	if procMonitorFromRect.Find() == nil && procGetMonitorInfoW.Find() == nil {
+		hMon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&targetRect)), monitorDefaultToNearest)
+		if hMon != 0 {
+			var mi winMonitorInfo
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			r1, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+			if r1 != 0 {
+				work = mi.RcWork
+				hasWork = true
+			}
+		}
+	}
+	if !hasWork {
+		work, hasWork = getMonitorWorkRect(hwnd)
+	}
+
+	x, y, w, h := state.X, state.Y, state.Width, state.Height
+	if hasWork {
+		x, y, w, h = clampRectToMonitorWork(targetRect, work)
+	} else {
+		if w < 980 {
+			w = 980
+		}
+		if h < 640 {
+			h = 640
+		}
+	}
+
+	if procSetWindowPos.Find() == nil {
+		_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoZOrder|swpNoActivate)
+	}
+	if state.Maximized && procShowWindow.Find() == nil {
+		_, _, _ = procShowWindow.Call(hwnd, swMaximize)
+	}
+
+	normalized := windowsBoundsState{
+		X:         x,
+		Y:         y,
+		Width:     w,
+		Height:    h,
+		Maximized: state.Maximized,
+	}
+	winBoundsMu.Lock()
+	winLastSavedBounds = &normalized
+	winBoundsMu.Unlock()
+
+	return true, state.Maximized
 }
 
 func resolveAppearanceStatePath(dataDir string) string {
@@ -629,15 +877,47 @@ func winCustomFrameWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		winSubclassMu.Lock()
 		prev := winPrevWndProc
 		handler := winMaxStateHandler
+		boundsSave := winBoundsSaveHandler
 		winSubclassMu.Unlock()
 		var ret uintptr
 		if prev != 0 && procCallWindowProcW.Find() == nil {
 			ret, _, _ = procCallWindowProcW.Call(prev, hwnd, msg, wp, lp)
 		}
-		if handler != nil && (wp == sizeMaximized || wp == sizeRestored) {
-			handler(wp == sizeMaximized)
+		if wp == sizeMaximized || wp == sizeRestored {
+			if handler != nil {
+				handler(wp == sizeMaximized)
+			}
+			if boundsSave != nil {
+				boundsSave()
+			}
 		}
 		return ret
+	case wmExitSizeMove:
+		winSubclassMu.Lock()
+		prev := winPrevWndProc
+		boundsSave := winBoundsSaveHandler
+		winSubclassMu.Unlock()
+		var ret uintptr
+		if prev != 0 && procCallWindowProcW.Find() == nil {
+			ret, _, _ = procCallWindowProcW.Call(prev, hwnd, msg, wp, lp)
+		}
+		if boundsSave != nil {
+			boundsSave()
+		}
+		return ret
+	case wmClose:
+		winSubclassMu.Lock()
+		prev := winPrevWndProc
+		boundsSave := winBoundsSaveHandler
+		winSubclassMu.Unlock()
+		if boundsSave != nil {
+			boundsSave()
+		}
+		if prev != 0 && procCallWindowProcW.Find() == nil {
+			ret, _, _ := procCallWindowProcW.Call(prev, hwnd, msg, wp, lp)
+			return ret
+		}
+		return 0
 	}
 
 	winSubclassMu.Lock()
@@ -650,13 +930,14 @@ func winCustomFrameWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	return 0
 }
 
-// installCustomFrameSubclass 挂载无边框一体化窗口消息子类，消除系统白色标题栏并保留原生缩放/贴靠能力
-func installCustomFrameSubclass(hwnd uintptr, onMaximizedChange func(bool)) {
+// installCustomFrameSubclass 挂载无边框一体化窗口消息子类，消除系统白色标题栏并保留原生缩放/贴靠/位置记忆能力
+func installCustomFrameSubclass(hwnd uintptr, onMaximizedChange func(bool), onBoundsChange func()) {
 	if hwnd == 0 || procSetWindowLongPtrW.Find() != nil || procCallWindowProcW.Find() != nil {
 		return
 	}
 	winSubclassMu.Lock()
 	winMaxStateHandler = onMaximizedChange
+	winBoundsSaveHandler = onBoundsChange
 	if winCustomCallback == 0 {
 		winCustomCallback = syscall.NewCallback(winCustomFrameWndProc)
 	}

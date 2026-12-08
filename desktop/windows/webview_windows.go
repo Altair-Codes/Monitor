@@ -412,19 +412,33 @@ func openDesktopWindow(url string, initialReady bool, port int, onReady func(web
 
 	hwnd := uintptr(w.Window())
 	var bridgeReady atomic.Bool
-	installCustomFrameSubclass(hwnd, func(maximized bool) {
-		if !bridgeReady.Load() {
-			return
-		}
-		script := fmt.Sprintf("window.__monitorSetWindowMaximized && window.__monitorSetWindowMaximized(%t);", maximized)
-		w.Dispatch(func() {
-			w.Eval(script)
-		})
-	})
+	winBoundsReady.Store(false)
+	installCustomFrameSubclass(
+		hwnd,
+		func(maximized bool) {
+			if !bridgeReady.Load() {
+				return
+			}
+			script := fmt.Sprintf("window.__monitorSetWindowMaximized && window.__monitorSetWindowMaximized(%t);", maximized)
+			w.Dispatch(func() {
+				w.Eval(script)
+			})
+		},
+		func() {
+			saveWindowsBounds(hwnd, dataDir)
+		},
+	)
 	applyNativeWindowStyle(hwnd, resolveIconPath(), initialDark)
 
-	w.SetSize(1280, 820, webview2.HintNone)
 	w.SetSize(980, 640, webview2.HintMin)
+	if restored, restoredMaximized := applySavedWindowBounds(hwnd, dataDir); !restored {
+		w.SetSize(1280, 820, webview2.HintNone)
+	} else if restoredMaximized {
+		// 应用进入消息循环前刷新最大化的无边框工作区尺寸
+		applyNativeWindowAppearance(hwnd, initialDark)
+	}
+	winBoundsReady.Store(true)
+
 	bindWindowsNativeBridge(w, dataDir)
 	w.Init(buildWindowsDesktopInitScript())
 	bridgeReady.Store(true)
@@ -444,6 +458,7 @@ func openDesktopWindow(url string, initialReady bool, port int, onReady func(web
 	}
 
 	w.Run()
+	saveWindowsBounds(hwnd, dataDir)
 	if onBeforeQuit != nil {
 		onBeforeQuit()
 	}

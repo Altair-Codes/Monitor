@@ -15,7 +15,9 @@ class DraggableWKWebView: WKWebView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+    private let windowFrameSaveName = "MonitorMainWindow"
+    private let windowZoomedDefaultsKey = "MonitorMainWindowZoomed"
     var window: NSWindow!
     var webView: WKWebView!
     var backendProcess: Process?
@@ -530,8 +532,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true // 开启鼠标按住背景/工具栏直接拖拽窗口
         window.minSize = NSSize(width: 980, height: 640)
-        window.center()
-        window.setFrameAutosaveName("MonitorMainWindow")
+        window.delegate = self
+        let shouldRestoreZoom = UserDefaults.standard.bool(forKey: windowZoomedDefaultsKey)
+        isRestoringWindowState = true
+        if !window.setFrameUsingName(windowFrameSaveName) {
+            window.center()
+        } else {
+            let visible = NSScreen.screens.contains { $0.visibleFrame.intersects(window.frame) }
+            if !visible {
+                window.center()
+            }
+        }
+        window.setFrameAutosaveName(windowFrameSaveName)
 
         // 配置精致的现代 WKWebView 与原生交互桥梁
         let config = WKWebViewConfiguration()
@@ -599,6 +611,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         window.contentView?.addSubview(webView)
         window.makeKeyAndOrderFront(nil)
+        if shouldRestoreZoom && !window.isZoomed {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, let win = self.window else { return }
+                if !win.isZoomed {
+                    win.zoom(nil)
+                }
+                self.isRestoringWindowState = false
+                self.persistMainWindowState()
+            }
+        } else {
+            isRestoringWindowState = false
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
@@ -623,13 +647,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
+    private var isRestoringWindowState = false
+
+    private func persistMainWindowState() {
+        guard !isRestoringWindowState, let win = window else { return }
+        if !win.isZoomed {
+            win.saveFrame(usingName: windowFrameSaveName)
+        }
+        UserDefaults.standard.set(win.isZoomed, forKey: windowZoomedDefaultsKey)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        persistMainWindowState()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        persistMainWindowState()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        persistMainWindowState()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        persistMainWindowState()
+    }
+
     // 当用户关闭最后一个窗口时，退出整个 App
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        persistMainWindowState()
         return true
     }
 
     // 当用户按 Cmd+Q 或退出应用时，严谨清理并终止 Go 后台进程
     func applicationWillTerminate(_ notification: Notification) {
+        persistMainWindowState()
         isTerminating = true
         if let process = backendProcess, process.isRunning {
             NSLog("正在关闭后台 Go 服务进程 (PID: %d)...", process.processIdentifier)

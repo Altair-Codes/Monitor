@@ -244,70 +244,125 @@ html.theme-transition-freeze *::after {
   transition: none !important;
 }
 
-/* 白日 <-> 夜晚对角线高斯模糊过渡（View Transitions API） */
+/* 白日 <-> 夜晚双向椭圆形慢速侵蚀与退潮过渡（View Transitions API） */
 ::view-transition-group(root) {
-  animation-duration: 600ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-duration: 1200ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-::view-transition-old(root) {
+/* 白日 -> 夜晚：夜晚椭圆由左上角 (0% 0%) 缓慢柔焦扩散侵蚀至右下角 */
+html[data-theme-transition="to-dark"]::view-transition-old(root) {
   z-index: 1;
   mix-blend-mode: normal;
   animation: none;
 }
 
+html[data-theme-transition="to-dark"]::view-transition-new(root),
 ::view-transition-new(root) {
   z-index: 2;
   mix-blend-mode: normal;
-  -webkit-mask-image: linear-gradient(
-    135deg,
+  -webkit-mask-image: radial-gradient(
+    120% 92% at 0% 0%,
     #000 0%,
-    #000 34%,
-    rgba(0, 0, 0, 0.85) 41%,
-    rgba(0, 0, 0, 0.45) 49%,
-    rgba(0, 0, 0, 0.12) 56%,
-    transparent 62%,
+    #000 62%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.34) 89%,
     transparent 100%
   );
-  mask-image: linear-gradient(
-    135deg,
+  mask-image: radial-gradient(
+    120% 92% at 0% 0%,
     #000 0%,
-    #000 34%,
-    rgba(0, 0, 0, 0.85) 41%,
-    rgba(0, 0, 0, 0.45) 49%,
-    rgba(0, 0, 0, 0.12) 56%,
-    transparent 62%,
+    #000 62%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.34) 89%,
     transparent 100%
   );
-  -webkit-mask-size: 320% 320%;
-  mask-size: 320% 320%;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
-  -webkit-mask-position: 100% 100%;
-  mask-position: 100% 100%;
-  animation: theme-diagonal-reveal 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  -webkit-mask-position: 0% 0%;
+  mask-position: 0% 0%;
+  -webkit-mask-size: 0% 0%;
+  mask-size: 0% 0%;
+  animation: theme-ellipse-expand 1200ms cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 
-@keyframes theme-diagonal-reveal {
+/* 夜晚 -> 白日：白日铺底，黑夜从右下角沿同一椭圆弧缓慢退潮收回左上角 */
+html[data-theme-transition="to-light"]::view-transition-new(root) {
+  z-index: 1;
+  mix-blend-mode: normal;
+  -webkit-mask-image: none;
+  mask-image: none;
+  filter: none;
+  animation: none;
+}
+
+html[data-theme-transition="to-light"]::view-transition-old(root) {
+  z-index: 2;
+  mix-blend-mode: normal;
+  -webkit-mask-image: radial-gradient(
+    120% 92% at 0% 0%,
+    #000 0%,
+    #000 62%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.34) 89%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    120% 92% at 0% 0%,
+    #000 0%,
+    #000 62%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.34) 89%,
+    transparent 100%
+  );
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: 0% 0%;
+  mask-position: 0% 0%;
+  -webkit-mask-size: 235% 235%;
+  mask-size: 235% 235%;
+  animation: theme-ellipse-recede 1200ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes theme-ellipse-expand {
   0% {
-    -webkit-mask-position: 100% 100%;
-    mask-position: 100% 100%;
-    filter: blur(9px);
+    -webkit-mask-size: 0% 0%;
+    mask-size: 0% 0%;
+    filter: blur(8px);
   }
-  45% {
-    filter: blur(3px);
+  42% {
+    filter: blur(3.5px);
   }
   78% {
-    filter: blur(0.6px);
+    filter: blur(0.8px);
   }
   100% {
-    -webkit-mask-position: 0% 0%;
-    mask-position: 0% 0%;
+    -webkit-mask-size: 235% 235%;
+    mask-size: 235% 235%;
     filter: blur(0px);
   }
 }
 
-/* 不支持 View Transitions 的旧版 WebView 降级方案：全屏对角线高斯毛玻璃波带扫过 */
+@keyframes theme-ellipse-recede {
+  0% {
+    -webkit-mask-size: 235% 235%;
+    mask-size: 235% 235%;
+    filter: blur(0px);
+  }
+  30% {
+    filter: blur(1.2px);
+  }
+  72% {
+    filter: blur(3.5px);
+  }
+  100% {
+    -webkit-mask-size: 0% 0%;
+    mask-size: 0% 0%;
+    filter: blur(6px);
+  }
+}
+
+/* 不支持 View Transitions 的旧版 WebView 降级方案：双向椭圆形高斯毛玻璃波环 */
 .theme-blur-sweep {
   position: fixed;
   inset: 0;
@@ -315,52 +370,70 @@ html.theme-transition-freeze *::after {
   pointer-events: none;
   backdrop-filter: blur(18px) saturate(135%);
   -webkit-backdrop-filter: blur(18px) saturate(135%);
-  -webkit-mask-image: linear-gradient(
-    135deg,
+  -webkit-mask-image: radial-gradient(
+    120% 92% at 0% 0%,
     transparent 0%,
-    transparent 32%,
-    rgba(0, 0, 0, 0.55) 42%,
-    #000 48%,
-    rgba(0, 0, 0, 0.55) 54%,
-    transparent 64%,
+    transparent 52%,
+    rgba(0, 0, 0, 0.6) 72%,
+    #000 84%,
+    rgba(0, 0, 0, 0.55) 93%,
     transparent 100%
   );
-  mask-image: linear-gradient(
-    135deg,
+  mask-image: radial-gradient(
+    120% 92% at 0% 0%,
     transparent 0%,
-    transparent 32%,
-    rgba(0, 0, 0, 0.55) 42%,
-    #000 48%,
-    rgba(0, 0, 0, 0.55) 54%,
-    transparent 64%,
+    transparent 52%,
+    rgba(0, 0, 0, 0.6) 72%,
+    #000 84%,
+    rgba(0, 0, 0, 0.55) 93%,
     transparent 100%
   );
-  -webkit-mask-size: 320% 320%;
-  mask-size: 320% 320%;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
-  -webkit-mask-position: 100% 100%;
-  mask-position: 100% 100%;
+  -webkit-mask-position: 0% 0%;
+  mask-position: 0% 0%;
+  -webkit-mask-size: 0% 0%;
+  mask-size: 0% 0%;
   opacity: 0;
 }
 
-.theme-blur-sweep.is-running {
-  animation: theme-blur-wave-sweep 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+.theme-blur-sweep.is-running[data-theme-transition="to-dark"] {
+  animation: theme-ellipse-wave-out 1050ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 
-@keyframes theme-blur-wave-sweep {
+.theme-blur-sweep.is-running[data-theme-transition="to-light"] {
+  animation: theme-ellipse-wave-in 1050ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes theme-ellipse-wave-out {
   0% {
     opacity: 0.95;
-    -webkit-mask-position: 100% 100%;
-    mask-position: 100% 100%;
+    -webkit-mask-size: 10% 10%;
+    mask-size: 10% 10%;
   }
   85% {
     opacity: 0.85;
   }
   100% {
     opacity: 0;
-    -webkit-mask-position: 0% 0%;
-    mask-position: 0% 0%;
+    -webkit-mask-size: 245% 245%;
+    mask-size: 245% 245%;
+  }
+}
+
+@keyframes theme-ellipse-wave-in {
+  0% {
+    opacity: 0.95;
+    -webkit-mask-size: 245% 245%;
+    mask-size: 245% 245%;
+  }
+  85% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    -webkit-mask-size: 0% 0%;
+    mask-size: 0% 0%;
   }
 }
 

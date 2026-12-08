@@ -194,7 +194,7 @@
             type="button"
             class="gf-chip tabular-nums"
             :class="{ active: activeGroupFilter === 'all' }"
-            @click="activeGroupFilter = 'all'"
+            @click="handleGroupChipClick('all')"
           >
             全部分组 ({{ serverStore.servers.length }})
           </button>
@@ -203,10 +203,22 @@
             :key="g.name"
             type="button"
             class="gf-chip tabular-nums"
-            :class="{ active: activeGroupFilter === g.name }"
-            @click="activeGroupFilter = g.name"
+            :draggable="groupFacetList.length > 1"
+            :class="{
+              active: activeGroupFilter === g.name,
+              'gf-chip-draggable': groupFacetList.length > 1,
+              'is-chip-dragging': draggingGroupName === g.name,
+              'is-chip-drag-over': dragOverGroupName === g.name && draggingGroupName !== g.name
+            }"
+            :title="groupFacetList.length > 1 ? '点击筛选该分组，左右拖动可调整分组顺序' : '点击筛选该分组'"
+            @dragstart="onGroupDragStart($event, g.name)"
+            @dragover.prevent="onGroupDragOver($event, g.name)"
+            @drop.prevent="onGroupDrop($event, g.name)"
+            @dragend="onGroupDragEnd"
+            @click="handleGroupChipClick(g.name)"
           >
-            {{ g.name }} ({{ g.count }})
+            <AppIcon v-if="groupFacetList.length > 1" name="grip" :size="11" class="gf-chip-grip" />
+            <span>{{ g.name }} ({{ g.count }})</span>
           </button>
         </div>
 
@@ -217,7 +229,17 @@
         <!-- 模式 1：卡片网格视图（支持自动按分组归类与拖动排序） -->
         <div v-else-if="dashboardViewMode === 'cards'" v-loading="loading" class="cards-workspace">
           <template v-if="shouldShowGroupSections">
-            <section v-for="grp in groupedFilteredServers" :key="grp.name" class="group-section">
+            <section
+              v-for="grp in groupedFilteredServers"
+              :key="grp.name"
+              class="group-section"
+              :class="{
+                'is-group-dragging': draggingGroupName === grp.name,
+                'is-group-drag-over': dragOverGroupName === grp.name && draggingGroupName !== grp.name
+              }"
+              @dragover.prevent="onGroupDragOver($event, grp.name)"
+              @drop.prevent="onGroupDrop($event, grp.name)"
+            >
               <div
                 class="group-section-header"
                 draggable="true"
@@ -226,8 +248,6 @@
                   'is-group-drag-over': dragOverGroupName === grp.name && draggingGroupName !== grp.name
                 }"
                 @dragstart="onGroupDragStart($event, grp.name)"
-                @dragover.prevent="onGroupDragOver($event, grp.name)"
-                @drop.prevent="onGroupDrop($event, grp.name)"
                 @dragend="onGroupDragEnd"
                 @click="handleGroupHeaderClick(grp.name)"
               >
@@ -779,7 +799,21 @@
               <div class="rail-header tabular-nums">主机列表 ({{ orderedFilteredServers.length }})</div>
               <div class="rail-list">
                 <template v-for="grp in groupedFilteredServers" :key="grp.name">
-                  <div v-if="shouldShowGroupSections" class="rail-group-title tabular-nums">
+                  <div
+                    v-if="shouldShowGroupSections"
+                    class="rail-group-title tabular-nums"
+                    draggable="true"
+                    :class="{
+                      'is-group-dragging': draggingGroupName === grp.name,
+                      'is-group-drag-over': dragOverGroupName === grp.name && draggingGroupName !== grp.name
+                    }"
+                    title="拖动调整业务分组顺序"
+                    @dragstart="onGroupDragStart($event, grp.name)"
+                    @dragover.prevent="onGroupDragOver($event, grp.name)"
+                    @drop.prevent="onGroupDrop($event, grp.name)"
+                    @dragend="onGroupDragEnd"
+                  >
+                    <AppIcon name="grip" :size="11" class="rail-group-grip" />
                     <AppIcon name="folder" :size="12" />
                     <span>{{ grp.name }} ({{ grp.servers.length }})</span>
                   </div>
@@ -1117,19 +1151,35 @@ const offlineCount = computed(() => {
   return serverStore.servers.filter(s => serverStatus.value[s.id] && !serverStatus.value[s.id]?.online).length
 })
 
-const groupFacetList = computed(() => {
-  const counts = new Map<string, number>()
-  for (const s of serverStore.servers) {
+const hasCustomSortOrder = computed(() => {
+  return serverStore.servers.some(s => (s.sortOrder || 0) > 0)
+})
+
+const buildOrderedGroupEntries = (servers: ServerItem[]): Array<[string, ServerItem[]]> => {
+  const map = new Map<string, ServerItem[]>()
+  for (const s of servers) {
     const g = resolveServerGroup(s)
-    counts.set(g, (counts.get(g) || 0) + 1)
+    const arr = map.get(g) || []
+    arr.push(s)
+    map.set(g, arr)
   }
-  return Array.from(counts.entries())
-    .sort(([a], [b]) => {
+
+  const entries = Array.from(map.entries())
+  if (!hasCustomSortOrder.value) {
+    entries.sort(([a], [b]) => {
       if (a === '未分组') return 1
       if (b === '未分组') return -1
       return a.localeCompare(b, 'zh-CN')
     })
-    .map(([name, count]) => ({ name, count }))
+  }
+  return entries
+}
+
+const groupFacetList = computed(() => {
+  return buildOrderedGroupEntries(serverStore.servers).map(([name, list]) => ({
+    name,
+    count: list.length
+  }))
 })
 
 const hasAnyCustomGroups = computed(() => {
@@ -1162,28 +1212,8 @@ const filteredServers = computed(() => {
   )
 })
 
-const hasCustomSortOrder = computed(() => {
-  return serverStore.servers.some(s => (s.sortOrder || 0) > 0)
-})
-
 const groupedFilteredServers = computed(() => {
-  const map = new Map<string, ServerItem[]>()
-  for (const s of filteredServers.value) {
-    const g = resolveServerGroup(s)
-    const arr = map.get(g) || []
-    arr.push(s)
-    map.set(g, arr)
-  }
-
-  const entries = Array.from(map.entries())
-  if (!hasCustomSortOrder.value) {
-    entries.sort(([a], [b]) => {
-      if (a === '未分组') return 1
-      if (b === '未分组') return -1
-      return a.localeCompare(b, 'zh-CN')
-    })
-  }
-
+  const entries = buildOrderedGroupEntries(filteredServers.value)
   return entries.map(([name, servers]) => {
     const ordered = hasCustomSortOrder.value
       ? servers
@@ -1204,6 +1234,11 @@ const handleCardClick = (id: string) => {
 const handleGroupHeaderClick = (name: string) => {
   if (Date.now() - lastDragEndAt < 250) return
   toggleGroupCollapse(name)
+}
+
+const handleGroupChipClick = (name: string) => {
+  if (Date.now() - lastDragEndAt < 250) return
+  activeGroupFilter.value = name
 }
 
 const commitServerReorder = async (nextOrder: string[] | null, successTip: string) => {
@@ -1279,15 +1314,15 @@ const onGroupDragOver = (e: DragEvent, targetGroup: string) => {
   dragOverGroupName.value = targetGroup
 }
 
-const onGroupDrop = async (_e: DragEvent, targetGroup: string) => {
-  const fromGroup = draggingGroupName.value
+const onGroupDrop = async (e: DragEvent, targetGroup: string) => {
+  const rawTransfer = e.dataTransfer?.getData('text/plain') || ''
+  const fromGroup = draggingGroupName.value || (rawTransfer.startsWith('group:') ? rawTransfer.slice(6) : '')
   onGroupDragEnd()
   if (!fromGroup || fromGroup === targetGroup) return
 
-  const baseOrder = orderedFilteredServers.value.length === serverStore.servers.length
-    ? orderedFilteredServers.value
-    : serverStore.servers
-  const nextIds = reorderGroupSections(baseOrder, resolveServerGroup, fromGroup, targetGroup)
+  // 将全量主机先按当前分组顺聚拢，再交给 reorderGroupSections 重排，确保筛选态不丢隐藏主机且三端视图完全一致
+  const fullGroupedBaseline = buildOrderedGroupEntries(serverStore.servers).flatMap(([, list]) => list)
+  const nextIds = reorderGroupSections(fullGroupedBaseline, resolveServerGroup, fromGroup, targetGroup)
   await commitServerReorder(nextIds, `分组 [${fromGroup}] 排序已更新`)
 }
 
@@ -2749,6 +2784,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   border: 1px solid transparent;
   background: var(--bg-subtle);
   color: var(--ink-secondary);
@@ -2760,6 +2796,33 @@ onBeforeUnmount(() => {
   line-height: 1.25;
   cursor: pointer;
   transition: all 0.14s ease;
+}
+
+.gf-chip-draggable {
+  cursor: grab;
+}
+
+.gf-chip-draggable:active {
+  cursor: grabbing;
+}
+
+.gf-chip-grip {
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease;
+}
+
+.gf-chip:hover .gf-chip-grip {
+  opacity: 1;
+}
+
+.gf-chip.is-chip-dragging {
+  opacity: 0.45;
+}
+
+.gf-chip.is-chip-drag-over {
+  border-color: var(--accent-primary);
+  box-shadow: -2px 0 0 var(--accent-primary), 0 0 0 2px var(--accent-primary-soft);
 }
 
 .gf-chip:hover {
@@ -2784,6 +2847,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  border-radius: var(--radius-md);
+  transition: opacity 0.14s ease;
+}
+
+.group-section.is-group-dragging {
+  opacity: 0.55;
+}
+
+.group-section.is-group-drag-over .group-section-header {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px var(--accent-primary-soft);
 }
 
 .group-section-header {
@@ -2886,6 +2960,31 @@ onBeforeUnmount(() => {
   color: var(--ink-secondary);
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border-hairline);
+  cursor: grab;
+  user-select: none;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+
+.rail-group-title:active {
+  cursor: grabbing;
+}
+
+.rail-group-grip {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.rail-group-title:hover .rail-group-grip {
+  opacity: 1;
+}
+
+.rail-group-title.is-group-dragging {
+  opacity: 0.45;
+}
+
+.rail-group-title.is-group-drag-over {
+  background: var(--accent-primary-soft);
+  box-shadow: inset 0 2px 0 var(--accent-primary);
 }
 
 @media (max-width: 960px) {

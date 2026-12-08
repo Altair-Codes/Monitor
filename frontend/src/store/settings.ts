@@ -125,7 +125,10 @@ export const useSettingsStore = defineStore('settings', {
             () => {
               this.resolvedTheme = applyThemeToDOM('system')
             },
-            { animate: prevResolved !== nextResolved }
+            {
+              animate: prevResolved !== nextResolved,
+              direction: nextResolved === 'dark' ? 'to-dark' : 'to-light'
+            }
           )
         }
       }
@@ -144,7 +147,10 @@ export const useSettingsStore = defineStore('settings', {
         () => {
           this.resolvedTheme = applyThemeToDOM(mode)
         },
-        { animate: prevResolved !== nextResolved }
+        {
+          animate: prevResolved !== nextResolved,
+          direction: nextResolved === 'dark' ? 'to-dark' : 'to-light'
+        }
       )
       this.persist()
     },
