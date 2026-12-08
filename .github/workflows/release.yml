@@ -231,6 +231,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -239,7 +241,7 @@ jobs:
 
       - name: Prepare release files and manifest.json
         run: |
-          mkdir -p dist-release
+          mkdir -p dist-release /tmp/release-meta
           cp release-assets/frontend-artifacts/frontend-dist.tar.gz dist-release/
           cp release-assets/macos-artifacts/monitor-core-darwin-arm64 dist-release/
           cp release-assets/macos-artifacts/monitor-core-darwin-amd64 dist-release/
@@ -253,6 +255,14 @@ jobs:
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export TAG VERSION BASE_URL PUBLISHED_AT
+
+          python3 scripts/generate_release_notes.py \
+            --tag "$TAG" \
+            --changelog CHANGELOG.md \
+            --limit 6 \
+            --out-notes /tmp/release-meta/release_notes.txt \
+            --out-recent-json /tmp/release-meta/recent_releases.json \
+            --out-github-body /tmp/release-meta/RELEASE_BODY.md
 
           python3 -c '
           import hashlib, json, os
@@ -277,10 +287,13 @@ jobs:
                   "sha256": hashlib.sha256(data).hexdigest(),
                   "size": len(data),
               }
+          release_notes = Path("/tmp/release-meta/release_notes.txt").read_text(encoding="utf-8").strip()
+          recent_releases = json.loads(Path("/tmp/release-meta/recent_releases.json").read_text(encoding="utf-8"))
           manifest = {
               "version": version,
               "frontendVersion": version,
-              "releaseNotes": f"Multi-Server Monitor {tag} 自动构建发布（包含 macOS DMG、Windows 图形安装向导与双轨热更新包）",
+              "releaseNotes": release_notes,
+              "recentReleases": recent_releases,
               "publishedAt": published_at,
               "assets": assets,
           }
@@ -295,11 +308,6 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: Multi-Server Monitor ${{ github.event.inputs.tag || github.ref_name }}
-          body: |
-            ### 下载说明
-            - **macOS (Apple Silicon / Intel 通用版)**：下载 `Monitor-macos.dmg`，拖入「应用程序」即可使用。
-            - **Windows (x64 图形安装向导 · 推荐)**：下载 **`Monitor-Setup-windows-amd64.exe`**，双击按向导完成安装，自动创建桌面快捷方式且全程无黑窗口。
-            - **Windows (x64 绿色便携版)**：下载 `Monitor-windows-amd64.zip`，解压后双击其中的 `Monitor.exe` 即可打开原生图形界面。
-            - **以下为应用内热更新专用内部文件（无需手动下载）**：`frontend-dist.tar.gz`、`manifest.json`、`monitor-core-*`。
+          body_path: /tmp/release-meta/RELEASE_BODY.md
           generate_release_notes: true
           files: dist-release/*

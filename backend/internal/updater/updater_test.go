@@ -472,3 +472,30 @@ func TestFetchManifestRetriesOnEOF(t *testing.T) {
 		t.Fatalf("unexpected manifest/attempts: version=%q attempts=%d", m.Version, attempts.Load())
 	}
 }
+
+func TestCheckUpdatePropagatesReleaseNotesAndRecentReleases(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(Manifest{
+			Version:         "2.1.0",
+			FrontendVersion: "2.1.0",
+			ReleaseNotes:    "### 新增功能\n- **版本公告**：支持升级公告展示",
+			RecentReleases: []ReleaseEntry{
+				{Version: "2.1.0", Date: "2026-12-08", Notes: "### 新增功能\n- 版本 2.1.0 更新"},
+				{Version: "2.0.0", Date: "2026-12-07", Notes: "### 优化\n- 版本 2.0.0 更新"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(t.TempDir(), "", srv.URL+"/manifest.json", nil)
+	res, err := mgr.CheckUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("CheckUpdate failed: %v", err)
+	}
+	if res.ReleaseNotes != "### 新增功能\n- **版本公告**：支持升级公告展示" {
+		t.Fatalf("unexpected ReleaseNotes: %q", res.ReleaseNotes)
+	}
+	if len(res.RecentReleases) != 2 || res.RecentReleases[0].Version != "2.1.0" || res.RecentReleases[1].Version != "2.0.0" {
+		t.Fatalf("unexpected RecentReleases: %+v", res.RecentReleases)
+	}
+}

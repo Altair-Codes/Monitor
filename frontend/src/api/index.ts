@@ -604,6 +604,12 @@ export interface UpdateAssetInfo {
   size: number
 }
 
+export interface UpdateReleaseEntry {
+  version: string
+  date?: string
+  notes: string
+}
+
 export interface UpdateCheckResult {
   currentVersion: string
   currentFrontendVersion: string
@@ -612,6 +618,7 @@ export interface UpdateCheckResult {
   hasCoreUpdate: boolean
   hasFrontendUpdate: boolean
   releaseNotes: string
+  recentReleases?: UpdateReleaseEntry[]
   publishedAt: string
   platform: string
   coreAsset?: UpdateAssetInfo

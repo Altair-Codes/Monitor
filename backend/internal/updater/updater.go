@@ -36,10 +36,18 @@ type AssetInfo struct {
 	Size   int64  `json:"size"`
 }
 
+// ReleaseEntry 描述单个版本的升级公告条目（供跨版本更新展示历史摘要）
+type ReleaseEntry struct {
+	Version string `json:"version"`
+	Date    string `json:"date,omitempty"`
+	Notes   string `json:"notes"`
+}
+
 type Manifest struct {
 	Version         string               `json:"version"`
 	FrontendVersion string               `json:"frontendVersion"`
 	ReleaseNotes    string               `json:"releaseNotes"`
+	RecentReleases  []ReleaseEntry       `json:"recentReleases,omitempty"`
 	PublishedAt     string               `json:"publishedAt"`
 	Assets          map[string]AssetInfo `json:"assets"`
 }
@@ -60,17 +68,18 @@ type UpdateInfo struct {
 }
 
 type CheckResult struct {
-	CurrentVersion         string     `json:"currentVersion"`
-	CurrentFrontendVersion string     `json:"currentFrontendVersion"`
-	LatestVersion          string     `json:"latestVersion"`
-	LatestFrontendVersion  string     `json:"latestFrontendVersion"`
-	HasCoreUpdate          bool       `json:"hasCoreUpdate"`
-	HasFrontendUpdate      bool       `json:"hasFrontendUpdate"`
-	ReleaseNotes           string     `json:"releaseNotes"`
-	PublishedAt            string     `json:"publishedAt"`
-	Platform               string     `json:"platform"`
-	CoreAsset              *AssetInfo `json:"coreAsset,omitempty"`
-	FrontendAsset          *AssetInfo `json:"frontendAsset,omitempty"`
+	CurrentVersion         string         `json:"currentVersion"`
+	CurrentFrontendVersion string         `json:"currentFrontendVersion"`
+	LatestVersion          string         `json:"latestVersion"`
+	LatestFrontendVersion  string         `json:"latestFrontendVersion"`
+	HasCoreUpdate          bool           `json:"hasCoreUpdate"`
+	HasFrontendUpdate      bool           `json:"hasFrontendUpdate"`
+	ReleaseNotes           string         `json:"releaseNotes"`
+	RecentReleases         []ReleaseEntry `json:"recentReleases,omitempty"`
+	PublishedAt            string         `json:"publishedAt"`
+	Platform               string         `json:"platform"`
+	CoreAsset              *AssetInfo     `json:"coreAsset,omitempty"`
+	FrontendAsset          *AssetInfo     `json:"frontendAsset,omitempty"`
 }
 
 type ApplyResult struct {
@@ -397,6 +406,7 @@ func (m *Manager) CheckUpdate(ctx context.Context) (*CheckResult, error) {
 		LatestVersion:          manifest.Version,
 		LatestFrontendVersion:  manifest.FrontendVersion,
 		ReleaseNotes:           manifest.ReleaseNotes,
+		RecentReleases:         manifest.RecentReleases,
 		PublishedAt:            manifest.PublishedAt,
 		Platform:               platform,
 	}
