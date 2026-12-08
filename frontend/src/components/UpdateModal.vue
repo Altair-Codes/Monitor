@@ -26,6 +26,25 @@
         </div>
       </div>
 
+      <!-- Windows 桌面外壳版本落后提示（热更新无法替换 Monitor.exe） -->
+      <div v-if="winShellOutdatedText" class="inline-alert inline-alert-warn">
+        <AppIcon name="warning" :size="16" />
+        <div class="alert-text">
+          <div class="alert-title">Windows 桌面外壳需安装包覆盖升级</div>
+          <div class="alert-desc">
+            {{ winShellOutdatedText }}
+            <a
+              class="shell-dl-link"
+              href="https://github.com/Altair-Codes/Monitor/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              前往 Releases 下载 Monitor-Setup-windows-amd64.exe
+            </a>
+          </div>
+        </div>
+      </div>
+
       <!-- 检查状态提示区 -->
       <div v-if="checkError" class="inline-alert inline-alert-error">
         <AppIcon name="warning" :size="16" />
@@ -169,6 +188,23 @@ const compareSemver = (a?: string, b?: string) => {
 
 const hasAnyUpdate = computed(() => {
   return Boolean(checkResult.value?.hasCoreUpdate || checkResult.value?.hasFrontendUpdate)
+})
+
+const winShellOutdatedText = computed(() => {
+  if (typeof window === 'undefined') return ''
+  const desktop = (window as unknown as {
+    __MONITOR_DESKTOP__?: { platform?: string; shellVersion?: string; hasCustomTitlebar?: boolean }
+  }).__MONITOR_DESKTOP__
+  if (desktop?.platform !== 'windows') return ''
+  const coreVer = info.value?.version || ''
+  const shellVer = (desktop.shellVersion || '').trim()
+  if (!shellVer || shellVer === 'dev' || !desktop.hasCustomTitlebar) {
+    return '当前 Monitor.exe 为旧版桌面外壳（热更新仅更新前端与核心服务），请运行最新版安装程序同步一体化深色顶栏。'
+  }
+  if (coreVer && compareSemver(shellVer, coreVer) < 0) {
+    return `当前桌面外壳版本 v${normalizeVersion(shellVer)} 低于核心版本 v${normalizeVersion(coreVer)}，热更新不会替换 Monitor.exe，建议重新运行安装程序。`
+  }
+  return ''
 })
 
 const hasSeparateFrontendPatch = computed(() => {
@@ -383,6 +419,20 @@ watch(
   background: var(--status-danger-bg);
   color: var(--status-danger);
   border: 1px solid var(--status-danger-border);
+}
+
+.inline-alert-warn {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  border: 1px solid var(--status-warn-border);
+}
+
+.shell-dl-link {
+  display: inline-block;
+  margin-left: 6px;
+  color: var(--accent-primary);
+  font-weight: 600;
+  text-decoration: underline;
 }
 
 .alert-title {

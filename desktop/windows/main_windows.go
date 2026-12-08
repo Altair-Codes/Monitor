@@ -29,6 +29,9 @@ const (
 	exitCodeRestartForUpdate = 42
 )
 
+// shellVersion 构建时通过 -ldflags "-X main.shellVersion=x.y.z" 注入
+var shellVersion = "dev"
+
 type coreRunner struct {
 	mu                sync.Mutex
 	cmd               *exec.Cmd

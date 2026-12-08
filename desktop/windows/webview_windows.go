@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -137,10 +139,18 @@ func buildDesktopSplashHTML(initialDark bool) string {
 </html>`
 }
 
-const windowsDesktopInitScript = `
+const windowsDesktopInitScriptTemplate = `
 (function() {
   var pending = new Map();
   var seq = 1;
+  window.__monitorWinMaximized = false;
+  window.__monitorSetWindowMaximized = function(maxFlag) {
+    var next = Boolean(maxFlag);
+    window.__monitorWinMaximized = next;
+    try {
+      window.dispatchEvent(new CustomEvent('monitor-window-state', { detail: { maximized: next } }));
+    } catch (e) {}
+  };
   window.__monitorResolveNative = function(reqId, ok, rawJson) {
     var entry = pending.get(reqId);
     if (!entry) return;
@@ -167,18 +177,71 @@ const windowsDesktopInitScript = `
   }
   window.__MONITOR_DESKTOP__ = {
     platform: 'windows',
+    shellVersion: __SHELL_VERSION__,
     hasNativeDialog: true,
+    hasCustomTitlebar: true,
     pickSavePath: function(opts) { return invokeNative('pickSavePath', opts || {}); },
     pickDirectory: function(opts) { return invokeNative('pickDirectory', opts || {}); },
     revealInFinder: function(path) { return invokeNative('revealInFinder', { path: path || '' }); },
     setAppearance: function(mode, resolved) { return invokeNative('setAppearance', { mode: mode || 'system', resolved: resolved || '' }); },
     getMemoryStats: function() { return invokeNative('getMemoryStats', {}); },
-    trimMemory: function() { return invokeNative('trimMemory', {}); }
+    trimMemory: function() { return invokeNative('trimMemory', {}); },
+    startDrag: function() { return invokeNative('startDrag', {}); },
+    startResize: function(hitTest) { return invokeNative('startResize', { hitTest: hitTest || 0 }); },
+    minimizeWindow: function() { return invokeNative('minimizeWindow', {}); },
+    toggleMaximize: function() { return invokeNative('toggleMaximize', {}); },
+    closeWindow: function() { return invokeNative('closeWindow', {}); },
+    getWindowState: function() { return invokeNative('getWindowState', {}); }
   };
 })();
 if (document.documentElement) {
   document.documentElement.dataset.platform = 'windows';
+  document.documentElement.dataset.customTitlebar = 'true';
 }
+(function() {
+  var EDGE = 6;
+  function detectResizeHit(e) {
+    if (window.__monitorWinMaximized) return null;
+    var target = e.target;
+    if (target && target.closest && target.closest('.win-titlebar-controls')) return null;
+    var w = window.innerWidth || 0;
+    var h = window.innerHeight || 0;
+    var x = e.clientX;
+    var y = e.clientY;
+    var left = x <= EDGE;
+    var right = x >= w - EDGE;
+    var top = y <= EDGE;
+    var bottom = y >= h - EDGE;
+    if (top && left) return { ht: 13, cursor: 'nwse-resize' };
+    if (top && right) return { ht: 14, cursor: 'nesw-resize' };
+    if (bottom && left) return { ht: 16, cursor: 'nesw-resize' };
+    if (bottom && right) return { ht: 17, cursor: 'nwse-resize' };
+    if (left) return { ht: 10, cursor: 'ew-resize' };
+    if (right) return { ht: 11, cursor: 'ew-resize' };
+    if (top) return { ht: 12, cursor: 'ns-resize' };
+    if (bottom) return { ht: 15, cursor: 'ns-resize' };
+    return null;
+  }
+  var lastCursor = '';
+  document.addEventListener('mousemove', function(e) {
+    var hit = detectResizeHit(e);
+    var next = hit ? hit.cursor : '';
+    if (next !== lastCursor && document.documentElement) {
+      document.documentElement.style.cursor = next;
+      lastCursor = next;
+    }
+  }, true);
+  document.addEventListener('mousedown', function(e) {
+    if (e.button !== 0) return;
+    var hit = detectResizeHit(e);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (window.__MONITOR_DESKTOP__ && typeof window.__MONITOR_DESKTOP__.startResize === 'function') {
+      window.__MONITOR_DESKTOP__.startResize(hit.ht);
+    }
+  }, true);
+})();
 document.addEventListener('contextmenu', function (e) {
   var target = e.target;
   if (!target) {
@@ -196,6 +259,11 @@ document.addEventListener('contextmenu', function (e) {
 });
 `
 
+func buildWindowsDesktopInitScript() string {
+	verJSON, _ := json.Marshal(strings.TrimPrefix(strings.TrimSpace(shellVersion), "v"))
+	return strings.ReplaceAll(windowsDesktopInitScriptTemplate, "__SHELL_VERSION__", string(verJSON))
+}
+
 type winNativeInvokePayload struct {
 	SuggestedName string `json:"suggestedName"`
 	InitialDir    string `json:"initialDir"`
@@ -203,6 +271,7 @@ type winNativeInvokePayload struct {
 	Path          string `json:"path"`
 	Mode          string `json:"mode"`
 	Resolved      string `json:"resolved"`
+	HitTest       int    `json:"hitTest"`
 }
 
 func bindWindowsNativeBridge(w webview2.WebView, dataDir string) {
@@ -211,8 +280,9 @@ func bindWindowsNativeBridge(w webview2.WebView, dataDir string) {
 		var payload winNativeInvokePayload
 		_ = json.Unmarshal([]byte(payloadJSON), &payload)
 
-		// 非阻塞视觉属性直接调度至 Win32 UI 线程执行并返回
-		if action == "setAppearance" {
+		// 窗口视觉属性与原生拖放/缩放/最小化/关闭直接调度至 Win32 UI 线程执行
+		switch action {
+		case "setAppearance":
 			dark := resolveWindowsDarkMode(payload.Mode, payload.Resolved)
 			saveWindowsAppearance(dataDir, payload.Mode, payload.Resolved, dark)
 			dataBytes, _ := json.Marshal(map[string]any{"ok": true, "dark": dark})
@@ -221,6 +291,59 @@ func bindWindowsNativeBridge(w webview2.WebView, dataDir string) {
 			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, true, %s);", string(reqArg), string(payloadArg))
 			w.Dispatch(func() {
 				applyNativeWindowAppearance(hwnd, dark)
+				w.Eval(script)
+			})
+			return
+		case "startDrag":
+			reqArg, _ := json.Marshal(reqID)
+			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, true, '{\"ok\":true}');", string(reqArg))
+			w.Dispatch(func() {
+				startNativeWindowDrag(hwnd)
+				w.Eval(script)
+			})
+			return
+		case "startResize":
+			hitTest := payload.HitTest
+			reqArg, _ := json.Marshal(reqID)
+			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, true, '{\"ok\":true}');", string(reqArg))
+			w.Dispatch(func() {
+				startNativeWindowResize(hwnd, hitTest)
+				w.Eval(script)
+			})
+			return
+		case "minimizeWindow":
+			reqArg, _ := json.Marshal(reqID)
+			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, true, '{\"ok\":true}');", string(reqArg))
+			w.Dispatch(func() {
+				minimizeNativeWindow(hwnd)
+				w.Eval(script)
+			})
+			return
+		case "toggleMaximize":
+			reqArg, _ := json.Marshal(reqID)
+			w.Dispatch(func() {
+				maxNow := toggleMaximizeNativeWindow(hwnd)
+				dataBytes, _ := json.Marshal(map[string]any{"ok": true, "maximized": maxNow})
+				payloadArg, _ := json.Marshal(string(dataBytes))
+				script := fmt.Sprintf("window.__monitorSetWindowMaximized && window.__monitorSetWindowMaximized(%t); window.__monitorResolveNative && window.__monitorResolveNative(%s, true, %s);", maxNow, string(reqArg), string(payloadArg))
+				w.Eval(script)
+			})
+			return
+		case "closeWindow":
+			reqArg, _ := json.Marshal(reqID)
+			script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, true, '{\"ok\":true}');", string(reqArg))
+			w.Dispatch(func() {
+				w.Eval(script)
+				closeNativeWindow(hwnd)
+			})
+			return
+		case "getWindowState":
+			reqArg, _ := json.Marshal(reqID)
+			w.Dispatch(func() {
+				maxNow := isWindowZoomed(hwnd)
+				dataBytes, _ := json.Marshal(map[string]any{"maximized": maxNow, "shellVersion": strings.TrimPrefix(strings.TrimSpace(shellVersion), "v")})
+				payloadArg, _ := json.Marshal(string(dataBytes))
+				script := fmt.Sprintf("window.__monitorSetWindowMaximized && window.__monitorSetWindowMaximized(%t); window.__monitorResolveNative && window.__monitorResolveNative(%s, true, %s);", maxNow, string(reqArg), string(payloadArg))
 				w.Eval(script)
 			})
 			return
@@ -288,19 +411,30 @@ func openDesktopWindow(url string, initialReady bool, port int, onReady func(web
 	defer w.Destroy()
 
 	hwnd := uintptr(w.Window())
+	var bridgeReady atomic.Bool
+	installCustomFrameSubclass(hwnd, func(maximized bool) {
+		if !bridgeReady.Load() {
+			return
+		}
+		script := fmt.Sprintf("window.__monitorSetWindowMaximized && window.__monitorSetWindowMaximized(%t);", maximized)
+		w.Dispatch(func() {
+			w.Eval(script)
+		})
+	})
 	applyNativeWindowStyle(hwnd, resolveIconPath(), initialDark)
 
 	w.SetSize(1280, 820, webview2.HintNone)
 	w.SetSize(980, 640, webview2.HintMin)
 	bindWindowsNativeBridge(w, dataDir)
-	w.Init(windowsDesktopInitScript)
+	w.Init(buildWindowsDesktopInitScript())
+	bridgeReady.Store(true)
 	if initialReady {
 		w.Navigate(url)
 	} else {
 		w.SetHtml(buildDesktopSplashHTML(initialDark))
 	}
 
-	// 进入消息循环后再次刷新非客户区外观，确保 Windows 10 DWM 标题栏彻底切换深浅色
+	// 进入消息循环后再次刷新非客户区外观，确保 Windows 10/11 无边框边框色与阴影就绪
 	w.Dispatch(func() {
 		applyNativeWindowAppearance(hwnd, initialDark)
 	})

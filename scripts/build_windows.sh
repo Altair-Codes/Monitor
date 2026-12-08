@@ -31,7 +31,7 @@ echo "=========================================================="
 echo " 3. 交叉编译 Windows 原生桌面壳 (Monitor.exe)..."
 echo "=========================================================="
 cd "$DIR/desktop/windows"
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w" -o "$OUT_DIR/Monitor.exe" .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui -s -w -X main.shellVersion=${VERSION}" -o "$OUT_DIR/Monitor.exe" .
 cp "$DIR/desktop/assets/AppIcon.ico" "$OUT_DIR/AppIcon.ico"
 
 echo "=========================================================="

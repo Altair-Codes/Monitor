@@ -181,7 +181,7 @@ jobs:
           & $RSRC_EXE -manifest desktop/windows/Monitor.exe.manifest -ico desktop/assets/AppIcon.ico -arch amd64 -o desktop/windows/rsrc_windows_amd64.syso
 
           Push-Location desktop/windows
-          go build -ldflags="-H=windowsgui -s -w" -o ../../win-pkg/Monitor.exe .
+          go build -ldflags="-H=windowsgui -s -w -X main.shellVersion=$VERSION" -o ../../win-pkg/Monitor.exe .
           Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_amd64.syso
           Pop-Location
 

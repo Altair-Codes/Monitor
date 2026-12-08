@@ -65,10 +65,15 @@
 
   /* 桌面平台顶部安全区（macOS 预留交通灯 88px，Windows / 浏览器紧凑 20px） */
   --topbar-padding-left: 20px;
+  --topbar-padding-right: 24px;
 }
 
 :root[data-platform="macos"] {
   --topbar-padding-left: 88px;
+}
+
+:root[data-custom-titlebar="true"] {
+  --topbar-padding-right: 0px;
 }
 
 /* Apple Sequoia 夜晚深色工作台（自动匹配 Element Plus html.dark） */

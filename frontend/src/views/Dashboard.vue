@@ -57,6 +57,7 @@
         <el-button class="apple-btn" :icon="Refresh" :loading="refreshing" @click="refreshAll">
           刷新
         </el-button>
+        <DesktopWindowControls />
       </div>
     </header>
 
@@ -1050,8 +1051,10 @@ import UpdateModal from '../components/UpdateModal.vue'
 import ImportExportModal from '../components/ImportExportModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
 import ThemeModeSwitch from '../components/ThemeModeSwitch.vue'
+import DesktopWindowControls from '../components/DesktopWindowControls.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { reorderSubsetIds, reorderGroupSections } from '../utils/reorder'
+import { handleDesktopHeaderMouseDown, handleDesktopHeaderDblClick } from '../utils/desktopWindow'
 
 const router = useRouter()
 const serverStore = useServerStore()
@@ -1420,23 +1423,8 @@ const getMetricTextColor = (val: number) => {
   return 'var(--status-ok)'
 }
 
-const handleHeaderMouseDown = (e: MouseEvent) => {
-  if ((e.target as HTMLElement).closest('button, .el-button, input, select, .el-select, a, .clickable, .el-tag, .el-dropdown')) {
-    return
-  }
-  if ((window as any).webkit?.messageHandlers?.windowDragHandler) {
-    ;(window as any).webkit.messageHandlers.windowDragHandler.postMessage('drag')
-  }
-}
-
-const handleHeaderDblClick = (e: MouseEvent) => {
-  if ((e.target as HTMLElement).closest('button, .el-button, input, select, .el-select, a, .clickable, .el-tag, .el-dropdown')) {
-    return
-  }
-  if ((window as any).webkit?.messageHandlers?.windowZoomHandler) {
-    ;(window as any).webkit.messageHandlers.windowZoomHandler.postMessage('zoom')
-  }
-}
+const handleHeaderMouseDown = handleDesktopHeaderMouseDown
+const handleHeaderDblClick = handleDesktopHeaderDblClick
 
 const loadData = async () => {
   loading.value = true
@@ -1650,7 +1638,7 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
   border-bottom: 1px solid var(--border-hairline);
-  padding: 0 24px 0 var(--topbar-padding-left, 20px);
+  padding: 0 var(--topbar-padding-right, 24px) 0 var(--topbar-padding-left, 20px);
   user-select: none;
   gap: 12px;
 }
@@ -2730,7 +2718,7 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1380px) {
   .apple-topbar {
-    padding: 0 16px 0 var(--topbar-padding-left, 16px);
+    padding: 0 var(--topbar-padding-right, 16px) 0 var(--topbar-padding-left, 16px);
     gap: 8px;
   }
   .network-detail {

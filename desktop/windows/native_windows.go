@@ -37,17 +37,29 @@ var (
 	procSetProcessDPIAware            = user32DLL.NewProc("SetProcessDPIAware")
 	procFindWindowW                   = user32DLL.NewProc("FindWindowW")
 	procShowWindow                    = user32DLL.NewProc("ShowWindow")
+	procIsZoomed                      = user32DLL.NewProc("IsZoomed")
 	procSetForegroundWindow           = user32DLL.NewProc("SetForegroundWindow")
 	procGetForegroundWindow           = user32DLL.NewProc("GetForegroundWindow")
 	procGetActiveWindow               = user32DLL.NewProc("GetActiveWindow")
+	procGetWindowRect                 = user32DLL.NewProc("GetWindowRect")
+	procGetCursorPos                  = user32DLL.NewProc("GetCursorPos")
+	procReleaseCapture                = user32DLL.NewProc("ReleaseCapture")
+	procGetSystemMetrics              = user32DLL.NewProc("GetSystemMetrics")
+	procGetAsyncKeyState              = user32DLL.NewProc("GetAsyncKeyState")
 	procLoadImageW                    = user32DLL.NewProc("LoadImageW")
 	procSendMessageW                  = user32DLL.NewProc("SendMessageW")
+	procPostMessageW                  = user32DLL.NewProc("PostMessageW")
 	procMessageBoxW                   = user32DLL.NewProc("MessageBoxW")
 	procSetWindowPos                  = user32DLL.NewProc("SetWindowPos")
 	procRedrawWindow                  = user32DLL.NewProc("RedrawWindow")
 	procSetClassLongPtrW              = user32DLL.NewProc("SetClassLongPtrW")
+	procSetWindowLongPtrW             = user32DLL.NewProc("SetWindowLongPtrW")
+	procCallWindowProcW               = user32DLL.NewProc("CallWindowProcW")
+	procMonitorFromWindow             = user32DLL.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW               = user32DLL.NewProc("GetMonitorInfoW")
 	procSetPropW                      = user32DLL.NewProc("SetPropW")
 	procDwmSetWindowAttribute         = dwmapiDLL.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea  = dwmapiDLL.NewProc("DwmExtendFrameIntoClientArea")
 	procDwmFlush                      = dwmapiDLL.NewProc("DwmFlush")
 	procRegOpenKeyExW                 = advapi32DLL.NewProc("RegOpenKeyExW")
 	procRegQueryValueExW              = advapi32DLL.NewProc("RegQueryValueExW")
@@ -62,10 +74,45 @@ var (
 	procSetPreferredAppMode uintptr
 	procFlushMenuThemes     uintptr
 
-	winBrushMu     sync.Mutex
-	winClassBrush  uintptr
-	winCorePID     atomic.Uint32
+	winBrushMu         sync.Mutex
+	winClassBrush      uintptr
+	winCorePID         atomic.Uint32
+	winSubclassMu      sync.Mutex
+	winPrevWndProc     uintptr
+	winCustomCallback  uintptr
+	winMaxStateHandler func(bool)
 )
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type winPoint struct {
+	X int32
+	Y int32
+}
+
+type winNCCalcSizeParams struct {
+	Rgrc  [3]winRect
+	Lppos uintptr
+}
+
+type winMonitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+}
+
+type winMargins struct {
+	CxLeftWidth    int32
+	CxRightWidth   int32
+	CyTopHeight    int32
+	CyBottomHeight int32
+}
 
 type winProcessMemoryCountersEx struct {
 	CB                         uint32
@@ -89,20 +136,48 @@ const (
 const (
 	errorAlreadyExists = 183
 
-	swRestore = 9
+	swMinimize = 6
+	swMaximize = 3
+	swRestore  = 9
 
 	imageIcon       = 1
 	lrLoadFromFile  = 0x00000010
 	lrDefaultSize   = 0x00000040
+	wmSize          = 0x0005
+	wmClose         = 0x0010
 	wmSetIcon       = 0x0080
+	wmNCCalcSize    = 0x0083
+	wmNCHitTest     = 0x0084
+	wmNCPaint       = 0x0085
 	wmNCActivate    = 0x0086
+	wmNCLButtonDown = 0x00A1
 	iconSmall       = 0
 	iconBig         = 1
 	mbOK            = 0x00000000
 	mbIconError     = 0x00000010
 
+	htCaption     = 2
+	htLeft        = 10
+	htRight       = 11
+	htTop         = 12
+	htTopLeft     = 13
+	htTopRight    = 14
+	htBottom      = 15
+	htBottomLeft  = 16
+	htBottomRight = 17
+
+	sizeRestored  = 0
+	sizeMaximized = 2
+	smSwapButton  = 23
+	vkLButton     = 0x01
+	vkRButton     = 0x02
+
+	monitorDefaultToNearest = 2
+
 	dwmwaUseImmersiveDarkModeLegacy = 19
 	dwmwaUseImmersiveDarkMode       = 20
+	dwmwaWindowCornerPreference     = 33
+	dwmwcpRound                     = 2
 	dwmwaBorderColor                = 34
 	dwmwaCaptionColor               = 35
 	dwmwaTextColor                  = 36
@@ -418,10 +493,18 @@ func applyNativeWindowAppearance(hwnd uintptr, dark bool) {
 			}
 		}
 		if build == 0 || build >= 22000 {
+			cornerPref := uint32(dwmwcpRound)
+			_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
 			hrCaption, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&captionColor)), unsafe.Sizeof(captionColor))
 			_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaTextColor, uintptr(unsafe.Pointer(&textColor)), unsafe.Sizeof(textColor))
 			_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderColor)), unsafe.Sizeof(borderColor))
 		}
+	}
+
+	// 2.5 扩展 1px 底部 DWM 阴影边界以保留无边框窗口的原生阴影与边框层次
+	if procDwmExtendFrameIntoClientArea.Find() == nil {
+		margins := winMargins{CyBottomHeight: 1}
+		_, _, _ = procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
 	}
 
 	// 3. 同步窗口类背景画刷，避免缩放/加载瞬间底色白闪
@@ -460,7 +543,211 @@ func applyNativeWindowAppearance(hwnd uintptr, dark bool) {
 		_, _, _ = procDwmFlush.Call()
 	}
 
-	log.Printf("已应用 Windows 标题栏外观: dark=%v win=%d.%d.%d hrDark=0x%x hrCaption=0x%x", dark, major, minor, build, hrDark, hrCaption)
+	log.Printf("已应用 Windows 一体化标题栏外观: dark=%v win=%d.%d.%d hrDark=0x%x hrCaption=0x%x", dark, major, minor, build, hrDark, hrCaption)
+}
+
+func isWindowZoomed(hwnd uintptr) bool {
+	if hwnd == 0 || procIsZoomed.Find() != nil {
+		return false
+	}
+	r1, _, _ := procIsZoomed.Call(hwnd)
+	return r1 != 0
+}
+
+func getMonitorWorkRect(hwnd uintptr) (winRect, bool) {
+	if hwnd == 0 || procMonitorFromWindow.Find() != nil || procGetMonitorInfoW.Find() != nil {
+		return winRect{}, false
+	}
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if hMon == 0 {
+		return winRect{}, false
+	}
+	var mi winMonitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	r1, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+	if r1 == 0 {
+		return winRect{}, false
+	}
+	work := mi.RcWork
+	// 自动隐藏任务栏场景预留 1px 触发边缘
+	if work == mi.RcMonitor && work.Bottom > work.Top+1 {
+		work.Bottom--
+	}
+	return work, true
+}
+
+func winCustomFrameWndProc(hwnd, msg, wp, lp uintptr) uintptr {
+	switch msg {
+	case wmNCCalcSize:
+		if wp != 0 && lp != 0 {
+			if isWindowZoomed(hwnd) {
+				if work, ok := getMonitorWorkRect(hwnd); ok {
+					params := *(**winNCCalcSizeParams)(unsafe.Pointer(&lp))
+					params.Rgrc[0] = work
+				}
+			}
+			return 0
+		}
+	case wmNCActivate:
+		// 阻止 DefWindowProc 在无标题栏窗口切换焦点时闪绘旧式浅色边框
+		return 1
+	case wmNCPaint:
+		return 0
+	case wmNCHitTest:
+		if !isWindowZoomed(hwnd) && procGetWindowRect.Find() == nil {
+			var wr winRect
+			r1, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+			if r1 != 0 {
+				x := int32(int16(lp & 0xFFFF))
+				y := int32(int16((lp >> 16) & 0xFFFF))
+				const edge = int32(6)
+				onLeft := x >= wr.Left && x < wr.Left+edge
+				onRight := x <= wr.Right && x > wr.Right-edge
+				onTop := y >= wr.Top && y < wr.Top+edge
+				onBottom := y <= wr.Bottom && y > wr.Bottom-edge
+				switch {
+				case onTop && onLeft:
+					return htTopLeft
+				case onTop && onRight:
+					return htTopRight
+				case onBottom && onLeft:
+					return htBottomLeft
+				case onBottom && onRight:
+					return htBottomRight
+				case onLeft:
+					return htLeft
+				case onRight:
+					return htRight
+				case onTop:
+					return htTop
+				case onBottom:
+					return htBottom
+				}
+			}
+		}
+	case wmSize:
+		winSubclassMu.Lock()
+		prev := winPrevWndProc
+		handler := winMaxStateHandler
+		winSubclassMu.Unlock()
+		var ret uintptr
+		if prev != 0 && procCallWindowProcW.Find() == nil {
+			ret, _, _ = procCallWindowProcW.Call(prev, hwnd, msg, wp, lp)
+		}
+		if handler != nil && (wp == sizeMaximized || wp == sizeRestored) {
+			handler(wp == sizeMaximized)
+		}
+		return ret
+	}
+
+	winSubclassMu.Lock()
+	prev := winPrevWndProc
+	winSubclassMu.Unlock()
+	if prev != 0 && procCallWindowProcW.Find() == nil {
+		ret, _, _ := procCallWindowProcW.Call(prev, hwnd, msg, wp, lp)
+		return ret
+	}
+	return 0
+}
+
+// installCustomFrameSubclass 挂载无边框一体化窗口消息子类，消除系统白色标题栏并保留原生缩放/贴靠能力
+func installCustomFrameSubclass(hwnd uintptr, onMaximizedChange func(bool)) {
+	if hwnd == 0 || procSetWindowLongPtrW.Find() != nil || procCallWindowProcW.Find() != nil {
+		return
+	}
+	winSubclassMu.Lock()
+	winMaxStateHandler = onMaximizedChange
+	if winCustomCallback == 0 {
+		winCustomCallback = syscall.NewCallback(winCustomFrameWndProc)
+	}
+	cb := winCustomCallback
+	winSubclassMu.Unlock()
+
+	gwlpWndProc := ^uintptr(3) // -4
+	prev, _, _ := procSetWindowLongPtrW.Call(hwnd, gwlpWndProc, cb)
+	if prev != 0 {
+		winSubclassMu.Lock()
+		winPrevWndProc = prev
+		winSubclassMu.Unlock()
+	}
+	if procSetWindowPos.Find() == nil {
+		_, _, _ = procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	}
+}
+
+func isPrimaryMouseButtonDown() bool {
+	if procGetAsyncKeyState.Find() != nil {
+		return true
+	}
+	vk := uintptr(vkLButton)
+	if procGetSystemMetrics.Find() == nil {
+		swapped, _, _ := procGetSystemMetrics.Call(smSwapButton)
+		if swapped != 0 {
+			vk = uintptr(vkRButton)
+		}
+	}
+	state, _, _ := procGetAsyncKeyState.Call(vk)
+	return (uint16(state) & 0x8000) != 0
+}
+
+func cursorScreenLParam() uintptr {
+	if procGetCursorPos.Find() != nil {
+		return 0
+	}
+	var pt winPoint
+	r1, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if r1 == 0 {
+		return 0
+	}
+	return uintptr(uint16(int16(pt.X))) | (uintptr(uint16(int16(pt.Y))) << 16)
+}
+
+func startNativeWindowDrag(hwnd uintptr) {
+	if hwnd == 0 || !isPrimaryMouseButtonDown() {
+		return
+	}
+	if procReleaseCapture.Find() == nil {
+		_, _, _ = procReleaseCapture.Call()
+	}
+	if procSendMessageW.Find() == nil {
+		_, _, _ = procSendMessageW.Call(hwnd, wmNCLButtonDown, htCaption, cursorScreenLParam())
+	}
+}
+
+func startNativeWindowResize(hwnd uintptr, hitTest int) {
+	if hwnd == 0 || hitTest < htLeft || hitTest > htBottomRight || isWindowZoomed(hwnd) || !isPrimaryMouseButtonDown() {
+		return
+	}
+	if procReleaseCapture.Find() == nil {
+		_, _, _ = procReleaseCapture.Call()
+	}
+	if procSendMessageW.Find() == nil {
+		_, _, _ = procSendMessageW.Call(hwnd, wmNCLButtonDown, uintptr(hitTest), cursorScreenLParam())
+	}
+}
+
+func minimizeNativeWindow(hwnd uintptr) {
+	if hwnd != 0 && procShowWindow.Find() == nil {
+		_, _, _ = procShowWindow.Call(hwnd, swMinimize)
+	}
+}
+
+func toggleMaximizeNativeWindow(hwnd uintptr) bool {
+	if hwnd == 0 || procShowWindow.Find() != nil {
+		return false
+	}
+	if isWindowZoomed(hwnd) {
+		_, _, _ = procShowWindow.Call(hwnd, swRestore)
+		return false
+	}
+	_, _, _ = procShowWindow.Call(hwnd, swMaximize)
+	return true
+}
+
+func closeNativeWindow(hwnd uintptr) {
+	if hwnd != 0 && procPostMessageW.Find() == nil {
+		_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
 }
 
 // applyNativeWindowStyle 初始化 Windows 10/11 原生标题栏外观并设置窗口与任务栏图标

@@ -25,6 +25,9 @@ const detectDesktopPlatform = (): 'macos' | 'windows' | 'web' => {
 
 if (typeof document !== 'undefined') {
   document.documentElement.dataset.platform = detectDesktopPlatform()
+  if ((window as any).__MONITOR_DESKTOP__?.hasCustomTitlebar) {
+    document.documentElement.dataset.customTitlebar = 'true'
+  }
 }
 </script>
 
