@@ -874,8 +874,32 @@ export const fetchAttachmentDirZipBlob = async (
   return { blob, filename, contentType }
 }
 
+export interface BatchDeleteFailureItem {
+  name: string
+  reason: string
+}
+
+export interface BatchDeleteFilesResult {
+  baseDir: string
+  deleted: string[]
+  missing?: string[]
+  failed?: BatchDeleteFailureItem[]
+}
+
 export const deleteServerPath = (id: string, path: string, confirmName: string) =>
   apiClient.post(`/api/servers/${id}/files/delete`, { path, confirmName })
+
+export const batchDeleteServerPaths = (
+  id: string,
+  baseDir: string,
+  names: string[],
+  confirmToken: string
+): Promise<{ message: string; data: BatchDeleteFilesResult }> =>
+  apiClient.post(`/api/servers/${id}/files/batch-delete`, {
+    baseDir,
+    names,
+    confirmToken
+  }) as unknown as Promise<{ message: string; data: BatchDeleteFilesResult }>
 
 // ---- 本机下载目录偏好与原生保存落盘 ----
 export interface LocalPreferencesStatus {

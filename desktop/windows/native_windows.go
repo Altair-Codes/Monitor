@@ -3,6 +3,8 @@
 package main
 
 import (
+	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 )
 
 var (
+	ntdllDLL    = syscall.NewLazyDLL("ntdll.dll")
 	kernel32DLL = syscall.NewLazyDLL("kernel32.dll")
 	user32DLL   = syscall.NewLazyDLL("user32.dll")
 	shcoreDLL   = syscall.NewLazyDLL("shcore.dll")
@@ -21,6 +24,7 @@ var (
 	gdi32DLL    = syscall.NewLazyDLL("gdi32.dll")
 	psapiDLL    = syscall.NewLazyDLL("psapi.dll")
 
+	procRtlGetNtVersionNumbers        = ntdllDLL.NewProc("RtlGetNtVersionNumbers")
 	procCreateMutexW                  = kernel32DLL.NewProc("CreateMutexW")
 	procCloseHandle                   = kernel32DLL.NewProc("CloseHandle")
 	procLoadLibraryW                  = kernel32DLL.NewProc("LoadLibraryW")
@@ -34,13 +38,17 @@ var (
 	procFindWindowW                   = user32DLL.NewProc("FindWindowW")
 	procShowWindow                    = user32DLL.NewProc("ShowWindow")
 	procSetForegroundWindow           = user32DLL.NewProc("SetForegroundWindow")
+	procGetForegroundWindow           = user32DLL.NewProc("GetForegroundWindow")
+	procGetActiveWindow               = user32DLL.NewProc("GetActiveWindow")
 	procLoadImageW                    = user32DLL.NewProc("LoadImageW")
 	procSendMessageW                  = user32DLL.NewProc("SendMessageW")
 	procMessageBoxW                   = user32DLL.NewProc("MessageBoxW")
 	procSetWindowPos                  = user32DLL.NewProc("SetWindowPos")
 	procRedrawWindow                  = user32DLL.NewProc("RedrawWindow")
 	procSetClassLongPtrW              = user32DLL.NewProc("SetClassLongPtrW")
+	procSetPropW                      = user32DLL.NewProc("SetPropW")
 	procDwmSetWindowAttribute         = dwmapiDLL.NewProc("DwmSetWindowAttribute")
+	procDwmFlush                      = dwmapiDLL.NewProc("DwmFlush")
 	procRegOpenKeyExW                 = advapi32DLL.NewProc("RegOpenKeyExW")
 	procRegQueryValueExW              = advapi32DLL.NewProc("RegQueryValueExW")
 	procRegCloseKey                   = advapi32DLL.NewProc("RegCloseKey")
@@ -49,6 +57,7 @@ var (
 	procGetProcessMemoryInfo          = psapiDLL.NewProc("GetProcessMemoryInfo")
 
 	uxthemeOnce             sync.Once
+	procRefreshPolicyState  uintptr
 	procAllowDarkModeWin    uintptr
 	procSetPreferredAppMode uintptr
 	procFlushMenuThemes     uintptr
@@ -86,6 +95,7 @@ const (
 	lrLoadFromFile  = 0x00000010
 	lrDefaultSize   = 0x00000040
 	wmSetIcon       = 0x0080
+	wmNCActivate    = 0x0086
 	iconSmall       = 0
 	iconBig         = 1
 	mbOK            = 0x00000000
@@ -180,10 +190,116 @@ func initUxthemeProcs() {
 		if hMod == 0 {
 			return
 		}
+		procRefreshPolicyState, _, _ = procGetProcAddress.Call(hMod, 104)
 		procAllowDarkModeWin, _, _ = procGetProcAddress.Call(hMod, 133)
 		procSetPreferredAppMode, _, _ = procGetProcAddress.Call(hMod, 135)
 		procFlushMenuThemes, _, _ = procGetProcAddress.Call(hMod, 136)
 	})
+}
+
+func getWindowsNTVersion() (major, minor, build uint32) {
+	if procRtlGetNtVersionNumbers.Find() != nil {
+		return 0, 0, 0
+	}
+	_, _, _ = procRtlGetNtVersionNumbers.Call(
+		uintptr(unsafe.Pointer(&major)),
+		uintptr(unsafe.Pointer(&minor)),
+		uintptr(unsafe.Pointer(&build)),
+	)
+	build &= 0xFFFF
+	return major, minor, build
+}
+
+type windowsAppearanceState struct {
+	Mode     string `json:"mode"`
+	Resolved string `json:"resolved"`
+	Dark     bool   `json:"dark"`
+}
+
+func resolveAppearanceStatePath(dataDir string) string {
+	return filepath.Join(dataDir, "appearance.json")
+}
+
+func loadSavedWindowsAppearance(dataDir string) bool {
+	raw, err := os.ReadFile(resolveAppearanceStatePath(dataDir))
+	if err != nil {
+		return isWindowsSystemDark()
+	}
+	var state windowsAppearanceState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return isWindowsSystemDark()
+	}
+	mode := strings.ToLower(strings.TrimSpace(state.Mode))
+	if mode == "dark" {
+		return true
+	}
+	if mode == "light" {
+		return false
+	}
+	return isWindowsSystemDark()
+}
+
+func saveWindowsAppearance(dataDir, mode, resolved string, dark bool) {
+	state := windowsAppearanceState{
+		Mode:     strings.ToLower(strings.TrimSpace(mode)),
+		Resolved: strings.ToLower(strings.TrimSpace(resolved)),
+		Dark:     dark,
+	}
+	if data, err := json.Marshal(state); err == nil {
+		_ = os.WriteFile(resolveAppearanceStatePath(dataDir), data, 0644)
+	}
+}
+
+func supportsWindowsDarkUxTheme(major, build uint32) bool {
+	return major > 10 || (major == 10 && build >= 17763)
+}
+
+func applyUxthemeAppDarkPolicy(dark bool, major, build uint32) {
+	if !supportsWindowsDarkUxTheme(major, build) {
+		return
+	}
+	initUxthemeProcs()
+	if procSetPreferredAppMode != 0 {
+		var appMode uintptr
+		if major == 10 && build < 18362 {
+			// Windows 10 1809: ordinal 135 为 AllowDarkModeForApp(BOOL)
+			if dark {
+				appMode = 1
+			}
+		} else {
+			// Windows 10 1903+ 与 Windows 11: SetPreferredAppMode (2=ForceDark, 3=ForceLight)
+			appMode = 3
+			if dark {
+				appMode = 2
+			}
+		}
+		_, _, _ = syscall.SyscallN(procSetPreferredAppMode, appMode)
+	}
+	if procRefreshPolicyState != 0 {
+		_, _, _ = syscall.SyscallN(procRefreshPolicyState)
+	}
+}
+
+// initWindowsDarkModePolicy 在创建任何窗口前预置进程级暗黑主题策略（确保 Win10/11 首次绘制即生效）
+func initWindowsDarkModePolicy(dark bool) {
+	major, _, build := getWindowsNTVersion()
+	applyUxthemeAppDarkPolicy(dark, major, build)
+}
+
+func isWindowActive(hwnd uintptr) bool {
+	if procGetForegroundWindow.Find() == nil {
+		fg, _, _ := procGetForegroundWindow.Call()
+		if fg == hwnd {
+			return true
+		}
+	}
+	if procGetActiveWindow.Find() == nil {
+		act, _, _ := procGetActiveWindow.Call()
+		if act == hwnd {
+			return true
+		}
+	}
+	return false
 }
 
 // isWindowsSystemDark 读取当前 Windows 系统个性化「应用模式」是否为深色
@@ -252,25 +368,31 @@ func applyNativeWindowAppearance(hwnd uintptr, dark bool) {
 		return
 	}
 
-	// 1. 通知 uxtheme 更新非客户区与系统菜单主题（兼容 Windows 10 1903+ 与 Windows 11）
-	initUxthemeProcs()
-	var appMode uintptr = 3 // ForceLight
+	major, minor, build := getWindowsNTVersion()
+
+	// 1. 通知 uxtheme 更新进程与应用窗口深浅色策略并刷新菜单主题（兼容 Win10 1809/1903+ 与 Win11）
+	applyUxthemeAppDarkPolicy(dark, major, build)
 	var allowWin uintptr
 	if dark {
-		appMode = 2 // ForceDark
 		allowWin = 1
 	}
-	if procSetPreferredAppMode != 0 {
-		_, _, _ = syscall.SyscallN(procSetPreferredAppMode, appMode)
-	}
-	if procAllowDarkModeWin != 0 {
-		_, _, _ = syscall.SyscallN(procAllowDarkModeWin, hwnd, allowWin)
-	}
-	if procFlushMenuThemes != 0 {
-		_, _, _ = syscall.SyscallN(procFlushMenuThemes)
+	if supportsWindowsDarkUxTheme(major, build) {
+		if procAllowDarkModeWin != 0 {
+			_, _, _ = syscall.SyscallN(procAllowDarkModeWin, hwnd, allowWin)
+		}
+		if procFlushMenuThemes != 0 {
+			_, _, _ = syscall.SyscallN(procFlushMenuThemes)
+		}
 	}
 
-	// 2. 设置 DWM 暗黑标题栏、标题文字色及外边框色，与前端顶栏保持一体（Win11 BGR / Win10 20&19 回退）
+	// 兼容 Windows 10 1809/1903/1909 标题栏沉浸深色属性
+	if procSetPropW.Find() == nil {
+		if propName, err := syscall.UTF16PtrFromString("UseImmersiveDarkModeColors"); err == nil {
+			_, _, _ = procSetPropW.Call(hwnd, uintptr(unsafe.Pointer(propName)), allowWin)
+		}
+	}
+
+	// 2. 设置 DWM 暗黑标题栏、标题文字色及外边框色（Win10 1903用19 / Win10 2004+与Win11用20 / Win11用34-36）
 	var captionColor uint32 = 0x00FFFFFF // #FFFFFF（白天模式纯白）
 	var textColor uint32 = 0x001D1D1D    // #1D1D1F
 	var borderColor uint32 = 0x00EAE5E5  // #E5E5EA
@@ -282,14 +404,24 @@ func applyNativeWindowAppearance(hwnd uintptr, dark bool) {
 		borderColor = 0x002E2420  // #20242E（消除外围浅色白边）
 	}
 
+	var hrDark, hrCaption uintptr
 	if procDwmSetWindowAttribute.Find() == nil {
-		r1, _, _ := procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkFlag)), unsafe.Sizeof(darkFlag))
-		if r1 != 0 {
-			_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkModeLegacy, uintptr(unsafe.Pointer(&darkFlag)), unsafe.Sizeof(darkFlag))
+		if build > 0 && build < 19041 {
+			hrDark, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkModeLegacy, uintptr(unsafe.Pointer(&darkFlag)), unsafe.Sizeof(darkFlag))
+			if hrDark != 0 {
+				hrDark, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkFlag)), unsafe.Sizeof(darkFlag))
+			}
+		} else {
+			hrDark, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkFlag)), unsafe.Sizeof(darkFlag))
+			if hrDark != 0 {
+				hrDark, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkModeLegacy, uintptr(unsafe.Pointer(&darkFlag)), unsafe.Sizeof(darkFlag))
+			}
 		}
-		_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&captionColor)), unsafe.Sizeof(captionColor))
-		_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaTextColor, uintptr(unsafe.Pointer(&textColor)), unsafe.Sizeof(textColor))
-		_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderColor)), unsafe.Sizeof(borderColor))
+		if build == 0 || build >= 22000 {
+			hrCaption, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&captionColor)), unsafe.Sizeof(captionColor))
+			_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaTextColor, uintptr(unsafe.Pointer(&textColor)), unsafe.Sizeof(textColor))
+			_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderColor)), unsafe.Sizeof(borderColor))
+		}
 	}
 
 	// 3. 同步窗口类背景画刷，避免缩放/加载瞬间底色白闪
@@ -308,22 +440,36 @@ func applyNativeWindowAppearance(hwnd uintptr, dark bool) {
 		}
 	}
 
-	// 4. 触发非客户区即时重绘，确保运行期切换「夜晚/白日/跟随系统」实时生效
+	// 4. 触发非客户区即时重绘：Windows 10 在 ShowWindow 后必须通过 WM_NCACTIVATE 切换触发 DWM 重绘标题栏
 	if procSetWindowPos.Find() == nil {
 		_, _, _ = procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	}
+	if procSendMessageW.Find() == nil {
+		if isWindowActive(hwnd) {
+			_, _, _ = procSendMessageW.Call(hwnd, wmNCActivate, 0, 0)
+			_, _, _ = procSendMessageW.Call(hwnd, wmNCActivate, 1, 0)
+		} else {
+			_, _, _ = procSendMessageW.Call(hwnd, wmNCActivate, 1, 0)
+			_, _, _ = procSendMessageW.Call(hwnd, wmNCActivate, 0, 0)
+		}
 	}
 	if procRedrawWindow.Find() == nil {
 		_, _, _ = procRedrawWindow.Call(hwnd, 0, 0, rdwInvalidate|rdwFrame|rdwUpdateNow)
 	}
+	if procDwmFlush.Find() == nil {
+		_, _, _ = procDwmFlush.Call()
+	}
+
+	log.Printf("已应用 Windows 标题栏外观: dark=%v win=%d.%d.%d hrDark=0x%x hrCaption=0x%x", dark, major, minor, build, hrDark, hrCaption)
 }
 
-// applyNativeWindowStyle 初始化 Windows 10/11 原生标题栏外观（默认跟随系统）并设置窗口与任务栏图标
-func applyNativeWindowStyle(hwnd uintptr, icoPath string) {
+// applyNativeWindowStyle 初始化 Windows 10/11 原生标题栏外观并设置窗口与任务栏图标
+func applyNativeWindowStyle(hwnd uintptr, icoPath string, initialDark bool) {
 	if hwnd == 0 {
 		return
 	}
 
-	applyNativeWindowAppearance(hwnd, isWindowsSystemDark())
+	applyNativeWindowAppearance(hwnd, initialDark)
 
 	// 2. 加载自定义 AppIcon.ico 并绑定大小图标（WM_SETICON）
 	if icoPath != "" && fileExists(icoPath) {

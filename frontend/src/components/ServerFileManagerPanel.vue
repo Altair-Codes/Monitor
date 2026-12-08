@@ -157,12 +157,29 @@
             type="primary"
             class="apple-btn primary-btn"
             :loading="batchDownloading"
+            :disabled="batchDeleting"
             @click="handleBatchDownload"
           >
             <AppIcon name="download" :size="13" style="margin-right: 4px;" />
             {{ batchDownloadLabel }}
           </el-button>
-          <el-button size="small" class="apple-btn" :disabled="batchDownloading" @click="clearSelection">
+          <el-tooltip :content="batchDeleteTooltip" placement="top">
+            <span>
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                class="apple-btn"
+                :loading="batchDeleting"
+                :disabled="batchDownloading || deletableSelectedEntries.length === 0"
+                @click="triggerBatchDoubleConfirmDelete"
+              >
+                <AppIcon name="trash" :size="13" style="margin-right: 4px;" />
+                {{ batchDeleteLabel }}
+              </el-button>
+            </span>
+          </el-tooltip>
+          <el-button size="small" class="apple-btn" :disabled="batchDownloading || batchDeleting" @click="clearSelection">
             取消选择
           </el-button>
         </div>
@@ -533,6 +550,21 @@
         : '警告：将永久删除该远端文件，删除后无法撤销！'"
       @confirm="executeConfirmedDelete"
     />
+
+    <!-- 批量删除双重确认弹窗 -->
+    <ConfirmDialog
+      v-model="showBatchDeleteConfirm"
+      title="批量删除服务器文件 / 目录（双重确认）"
+      action-type="batch_delete_files"
+      :target-name="batchDeleteTargetSummary"
+      :confirm-keyword="batchDeleteConfirmKeyword"
+      :is-dangerous="true"
+      :require-double-confirm="true"
+      :loading="batchDeleting"
+      :message="batchDeleteDetailMessage"
+      :extra-warning="batchDeleteExtraWarning"
+      @confirm="executeConfirmedBatchDelete"
+    />
   </section>
 </template>
 
@@ -559,7 +591,8 @@ import {
   createServerDir,
   renameServerPath,
   chmodServerPath,
-  deleteServerPath
+  deleteServerPath,
+  batchDeleteServerPaths
 } from '../api'
 
 interface FileWorkspaceTab {
@@ -638,6 +671,22 @@ const batchDownloadLabel = computed(() =>
   isSinglePlainFileSelected.value ? '下载文件' : '打包下载 (.zip)'
 )
 
+const deletableSelectedEntries = computed(() =>
+  selectedEntries.value.filter(entry => entry.canDelete)
+)
+const batchDeleteLabel = computed(() => {
+  const count = deletableSelectedEntries.value.length > 0
+    ? deletableSelectedEntries.value.length
+    : selectedEntries.value.length
+  return count > 1 ? `批量删除 (${count} 项)` : '安全删除'
+})
+const batchDeleteTooltip = computed(() => {
+  if (deletableSelectedEntries.value.length === 0) {
+    return '系统安全保护：根目录或一级顶层目录禁止直接删除'
+  }
+  return '批量安全删除所选文件 / 目录（需输入口令并双重确认）'
+})
+
 // 上传
 const showUploadDialog = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -685,6 +734,12 @@ const previewOfficeData = ref<OfficePreviewResult | null>(null)
 const showDeleteConfirm = ref(false)
 const deleting = ref(false)
 const deleteTarget = ref<ServerFileEntry | null>(null)
+
+// 批量双重确认删除
+const showBatchDeleteConfirm = ref(false)
+const batchDeleting = ref(false)
+const batchDeleteTargets = ref<ServerFileEntry[]>([])
+const batchDeleteBaseDir = ref('')
 
 const storageKeyForServer = (serverId: string) => `monitor_file_workspaces_v1:${serverId}`
 
@@ -1289,6 +1344,95 @@ const executeConfirmedDelete = async () => {
     ElMessage.error(`删除失败: ${err.message}`)
   } finally {
     deleting.value = false
+  }
+}
+
+// 批量双重确认删除
+const batchDeleteConfirmKeyword = computed(() => `DELETE ${batchDeleteTargets.value.length}`)
+
+const batchDeleteTargetSummary = computed(() => {
+  const list = batchDeleteTargets.value
+  if (list.length === 0) return ''
+  const dirCount = list.filter(item => item.type === 'dir').length
+  const linkCount = list.filter(item => item.type === 'link').length
+  const fileCount = list.length - dirCount - linkCount
+  const parts: string[] = []
+  if (dirCount > 0) parts.push(`${dirCount} 个目录`)
+  if (fileCount > 0) parts.push(`${fileCount} 个文件`)
+  if (linkCount > 0) parts.push(`${linkCount} 个软链`)
+  return `共 ${list.length} 项（${parts.join('、')}）`
+})
+
+const batchDeleteDetailMessage = computed(() => {
+  const list = batchDeleteTargets.value
+  if (list.length === 0) return ''
+  const preview = list.slice(0, 12).map(item => {
+    const kind = item.type === 'dir' ? '[目录]' : item.type === 'link' ? '[软链]' : '[文件]'
+    return `• ${kind} ${item.name}`
+  })
+  if (list.length > 12) {
+    preview.push(`... 以及其余 ${list.length - 12} 项`)
+  }
+  return `所在目录: ${settingsStore.maskPath(batchDeleteBaseDir.value)}\n${preview.join('\n')}`
+})
+
+const batchDeleteExtraWarning = computed(() => {
+  const hasDir = batchDeleteTargets.value.some(item => item.type === 'dir')
+  if (hasDir) {
+    return '警告：勾选项中包含目录，将递归永久删除所选目录及其下全部子文件和子目录，无法从回收站恢复！'
+  }
+  return '警告：将从服务器磁盘永久批量删除以上所选项目，删除后无法撤销！'
+})
+
+const triggerBatchDoubleConfirmDelete = () => {
+  const deletable = deletableSelectedEntries.value
+  if (deletable.length === 0) {
+    ElMessage.warning('系统安全保护：禁止直接删除根目录或一级顶层目录')
+    return
+  }
+  if (selectedEntries.value.length === 1 && deletable.length === 1) {
+    triggerDoubleConfirmDelete(deletable[0])
+    return
+  }
+  if (deletable.length > 200) {
+    ElMessage.warning('单次批量删除最多支持 200 项，请分批勾选')
+    return
+  }
+  batchDeleteTargets.value = [...deletable]
+  batchDeleteBaseDir.value = currentPath.value
+  showBatchDeleteConfirm.value = true
+}
+
+const executeConfirmedBatchDelete = async () => {
+  if (!props.serverId || batchDeleteTargets.value.length === 0) return
+  batchDeleting.value = true
+  try {
+    const names = batchDeleteTargets.value.map(item => item.name)
+    const token = `DELETE ${names.length}`
+    const resp = await batchDeleteServerPaths(props.serverId, batchDeleteBaseDir.value, names, token)
+    const res = resp?.data
+    const deletedCount = res?.deleted?.length || 0
+    const missingCount = res?.missing?.length || 0
+    const failedList = res?.failed || []
+
+    if (failedList.length > 0) {
+      const firstErr = `${failedList[0].name}: ${failedList[0].reason}`
+      ElMessage.warning(`已删除 ${deletedCount} 项，${failedList.length} 项删除失败（${firstErr}）`)
+    } else if (deletedCount === 0 && missingCount > 0) {
+      ElMessage.info(`所选 ${missingCount} 项已不存在，已刷新当前目录`)
+    } else if (missingCount > 0) {
+      ElMessage.success(`已安全批量删除 ${deletedCount} 项（另有 ${missingCount} 项已不存在）`)
+    } else {
+      ElMessage.success(`已安全批量删除 ${deletedCount} 个项目`)
+    }
+
+    showBatchDeleteConfirm.value = false
+    batchDeleteTargets.value = []
+    await fetchDir()
+  } catch (err: any) {
+    ElMessage.error(`批量删除失败: ${err.message}`)
+  } finally {
+    batchDeleting.value = false
   }
 }
 

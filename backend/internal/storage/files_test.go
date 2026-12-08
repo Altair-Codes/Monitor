@@ -182,6 +182,42 @@ func TestValidateBatchDownloadPaths(t *testing.T) {
 	}
 }
 
+func TestValidateBatchDeletePaths(t *testing.T) {
+	if _, _, err := ValidateBatchDeletePaths("/", []string{"boot", "etc"}, "DELETE 2"); err == nil {
+		t.Fatal("expected root / batch delete to be blocked")
+	}
+	if _, _, err := ValidateBatchDeletePaths("/www", nil, "DELETE 0"); err == nil {
+		t.Fatal("expected empty batch delete selection to fail")
+	}
+	if _, _, err := ValidateBatchDeletePaths("relative", []string{"a.txt"}, "DELETE 1"); err == nil {
+		t.Fatal("expected relative baseDir to fail")
+	}
+	if _, _, err := ValidateBatchDeletePaths("/www/wwwroot", []string{"../etc/passwd"}, "DELETE 1"); err == nil {
+		t.Fatal("expected traversal entry to fail")
+	}
+	if _, _, err := ValidateBatchDeletePaths("/www/wwwroot", []string{"sub/file.txt"}, "DELETE 1"); err == nil {
+		t.Fatal("expected nested slash entry to fail")
+	}
+	if _, _, err := ValidateBatchDeletePaths("/www/wwwroot", []string{"a.log", "b.log"}, "DELETE 1"); err == nil {
+		t.Fatal("expected mismatched confirmToken to fail")
+	}
+	overLimit := make([]string, 201)
+	for i := range overLimit {
+		overLimit[i] = fmt.Sprintf("f-%d.txt", i)
+	}
+	if _, _, err := ValidateBatchDeletePaths("/www/wwwroot", overLimit, "DELETE 201"); err == nil {
+		t.Fatal("expected >200 batch delete entries to be rejected")
+	}
+
+	base, names, err := ValidateBatchDeletePaths("/www/wwwroot/", []string{"a.log", "tmp-dir", "a.log"}, "DELETE 2")
+	if err != nil {
+		t.Fatalf("expected valid batch delete list, got: %v", err)
+	}
+	if base != "/www/wwwroot" || len(names) != 2 {
+		t.Fatalf("unexpected deduped batch delete result base=%q names=%v", base, names)
+	}
+}
+
 func TestBuildBatchZipName(t *testing.T) {
 	if got := BuildBatchZipName([]string{"20261205-191611"}); got != "20261205-191611.zip" {
 		t.Fatalf("expected single folder zip name, got %q", got)

@@ -155,6 +155,7 @@ const actionLabel = computed(() => {
     case 'remove_network': return '删除网络'
     case 'delete_file': return '删除文件'
     case 'delete_dir': return '删除目录'
+    case 'batch_delete_files': return '批量删除文件/目录'
     case 'backup': return '执行备份任务'
     default: return '操作'
   }
@@ -164,6 +165,9 @@ const tagType = computed(() => {
   if (
     props.isDangerous ||
     props.actionType === 'delete' ||
+    props.actionType === 'delete_file' ||
+    props.actionType === 'delete_dir' ||
+    props.actionType === 'batch_delete_files' ||
     props.actionType === 'prune' ||
     props.actionType === 'prune_volumes' ||
     props.actionType === 'remove_volume' ||
@@ -302,6 +306,10 @@ const handleConfirm = () => {
   font-size: 12.5px;
   color: var(--ink-secondary);
   line-height: 1.55;
+  white-space: pre-line;
+  max-height: 160px;
+  overflow-y: auto;
+  word-break: break-all;
 }
 
 .input-verify-box {
@@ -320,7 +328,8 @@ const handleConfirm = () => {
 
 .keyword-pill {
   font-family: var(--font-mono);
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
   padding: 1px 6px;
   border-radius: 4px;
   user-select: all;
@@ -364,7 +373,8 @@ const handleConfirm = () => {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-primary);
-  background: rgba(255, 255, 255, 0.85);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   word-break: break-all;

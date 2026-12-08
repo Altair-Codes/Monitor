@@ -1824,6 +1824,46 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				c.JSON(http.StatusOK, gin.H{"message": "目标已安全删除", "path": cleanTarget})
 			})
 
+			filesGroup.POST("/batch-delete", func(c *gin.Context) {
+				var req struct {
+					BaseDir      string   `json:"baseDir"`
+					Names        []string `json:"names"`
+					ConfirmToken string   `json:"confirmToken"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				res, err := app.Storage.BatchDeletePaths(cfg, req.BaseDir, req.Names, req.ConfirmToken)
+				status := "success"
+				errStr := ""
+				summary := fmt.Sprintf("requested=%d", len(req.Names))
+				if res != nil {
+					summary = fmt.Sprintf("deleted=%d missing=%d failed=%d", len(res.Deleted), len(res.Missing), len(res.Failed))
+				}
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				} else if res != nil && len(res.Failed) > 0 {
+					status = "partial"
+					errStr = fmt.Sprintf("%s: %s", res.Failed[0].Name, res.Failed[0].Reason)
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "batch_delete_files", req.BaseDir, "Web-User", status, time.Since(start), summary, errStr)
+
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"message": "批量删除已执行", "data": res})
+			})
+
 			filesGroup.POST("/rename", func(c *gin.Context) {
 				var req struct {
 					Path    string `json:"path"`

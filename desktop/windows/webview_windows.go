@@ -13,9 +13,14 @@ import (
 	"github.com/jchv/go-webview2"
 )
 
-const desktopSplashHTML = `<!doctype html>
-<html lang="zh-CN">
-<head>
+func buildDesktopSplashHTML(initialDark bool) string {
+	htmlClass := ""
+	if initialDark {
+		htmlClass = ` class="dark"`
+	}
+	return fmt.Sprintf(`<!doctype html>
+<html lang="zh-CN"%s>
+<head>`, htmlClass) + `
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <style>
@@ -78,6 +83,21 @@ const desktopSplashHTML = `<!doctype html>
   @keyframes spin {
     to { transform: rotate(360deg); }
   }
+  html.dark, html.dark body {
+    background: #0f1116;
+    color: #f1f5f9;
+  }
+  html.dark .splash-card {
+    background: #181b22;
+    border-color: rgba(255, 255, 255, 0.09);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  }
+  html.dark .logo-badge {
+    background: #3b82f6;
+  }
+  html.dark .subtitle {
+    color: #94a3b8;
+  }
   @media (prefers-color-scheme: dark) {
     html, body {
       background: #0f1116;
@@ -115,6 +135,7 @@ const desktopSplashHTML = `<!doctype html>
   </div>
 </body>
 </html>`
+}
 
 const windowsDesktopInitScript = `
 (function() {
@@ -184,7 +205,7 @@ type winNativeInvokePayload struct {
 	Resolved      string `json:"resolved"`
 }
 
-func bindWindowsNativeBridge(w webview2.WebView) {
+func bindWindowsNativeBridge(w webview2.WebView, dataDir string) {
 	hwnd := uintptr(w.Window())
 	_ = w.Bind("__monitorWinNativeInvoke", func(reqID string, action string, payloadJSON string) {
 		var payload winNativeInvokePayload
@@ -193,6 +214,7 @@ func bindWindowsNativeBridge(w webview2.WebView) {
 		// 非阻塞视觉属性直接调度至 Win32 UI 线程执行并返回
 		if action == "setAppearance" {
 			dark := resolveWindowsDarkMode(payload.Mode, payload.Resolved)
+			saveWindowsAppearance(dataDir, payload.Mode, payload.Resolved, dark)
 			dataBytes, _ := json.Marshal(map[string]any{"ok": true, "dark": dark})
 			reqArg, _ := json.Marshal(reqID)
 			payloadArg, _ := json.Marshal(string(dataBytes))
@@ -244,7 +266,11 @@ func bindWindowsNativeBridge(w webview2.WebView) {
 }
 
 func openDesktopWindow(url string, initialReady bool, port int, onReady func(webview2.WebView), onBeforeQuit func()) error {
-	webviewDataPath := filepath.Join(resolveDataDir(), "webview2")
+	dataDir := resolveDataDir()
+	initialDark := loadSavedWindowsAppearance(dataDir)
+	initWindowsDarkModePolicy(initialDark)
+
+	webviewDataPath := filepath.Join(dataDir, "webview2")
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,
@@ -261,17 +287,23 @@ func openDesktopWindow(url string, initialReady bool, port int, onReady func(web
 	}
 	defer w.Destroy()
 
-	applyNativeWindowStyle(uintptr(w.Window()), resolveIconPath())
+	hwnd := uintptr(w.Window())
+	applyNativeWindowStyle(hwnd, resolveIconPath(), initialDark)
 
 	w.SetSize(1280, 820, webview2.HintNone)
 	w.SetSize(980, 640, webview2.HintMin)
-	bindWindowsNativeBridge(w)
+	bindWindowsNativeBridge(w, dataDir)
 	w.Init(windowsDesktopInitScript)
 	if initialReady {
 		w.Navigate(url)
 	} else {
-		w.SetHtml(desktopSplashHTML)
+		w.SetHtml(buildDesktopSplashHTML(initialDark))
 	}
+
+	// 进入消息循环后再次刷新非客户区外观，确保 Windows 10 DWM 标题栏彻底切换深浅色
+	w.Dispatch(func() {
+		applyNativeWindowAppearance(hwnd, initialDark)
+	})
 
 	if onReady != nil {
 		go onReady(w)

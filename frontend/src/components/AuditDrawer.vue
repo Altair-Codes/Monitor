@@ -104,6 +104,8 @@ const getActionLabel = (act: string) => {
     case 'restart': return '重启容器'
     case 'remove_container': return '删除容器'
     case 'remove_image': return '删除镜像'
+    case 'delete_file': return '删除文件'
+    case 'batch_delete_files': return '批量删除文件'
     case 'prune_images': return '清理无用镜像'
     case 'save_image': return '导出镜像备份'
     case 'backup_task': return '触发备份脚本'
@@ -112,7 +114,7 @@ const getActionLabel = (act: string) => {
 }
 
 const getActionType = (act: string) => {
-  if (act.includes('remove') || act.includes('prune')) return 'danger'
+  if (act.includes('remove') || act.includes('prune') || act.includes('delete')) return 'danger'
   if (act.includes('stop') || act.includes('restart')) return 'warning'
   return 'primary'
 }

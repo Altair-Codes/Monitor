@@ -47,6 +47,20 @@ type ServerFileListResult struct {
 	Entries    []ServerFileEntry `json:"entries"`
 }
 
+// BatchDeleteFailure 描述批量删除中单个失败条目
+type BatchDeleteFailure struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// BatchDeleteResult 描述批量删除执行结果
+type BatchDeleteResult struct {
+	BaseDir string               `json:"baseDir"`
+	Deleted []string             `json:"deleted"`
+	Missing []string             `json:"missing,omitempty"`
+	Failed  []BatchDeleteFailure `json:"failed,omitempty"`
+}
+
 // ValidateAbsoluteDirPath 校验并规范化服务器绝对路径（禁止空字节和 .. 跳转）
 func ValidateAbsoluteDirPath(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -164,6 +178,46 @@ func ValidateBatchDownloadPaths(baseDir string, names []string) (string, []strin
 			seen[cleanName] = true
 			cleaned = append(cleaned, cleanName)
 		}
+	}
+	return cleanBase, cleaned, nil
+}
+
+// ValidateBatchDeletePaths 校验批量删除基准目录、单层文件名列表与双重确认口令
+func ValidateBatchDeletePaths(baseDir string, names []string, confirmToken string) (string, []string, error) {
+	cleanBase, err := ValidateAbsoluteDirPath(baseDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if cleanBase == "/" {
+		return "", nil, errors.New("安全保护：禁止直接删除系统根目录 / 下的一级目录")
+	}
+	if len(names) == 0 {
+		return "", nil, errors.New("请至少选择一个文件或目录进行批量删除")
+	}
+	if len(names) > 200 {
+		return "", nil, errors.New("单次批量删除最多支持 200 项，请分批勾选")
+	}
+	seen := make(map[string]bool, len(names))
+	cleaned := make([]string, 0, len(names))
+	for _, raw := range names {
+		cleanName, err := ValidateUploadFileName(raw)
+		if err != nil {
+			return "", nil, fmt.Errorf("非法选中项 [%s]: %w", raw, err)
+		}
+		if !seen[cleanName] {
+			seen[cleanName] = true
+			cleaned = append(cleaned, cleanName)
+		}
+	}
+	for _, cleanName := range cleaned {
+		target := path.Join(cleanBase, cleanName)
+		if _, err := ValidateDeletablePath(target, cleanName); err != nil {
+			return "", nil, err
+		}
+	}
+	expectedToken := fmt.Sprintf("DELETE %d", len(cleaned))
+	if strings.TrimSpace(confirmToken) != expectedToken {
+		return "", nil, fmt.Errorf("双重确认口令不匹配：需输入 [%s] 才可执行批量删除", expectedToken)
 	}
 	return cleanBase, cleaned, nil
 }
@@ -585,6 +639,84 @@ rm -rf -- %s && echo "OK"`,
 		return "", fmt.Errorf("删除失败: %s", line)
 	}
 	return cleanTarget, nil
+}
+
+// BatchDeletePaths 经过双重确认与根目录保护校验后批量删除同一父目录下的多个文件或子目录
+func (am *AttachmentManager) BatchDeletePaths(cfg config.ServerConfig, baseDir string, names []string, confirmToken string) (*BatchDeleteResult, error) {
+	cleanBase, cleaned, err := ValidateBatchDeletePaths(baseDir, names, confirmToken)
+	if err != nil {
+		return nil, err
+	}
+
+	var script strings.Builder
+	for i, name := range cleaned {
+		qTarget := shellQuote(path.Join(cleanBase, name))
+		script.WriteString(fmt.Sprintf(
+			"if [ ! -e %s ] && [ ! -L %s ]; then echo \"MISS:%d\"; else ERR_MSG=$(rm -rf -- %s 2>&1 | tr '\\r\\n' ' '); if [ $? -eq 0 ]; then echo \"OK:%d\"; else echo \"FAIL:%d:$ERR_MSG\"; fi; fi\n",
+			qTarget, qTarget, i, qTarget, i, i,
+		))
+	}
+
+	out, err := am.pool.RunCommand(cfg, script.String(), 60*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("执行批量删除命令失败: %w", err)
+	}
+
+	res := &BatchDeleteResult{
+		BaseDir: cleanBase,
+		Deleted: make([]string, 0, len(cleaned)),
+	}
+	handled := make(map[int]bool, len(cleaned))
+
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "OK:"):
+			idx, convErr := strconv.Atoi(strings.TrimPrefix(line, "OK:"))
+			if convErr == nil && idx >= 0 && idx < len(cleaned) && !handled[idx] {
+				handled[idx] = true
+				res.Deleted = append(res.Deleted, cleaned[idx])
+			}
+		case strings.HasPrefix(line, "MISS:"):
+			idx, convErr := strconv.Atoi(strings.TrimPrefix(line, "MISS:"))
+			if convErr == nil && idx >= 0 && idx < len(cleaned) && !handled[idx] {
+				handled[idx] = true
+				res.Missing = append(res.Missing, cleaned[idx])
+			}
+		case strings.HasPrefix(line, "FAIL:"):
+			rest := strings.TrimPrefix(line, "FAIL:")
+			parts := strings.SplitN(rest, ":", 2)
+			idx, convErr := strconv.Atoi(parts[0])
+			if convErr == nil && idx >= 0 && idx < len(cleaned) && !handled[idx] {
+				handled[idx] = true
+				reason := "未知删除错误"
+				if len(parts) > 1 && strings.TrimSpace(parts[1]) != "" {
+					reason = strings.TrimSpace(parts[1])
+				}
+				res.Failed = append(res.Failed, BatchDeleteFailure{
+					Name:   cleaned[idx],
+					Reason: reason,
+				})
+			}
+		}
+	}
+
+	if len(res.Deleted) == 0 && len(res.Missing) == 0 {
+		if len(res.Failed) > 0 {
+			return res, fmt.Errorf("批量删除失败：%s (%s)", res.Failed[0].Name, res.Failed[0].Reason)
+		}
+		trimmed := strings.TrimSpace(out)
+		if trimmed != "" {
+			return res, fmt.Errorf("批量删除失败: %s", trimmed)
+		}
+		return res, errors.New("批量删除未返回有效执行结果")
+	}
+
+	return res, nil
 }
 
 // RenamePath 安全重命名同级目录或文件（禁止覆盖已存在目标与一级顶层目录）
