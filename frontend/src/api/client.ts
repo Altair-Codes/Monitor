@@ -38,17 +38,11 @@ const apiClient = axios.create({
   timeout: 30000,
 })
 
-// 请求拦截器：动态重定向到 Local Bridge 或服务端，并附加本地临时凭据
+// 请求拦截器：动态重定向到 Local Bridge 或服务端
 apiClient.interceptors.request.use((config) => {
   const bridgeUrl = getBridgeBaseUrl()
   if (bridgeUrl && config.url && config.url.startsWith('/api')) {
     config.url = `${bridgeUrl}${config.url}`
-  }
-
-  // 如果有本地服务器自定义凭据缓存（纯本地模式）
-  const activeServerConfig = sessionStorage.getItem('CURRENT_SERVER_SECRET')
-  if (activeServerConfig) {
-    config.headers['X-Server-Config'] = activeServerConfig
   }
 
   return config

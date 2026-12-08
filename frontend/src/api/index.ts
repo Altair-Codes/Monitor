@@ -147,11 +147,44 @@ export const saveServer = (data: Partial<ServerItem>) => apiClient.post('/api/se
 export const deleteServer = (id: string) => apiClient.delete(`/api/servers/${id}`)
 export const reorderServers = (orderedIds: string[]) => apiClient.put('/api/servers/reorder', { orderedIds })
 export const testConnection = (data: Partial<ServerItem>) => apiClient.post('/api/servers/test', data)
-export interface ImportServersPayload {
-  mode: 'merge' | 'replace'
-  servers: Partial<ServerItem>[]
+
+export interface ExportServersPayload {
+  mode: 'safe' | 'full'
+  maskHost?: boolean
+  serverIds?: string[]
+  includeSettings?: boolean
+  settings?: Record<string, any>
+  passphrase?: string
+  allowPlaintext?: boolean
 }
 
+export interface ImportPreviewPayload {
+  rawJson: string
+  passphrase?: string
+}
+
+export interface ImportPreviewServerItem {
+  id?: string
+  name?: string
+  host?: string
+  port?: number
+  user?: string
+  authType?: string
+  group?: string
+  tags?: string[]
+  hasCreds: boolean
+  exists: boolean
+}
+
+export interface ImportServersPayload {
+  mode: 'merge' | 'replace'
+  servers?: Partial<ServerItem>[]
+  rawJson?: string
+  passphrase?: string
+}
+
+export const exportServersConfig = (data: ExportServersPayload) => apiClient.post('/api/servers/export', data)
+export const previewImportServers = (data: ImportPreviewPayload) => apiClient.post('/api/servers/import-preview', data)
 export const importServers = (data: Partial<ServerItem>[] | ImportServersPayload) => apiClient.post('/api/servers/import', data)
 
 export const getMetrics = (id: string, force = false) =>
@@ -659,14 +692,7 @@ export const browseAttachments = (
   params: { root: string; subpath?: string; q?: string; limit?: number }
 ) => apiClient.get(`/api/servers/${id}/attachments/browse`, { params })
 
-const buildServerHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = {}
-  const activeServerConfig = sessionStorage.getItem('CURRENT_SERVER_SECRET')
-  if (activeServerConfig) {
-    headers['X-Server-Config'] = activeServerConfig
-  }
-  return headers
-}
+const buildServerHeaders = (): Record<string, string> => ({})
 
 const downloadStreamBlob = async (
   endpointUrl: string,

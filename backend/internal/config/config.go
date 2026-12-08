@@ -172,12 +172,71 @@ type ConfigManager struct {
 	mu       sync.RWMutex
 	filePath string
 	servers  map[string]ServerConfig
+	vault    *Vault
+}
+
+func secretFieldPtrs(s *ServerConfig) []struct {
+	name string
+	ptr  *string
+} {
+	return []struct {
+		name string
+		ptr  *string
+	}{
+		{name: "user", ptr: &s.User},
+		{name: "password", ptr: &s.Password},
+		{name: "privateKey", ptr: &s.PrivateKey},
+		{name: "passphrase", ptr: &s.Passphrase},
+	}
+}
+
+func (cm *ConfigManager) decryptServerSecrets(s *ServerConfig) (bool, error) {
+	migrated := false
+	for _, f := range secretFieldPtrs(s) {
+		plain, wasPlain, err := cm.vault.DecryptField(f.name, *f.ptr)
+		if err != nil {
+			return false, fmt.Errorf("解密服务器 [%s] 字段 %s 失败: %w", s.ID, f.name, err)
+		}
+		*f.ptr = plain
+		if wasPlain {
+			migrated = true
+		}
+	}
+	return migrated, nil
+}
+
+func (cm *ConfigManager) encryptServerSecrets(s *ServerConfig) error {
+	for _, f := range secretFieldPtrs(s) {
+		enc, err := cm.vault.EncryptField(f.name, *f.ptr)
+		if err != nil {
+			return fmt.Errorf("加密服务器 [%s] 字段 %s 失败: %w", s.ID, f.name, err)
+		}
+		*f.ptr = enc
+	}
+	return nil
 }
 
 func NewConfigManager(filePath string) (*ConfigManager, error) {
+	dir := filepath.Dir(filePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, fmt.Errorf("创建配置目录失败: %w", err)
+	}
+	vault, err := NewVaultForDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("初始化凭据加密密钥库失败: %w", err)
+	}
+	return NewConfigManagerWithVault(filePath, vault)
+}
+
+// NewConfigManagerWithVault 使用指定的 Vault 实例初始化配置管理器（便于测试密钥切换与故障隔离）
+func NewConfigManagerWithVault(filePath string, vault *Vault) (*ConfigManager, error) {
+	if vault == nil {
+		return NewConfigManager(filePath)
+	}
 	cm := &ConfigManager{
 		filePath: filePath,
 		servers:  make(map[string]ServerConfig),
+		vault:    vault,
 	}
 
 	dir := filepath.Dir(filePath)
@@ -203,6 +262,14 @@ func (cm *ConfigManager) Load() error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
+	if cm.vault == nil {
+		vault, err := NewVaultForDir(filepath.Dir(cm.filePath))
+		if err != nil {
+			return fmt.Errorf("初始化凭据加密密钥库失败: %w", err)
+		}
+		cm.vault = vault
+	}
+
 	data, err := os.ReadFile(cm.filePath)
 	if err != nil {
 		return err
@@ -215,9 +282,24 @@ func (cm *ConfigManager) Load() error {
 		}
 	}
 
-	cm.servers = make(map[string]ServerConfig)
+	nextServers := make(map[string]ServerConfig, len(list))
+	needsMigration := false
 	for _, s := range list {
-		cm.servers[s.ID] = s
+		wasPlain, err := cm.decryptServerSecrets(&s)
+		if err != nil {
+			return err
+		}
+		if wasPlain {
+			needsMigration = true
+		}
+		nextServers[s.ID] = s
+	}
+
+	cm.servers = nextServers
+	if needsMigration {
+		if err := cm.saveUnlocked(); err != nil {
+			return fmt.Errorf("自动升级加密 servers.json 失败: %w", err)
+		}
 	}
 	return nil
 }
@@ -255,8 +337,24 @@ func (cm *ConfigManager) sortedListUnlocked() []ServerConfig {
 }
 
 func (cm *ConfigManager) saveUnlocked() error {
+	if cm.vault == nil {
+		vault, err := NewVaultForDir(filepath.Dir(cm.filePath))
+		if err != nil {
+			return fmt.Errorf("初始化凭据加密密钥库失败: %w", err)
+		}
+		cm.vault = vault
+	}
+
 	list := cm.sortedListUnlocked()
-	data, err := json.MarshalIndent(list, "", "  ")
+	encryptedList := make([]ServerConfig, len(list))
+	for i, s := range list {
+		clone := s
+		if err := cm.encryptServerSecrets(&clone); err != nil {
+			return err
+		}
+		encryptedList[i] = clone
+	}
+	data, err := json.MarshalIndent(encryptedList, "", "  ")
 	if err != nil {
 		return err
 	}

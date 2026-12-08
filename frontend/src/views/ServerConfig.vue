@@ -386,15 +386,6 @@ const handleSave = async () => {
     saving.value = true
     try {
       await saveServer(formData.value)
-      
-      // 同步缓存凭证至浏览器本地存储
-      if (formData.value.id) {
-        serverStore.saveLocalCredential(formData.value.id, {
-          password: formData.value.password,
-          privateKey: formData.value.privateKey,
-          passphrase: formData.value.passphrase
-        })
-      }
 
       ElMessage.success('服务器配置保存成功')
       dialogVisible.value = false

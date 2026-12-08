@@ -1921,8 +1921,8 @@ onBeforeUnmount(() => {
 .segmented-control {
   display: inline-flex;
   align-items: center;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
+  background: var(--seg-track-bg);
+  border: 1px solid var(--seg-track-border);
   border-radius: var(--radius-md);
   padding: 3px;
   gap: 2px;
@@ -1931,15 +1931,17 @@ onBeforeUnmount(() => {
 .seg-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   height: 26px;
   padding: 0 10px;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  border-radius: 6px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.25;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -1949,9 +1951,10 @@ onBeforeUnmount(() => {
 }
 
 .seg-btn.active {
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  background: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-text);
+  box-shadow: var(--seg-active-shadow);
   font-weight: 600;
 }
 
@@ -2726,7 +2729,7 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1295px) {
   .count-pill {
     display: none;
   }
@@ -2743,13 +2746,18 @@ onBeforeUnmount(() => {
 }
 
 .gf-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid transparent;
   background: var(--bg-subtle);
   color: var(--ink-secondary);
   border-radius: var(--radius-pill);
-  padding: 3px 10px;
+  min-height: 26px;
+  padding: 0 11px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.25;
   cursor: pointer;
   transition: all 0.14s ease;
 }
@@ -2760,9 +2768,9 @@ onBeforeUnmount(() => {
 }
 
 .gf-chip.active {
-  background: var(--accent-primary-soft);
-  border-color: rgba(0, 113, 227, 0.28);
-  color: var(--accent-primary);
+  background: var(--gf-active-bg);
+  border-color: var(--gf-active-border);
+  color: var(--gf-active-text);
   font-weight: 600;
 }
 

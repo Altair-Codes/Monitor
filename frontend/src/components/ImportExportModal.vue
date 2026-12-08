@@ -51,13 +51,49 @@
           </div>
         </div>
 
-        <el-alert
-          v-else
-          type="warning"
-          :closable="false"
-          show-icon
-          title="完整导出包含目标服务器明文 SSH 密码或私钥，仅用于个人设备之间迁移恢复，切勿上传网盘或公开分享。"
-        />
+        <template v-else>
+          <div class="option-row">
+            <div class="option-label">传输口令</div>
+            <div class="option-control passphrase-col">
+              <div class="passphrase-inputs">
+                <el-input
+                  v-model="exportPassphrase"
+                  type="password"
+                  show-password
+                  autocomplete="new-password"
+                  placeholder="设置传输加密口令（推荐 · 使用 PBKDF2-SHA256 + AES-256-GCM 加密）"
+                />
+                <el-input
+                  v-if="exportPassphrase.trim().length > 0"
+                  v-model="exportPassphraseConfirm"
+                  type="password"
+                  show-password
+                  autocomplete="new-password"
+                  placeholder="再次输入口令以确认无误"
+                />
+              </div>
+              <div class="passphrase-hint">
+                设置口令后，导出的 .json 文件对主机 IP、账号、SSH 密码及私钥全量加密；新设备导入时输入相同口令即可还原。
+              </div>
+              <el-checkbox
+                v-if="exportPassphrase.trim().length === 0"
+                v-model="allowPlaintextExport"
+                class="plaintext-confirm-check"
+              >
+                未设置加密口令：我已知晓导出文件将包含明文凭据，仅用于可信离线迁移
+              </el-checkbox>
+            </div>
+          </div>
+
+          <el-alert
+            :type="exportPassphrase.trim().length > 0 ? 'info' : 'warning'"
+            :closable="false"
+            show-icon
+            :title="exportPassphrase.trim().length > 0
+              ? '已启用端到端传输口令加密：即使导出文件被他人获取，在无口令情况下也无法还原主机地址与 SSH 凭据。'
+              : '强烈建议设置传输加密口令；若坚持明文导出，切勿上传网盘或通过聊天软件明文发送。'"
+          />
+        </template>
 
         <div class="option-row">
           <div class="option-label">分组范围</div>
@@ -97,19 +133,28 @@
           <AppIcon name="folder" :size="13" />
           涉及 <strong>{{ exportGroupCount }}</strong> 个分组
         </span>
-        <span class="sum-chip" :class="exportSecurityMode === 'full' ? 'warn' : 'ok'">
+        <span class="sum-chip" :class="exportSecurityChipClass">
           <AppIcon name="shield" :size="13" />
-          {{ exportSecurityMode === 'full' ? '包含完整凭据' : '已安全剔除密码与私钥' }}
+          {{ exportSecurityChipText }}
         </span>
       </div>
 
-      <el-collapse>
+      <el-collapse v-model="activePreviewCollapse" @change="handlePreviewCollapseChange">
         <el-collapse-item title="预览生成的标准配置文件 (JSON Schema v2)" name="preview">
+          <div class="preview-toolbar">
+            <span class="muted-txt" v-if="exportValidationError">{{ exportValidationError }}</span>
+            <span class="muted-txt" v-else-if="!generatedExportJson">点击右侧按钮或展开时由本机加密后端按需生成 JSON 预览</span>
+            <span class="muted-txt" v-else>已按当前安全策略由本机后端生成</span>
+            <el-button size="small" :loading="exportLoading" :disabled="Boolean(exportValidationError)" @click="refreshExportPreview">
+              {{ generatedExportJson ? '刷新预览' : '生成预览' }}
+            </el-button>
+          </div>
           <el-input
             :model-value="generatedExportJson"
             type="textarea"
             :rows="10"
             readonly
+            placeholder="尚未生成 JSON 预览..."
             class="mono-textarea"
           />
         </el-collapse-item>
@@ -174,18 +219,55 @@
       </div>
 
       <el-alert
-        v-if="parseResult.error"
+        v-if="importEnvelopeMeta.error"
         type="error"
         :closable="false"
         show-icon
-        :title="parseResult.error"
+        :title="importEnvelopeMeta.error"
+      />
+
+      <!-- 加密备份文件输入口令解锁区 -->
+      <div v-else-if="importEnvelopeMeta.status === 'encrypted'" class="unlock-card">
+        <div class="unlock-head">
+          <AppIcon name="shield" :size="15" />
+          <span>
+            检测到已加密迁移备份{{ importEnvelopeMeta.serverCount ? `（内含 ${importEnvelopeMeta.serverCount} 台主机）` : '' }}，请输入导出时设置的传输口令解锁预览
+          </span>
+        </div>
+        <div class="unlock-row">
+          <el-input
+            v-model="importPassphrase"
+            type="password"
+            show-password
+            autocomplete="off"
+            placeholder="请输入导出时设置的传输加密口令..."
+            @keyup.enter="requestImportPreview"
+          />
+          <el-button
+            type="primary"
+            class="apple-btn primary-btn"
+            :loading="importPreviewLoading"
+            :disabled="!importPassphrase.trim()"
+            @click="requestImportPreview"
+          >
+            解密并预览
+          </el-button>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="importPreviewError"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="importPreviewError"
       />
 
       <!-- 解析后预览清单 -->
-      <div v-if="parseResult.servers.length > 0" class="preview-wrap">
+      <div v-if="previewRows.length > 0" class="preview-wrap">
         <div class="preview-header tabular-nums">
-          <span>待导入主机预览（共 {{ parseResult.servers.length }} 台：预计新增 {{ previewStats.added }} 台，更新已有 {{ previewStats.updated }} 台）</span>
-          <el-checkbox v-if="parseResult.settings" v-model="applySettingsOnImport">
+          <span>待导入主机预览（共 {{ previewRows.length }} 台：预计新增 {{ previewStats.added }} 台，更新已有 {{ previewStats.updated }} 台）</span>
+          <el-checkbox v-if="importPreviewSettings" v-model="applySettingsOnImport">
             同步应用文件中的全局偏好设置
           </el-checkbox>
         </div>
@@ -203,7 +285,7 @@
           </el-table-column>
           <el-table-column label="主机地址" min-width="140">
             <template #default="{ row }">
-              <span class="mono-val tabular-nums">{{ settingsStore.maskHost(row.host, row.port || 22) }}</span>
+              <span class="mono-val tabular-nums">{{ settingsStore.maskHost(row.host || '', row.port || 22) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="认证凭据" width="118">
@@ -226,14 +308,19 @@
         <el-button class="apple-btn" @click="dialogVisible = false">关闭</el-button>
 
         <template v-if="activeTab === 'export'">
-          <el-button class="apple-btn" :loading="fullExportLoading" @click="handleCopyExport">
+          <el-button
+            class="apple-btn"
+            :loading="exportLoading"
+            :disabled="Boolean(exportValidationError)"
+            @click="handleCopyExport"
+          >
             复制 JSON
           </el-button>
           <el-button
             type="primary"
             class="apple-btn primary-btn"
-            :loading="fullExportLoading"
-            :disabled="exportTargetServers.length === 0"
+            :loading="exportLoading"
+            :disabled="Boolean(exportValidationError)"
             @click="handleDownloadExport"
           >
             下载 .json 配置文件
@@ -245,10 +332,10 @@
             type="primary"
             class="apple-btn primary-btn"
             :loading="importing"
-            :disabled="parseResult.servers.length === 0 || Boolean(parseResult.error)"
+            :disabled="!canConfirmImport"
             @click="handleExecuteImport"
           >
-            确认导入 ({{ parseResult.servers.length }} 台)
+            确认导入 ({{ previewRows.length }} 台)
           </el-button>
         </template>
       </div>
@@ -259,7 +346,13 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getServers, importServers, ServerItem } from '../api'
+import {
+  exportServersConfig,
+  previewImportServers,
+  importServers,
+  ImportPreviewServerItem,
+  ServerItem
+} from '../api'
 import { useServerStore } from '../store/server'
 import { useSettingsStore, GlobalSettingsState } from '../store/settings'
 import { downloadTextContent } from '../utils/localDownload'
@@ -291,8 +384,12 @@ const exportMaskHost = ref(false)
 const exportAllGroups = ref(true)
 const exportSelectedGroups = ref<string[]>([])
 const exportIncludeSettings = ref(true)
-const fullExportServers = ref<ServerItem[]>([])
-const fullExportLoading = ref(false)
+const exportPassphrase = ref('')
+const exportPassphraseConfirm = ref('')
+const allowPlaintextExport = ref(false)
+const exportLoading = ref(false)
+const generatedExportJson = ref('')
+const activePreviewCollapse = ref<string[]>([])
 
 // 导入控制状态
 const importInputSource = ref<'file' | 'paste'>('file')
@@ -303,6 +400,12 @@ const isDragOver = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const applySettingsOnImport = ref(true)
 const importing = ref(false)
+const importPassphrase = ref('')
+const importPreviewLoading = ref(false)
+const importPreviewError = ref('')
+const previewRows = ref<ImportPreviewServerItem[]>([])
+const importPreviewSettings = ref<Partial<GlobalSettingsState> | null>(null)
+const importPreviewStats = ref({ added: 0, updated: 0 })
 
 const resolveGroupLabel = (s: Partial<ServerItem>) => {
   return s.group?.trim() || s.tags?.[0]?.trim() || '未分组'
@@ -326,42 +429,23 @@ const handleExportAllGroupsChange = (val: any) => {
   }
 }
 
-const fetchFullServersIfNeeded = async () => {
-  if (exportSecurityMode.value !== 'full') return
-  fullExportLoading.value = true
-  try {
-    const res: any = await getServers(false)
-    const list: ServerItem[] = res.data || []
-    fullExportServers.value = list.map((s) => {
-      const local = serverStore.localCredentials[s.id]
-      return {
-        ...s,
-        password: s.password || local?.password || '',
-        privateKey: s.privateKey || local?.privateKey || '',
-        passphrase: s.passphrase || local?.passphrase || ''
-      }
-    })
-  } catch {
-    fullExportServers.value = serverStore.servers.map((s) => ({
-      ...s,
-      password: s.password || serverStore.localCredentials[s.id]?.password || '',
-      privateKey: s.privateKey || serverStore.localCredentials[s.id]?.privateKey || '',
-      passphrase: s.passphrase || serverStore.localCredentials[s.id]?.passphrase || ''
-    }))
-  } finally {
-    fullExportLoading.value = false
-  }
+const resetTransientSensitiveState = () => {
+  exportPassphrase.value = ''
+  exportPassphraseConfirm.value = ''
+  allowPlaintextExport.value = false
+  generatedExportJson.value = ''
+  activePreviewCollapse.value = []
+  importPassphrase.value = ''
+  importPreviewError.value = ''
+  previewRows.value = []
+  importPreviewSettings.value = null
+  importPreviewStats.value = { added: 0, updated: 0 }
 }
-
-watch(exportSecurityMode, (mode) => {
-  if (mode === 'full') {
-    fetchFullServersIfNeeded()
-  }
-})
 
 watch(
   () => props.modelValue,
   (visible) => {
+    resetTransientSensitiveState()
     if (visible) {
       activeTab.value = props.initialTab || 'export'
       exportSecurityMode.value = 'safe'
@@ -372,41 +456,44 @@ watch(
       uploadedFileName.value = ''
       importStrategy.value = 'merge'
       applySettingsOnImport.value = true
+    } else {
+      rawImportText.value = ''
+      uploadedFileName.value = ''
     }
   }
 )
 
+watch(exportSecurityMode, () => {
+  exportPassphrase.value = ''
+  exportPassphraseConfirm.value = ''
+  allowPlaintextExport.value = false
+  generatedExportJson.value = ''
+})
+
+watch(
+  [
+    exportSecurityMode,
+    exportMaskHost,
+    exportAllGroups,
+    exportSelectedGroups,
+    exportIncludeSettings,
+    exportPassphrase,
+    exportPassphraseConfirm,
+    allowPlaintextExport
+  ],
+  () => {
+    generatedExportJson.value = ''
+    if (activePreviewCollapse.value.includes('preview') && exportSecurityMode.value === 'safe') {
+      refreshExportPreview()
+    }
+  },
+  { deep: true }
+)
+
 const exportTargetServers = computed(() => {
-  const source = exportSecurityMode.value === 'full' && fullExportServers.value.length > 0
-    ? fullExportServers.value
-    : serverStore.servers
-
-  const filtered = exportAllGroups.value
-    ? source
-    : source.filter((s) => exportSelectedGroups.value.includes(resolveGroupLabel(s)))
-
-  return filtered.map((s) => {
-    const item: Record<string, any> = {
-      id: s.id,
-      name: s.name,
-      host: exportSecurityMode.value === 'safe' && exportMaskHost.value ? '0.0.0.0' : s.host,
-      port: s.port || 22,
-      user: s.user || 'root',
-      authType: s.authType || 'password',
-      group: s.group || '',
-      tags: s.tags || [],
-      backupPaths: s.backupPaths || [],
-      backupCommand: s.backupCommand || '',
-      attachmentPaths: s.attachmentPaths || [],
-      sortOrder: s.sortOrder || 0
-    }
-    if (exportSecurityMode.value === 'full') {
-      if (s.password) item.password = s.password
-      if (s.privateKey) item.privateKey = s.privateKey
-      if (s.passphrase) item.passphrase = s.passphrase
-    }
-    return item
-  })
+  const source = serverStore.servers
+  if (exportAllGroups.value) return source
+  return source.filter((s) => exportSelectedGroups.value.includes(resolveGroupLabel(s)))
 })
 
 const exportGroupCount = computed(() => {
@@ -417,12 +504,42 @@ const exportGroupCount = computed(() => {
   return set.size
 })
 
-const generatedExportJson = computed(() => {
-  const payload: Record<string, any> = {
-    schemaVersion: 2,
-    exportedAt: new Date().toISOString(),
-    securityMode: exportSecurityMode.value,
-    servers: exportTargetServers.value
+const exportValidationError = computed(() => {
+  if (exportTargetServers.value.length === 0) {
+    return '请至少选择 1 台待导出的主机'
+  }
+  if (exportSecurityMode.value === 'full') {
+    const pass = exportPassphrase.value
+    if (pass.trim().length > 0) {
+      if (pass !== exportPassphraseConfirm.value) {
+        return '两次输入的传输加密口令不一致'
+      }
+    } else if (!allowPlaintextExport.value) {
+      return '请设置传输加密口令，或勾选确认明文导出风险'
+    }
+  }
+  return ''
+})
+
+const exportSecurityChipClass = computed(() => {
+  if (exportSecurityMode.value === 'safe') return 'ok'
+  return exportPassphrase.value.trim().length > 0 ? 'ok' : 'warn'
+})
+
+const exportSecurityChipText = computed(() => {
+  if (exportSecurityMode.value === 'safe') return '已安全剔除密码与私钥'
+  if (exportPassphrase.value.trim().length > 0) return '口令已保护 (AES-256-GCM)'
+  return '含明文凭据（需谨慎保管）'
+})
+
+const buildExportRequestPayload = () => {
+  const payload: Parameters<typeof exportServersConfig>[0] = {
+    mode: exportSecurityMode.value,
+    maskHost: exportSecurityMode.value === 'safe' && exportMaskHost.value,
+    includeSettings: exportIncludeSettings.value
+  }
+  if (!exportAllGroups.value) {
+    payload.serverIds = exportTargetServers.value.map((s) => s.id)
   }
   if (exportIncludeSettings.value) {
     payload.settings = {
@@ -431,31 +548,76 @@ const generatedExportJson = computed(() => {
       dashboardViewMode: settingsStore.dashboardViewMode
     }
   }
-  return JSON.stringify(payload, null, 2)
-})
+  if (exportSecurityMode.value === 'full') {
+    if (exportPassphrase.value.trim().length > 0) {
+      payload.passphrase = exportPassphrase.value
+    } else {
+      payload.allowPlaintext = allowPlaintextExport.value
+    }
+  }
+  return payload
+}
+
+const ensureExportJson = async (): Promise<string | null> => {
+  if (exportValidationError.value) {
+    ElMessage.warning(exportValidationError.value)
+    return null
+  }
+  exportLoading.value = true
+  try {
+    const res: any = await exportServersConfig(buildExportRequestPayload())
+    const jsonText = String(res.json || '')
+    generatedExportJson.value = jsonText
+    return jsonText
+  } catch (err: any) {
+    ElMessage.error(`生成导出配置失败: ${err.message}`)
+    return null
+  } finally {
+    exportLoading.value = false
+  }
+}
+
+const refreshExportPreview = async () => {
+  if (exportValidationError.value) return
+  await ensureExportJson()
+}
+
+const handlePreviewCollapseChange = (names: any) => {
+  const list = Array.isArray(names) ? names : []
+  if (list.includes('preview') && !generatedExportJson.value && !exportValidationError.value) {
+    refreshExportPreview()
+  }
+}
 
 const handleCopyExport = async () => {
-  if (exportSecurityMode.value === 'full' && fullExportServers.value.length === 0) {
-    await fetchFullServersIfNeeded()
-  }
-  await navigator.clipboard.writeText(generatedExportJson.value)
-  ElMessage.success('配置 JSON 已复制到剪贴板')
+  const jsonText = await ensureExportJson()
+  if (!jsonText) return
+  await navigator.clipboard.writeText(jsonText)
+  ElMessage.success(
+    exportSecurityMode.value === 'full' && exportPassphrase.value.trim().length > 0
+      ? '已复制口令加密配置 JSON 到剪贴板'
+      : '配置 JSON 已复制到剪贴板'
+  )
 }
 
 const handleDownloadExport = async () => {
-  if (exportSecurityMode.value === 'full' && fullExportServers.value.length === 0) {
-    await fetchFullServersIfNeeded()
-  }
-  const suffix = exportSecurityMode.value === 'full' ? 'full' : 'safe'
+  const jsonText = await ensureExportJson()
+  if (!jsonText) return
+  const suffix =
+    exportSecurityMode.value === 'full'
+      ? exportPassphrase.value.trim().length > 0
+        ? 'full-encrypted'
+        : 'full'
+      : 'safe'
   const fileName = `monitor-servers-${suffix}-${new Date().toISOString().slice(0, 10)}.json`
   try {
-    await downloadTextContent(fileName, generatedExportJson.value, 'application/json;charset=utf-8')
+    await downloadTextContent(fileName, jsonText, 'application/json;charset=utf-8')
   } catch (err: any) {
     ElMessage.error(`导出保存失败: ${err?.message || err}`)
   }
 }
 
-// ---- 导入解析逻辑 ----
+// ---- 导入解析与解密预览逻辑 ----
 const triggerFilePicker = () => {
   fileInputRef.value?.click()
 }
@@ -485,80 +647,116 @@ const handleFileDrop = (e: DragEvent) => {
   if (file) readFileContent(file)
 }
 
-const parseResult = computed<{
-  servers: Partial<ServerItem>[]
-  settings: Partial<GlobalSettingsState> | null
+const importEnvelopeMeta = computed<{
+  status: 'empty' | 'syntax_error' | 'encrypted' | 'plain' | 'invalid_structure'
+  serverCount: number
   error: string
 }>(() => {
   const txt = rawImportText.value.trim()
   if (!txt) {
-    return { servers: [], settings: null, error: '' }
+    return { status: 'empty', serverCount: 0, error: '' }
   }
   try {
     const parsed = JSON.parse(txt)
     if (Array.isArray(parsed)) {
-      return { servers: parsed, settings: null, error: '' }
+      return { status: 'plain', serverCount: parsed.length, error: '' }
     }
-    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.servers)) {
-      return {
-        servers: parsed.servers,
-        settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : null,
-        error: ''
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.encryption && typeof parsed.encryption === 'object') {
+        return {
+          status: 'encrypted',
+          serverCount: Number(parsed.serverCount || 0),
+          error: ''
+        }
+      }
+      if (Array.isArray(parsed.servers)) {
+        return { status: 'plain', serverCount: parsed.servers.length, error: '' }
       }
     }
-    return { servers: [], settings: null, error: 'JSON 结构不支持：须为服务器数组，或包含 servers 数组的配置对象' }
+    return {
+      status: 'invalid_structure',
+      serverCount: 0,
+      error: 'JSON 结构不支持：须为服务器数组，或包含 servers / encryption 的配置对象'
+    }
   } catch (err: any) {
-    return { servers: [], settings: null, error: `JSON 语法解析失败: ${err.message}` }
+    return {
+      status: 'syntax_error',
+      serverCount: 0,
+      error: `JSON 语法解析失败: ${err.message}`
+    }
   }
 })
 
-const findMatchingExistingServer = (candidate: Partial<ServerItem>) => {
-  if (candidate.id) {
-    const byId = serverStore.servers.find((s) => s.id === candidate.id)
-    if (byId) return byId
+const requestImportPreview = async () => {
+  if (importEnvelopeMeta.value.status === 'empty' || Boolean(importEnvelopeMeta.value.error)) {
+    return
   }
-  return serverStore.servers.find(
-    (s) =>
-      s.host === candidate.host &&
-      (s.port || 22) === (candidate.port || 22) &&
-      (s.user || 'root') === (candidate.user || 'root') &&
-      s.name === candidate.name
-  )
+  importPreviewLoading.value = true
+  importPreviewError.value = ''
+  try {
+    const res: any = await previewImportServers({
+      rawJson: rawImportText.value,
+      passphrase: importPassphrase.value || undefined
+    })
+    if (res.needsPassphrase) {
+      previewRows.value = []
+      importPreviewSettings.value = null
+      importPreviewStats.value = { added: 0, updated: 0 }
+      return
+    }
+    previewRows.value = Array.isArray(res.servers) ? res.servers : []
+    importPreviewSettings.value =
+      res.settings && typeof res.settings === 'object' ? res.settings : null
+    importPreviewStats.value = {
+      added: Number(res.added || 0),
+      updated: Number(res.updated || 0)
+    }
+  } catch (err: any) {
+    previewRows.value = []
+    importPreviewSettings.value = null
+    importPreviewStats.value = { added: 0, updated: 0 }
+    importPreviewError.value = err?.message || '解析或解密失败'
+  } finally {
+    importPreviewLoading.value = false
+  }
 }
 
-const previewRows = computed(() => {
-  return parseResult.value.servers.map((s) => {
-    const matched = findMatchingExistingServer(s)
-    return {
-      ...s,
-      exists: Boolean(matched),
-      hasCreds: Boolean(s.password || s.privateKey)
-    }
-  })
+watch(rawImportText, () => {
+  importPassphrase.value = ''
+  importPreviewError.value = ''
+  previewRows.value = []
+  importPreviewSettings.value = null
+  importPreviewStats.value = { added: 0, updated: 0 }
+  if (importEnvelopeMeta.value.status === 'plain') {
+    requestImportPreview()
+  }
 })
 
-const previewStats = computed(() => {
-  let added = 0
-  let updated = 0
-  for (const row of previewRows.value) {
-    if (row.exists) updated++
-    else added++
-  }
-  return { added, updated }
+const previewStats = computed(() => importPreviewStats.value)
+
+const canConfirmImport = computed(() => {
+  return (
+    previewRows.value.length > 0 &&
+    !importEnvelopeMeta.value.error &&
+    !importPreviewError.value
+  )
 })
 
 const handleExecuteImport = async () => {
-  if (parseResult.value.servers.length === 0) return
+  if (!canConfirmImport.value) return
   importing.value = true
   try {
     const res: any = await importServers({
       mode: importStrategy.value,
-      servers: parseResult.value.servers
+      rawJson: rawImportText.value,
+      passphrase: importPassphrase.value || undefined
     })
-    if (parseResult.value.settings && applySettingsOnImport.value) {
-      settingsStore.applyImportedSettings(parseResult.value.settings)
+    if (importPreviewSettings.value && applySettingsOnImport.value) {
+      settingsStore.applyImportedSettings(importPreviewSettings.value)
     }
     ElMessage.success(res.message || '配置导入成功')
+    importPassphrase.value = ''
+    rawImportText.value = ''
     dialogVisible.value = false
     emit('imported')
   } catch (err: any) {
@@ -796,5 +994,61 @@ const handleExecuteImport = async () => {
 .mono-textarea :deep(textarea) {
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.passphrase-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.passphrase-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.passphrase-hint {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.plaintext-confirm-check {
+  margin-top: 2px;
+  color: var(--status-warn);
+}
+
+.preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.unlock-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.unlock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.unlock-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 </style>

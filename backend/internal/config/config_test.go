@@ -1,9 +1,13 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -295,5 +299,208 @@ func TestReorderConcurrencyStress(t *testing.T) {
 	}
 	if len(seen) != hostCount {
 		t.Fatalf("expected %d unique host IDs, got %d", hostCount, len(seen))
+	}
+}
+
+func TestCredentialsEncryptedOnDiskAndDecryptedInMemory(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "servers.json")
+	cm, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatalf("NewConfigManager failed: %v", err)
+	}
+
+	want := ServerConfig{
+		ID:         "enc-node-1",
+		Name:       "加密测试机",
+		Host:       "10.10.10.10",
+		Port:       2222,
+		User:       "ops-deploy",
+		Password:   "P@ssw0rd-VerySecret!",
+		PrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----",
+		Passphrase: "KeyUnlock#8899",
+	}
+	if err := cm.Upsert(want); err != nil {
+		t.Fatalf("Upsert failed: %v", err)
+	}
+
+	// 1. 磁盘 JSON 中禁止出现任何明文凭据，全部须带 enc:v1: 前缀
+	rawBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read servers.json failed: %v", err)
+	}
+	rawText := string(rawBytes)
+	for _, secret := range []string{want.User, want.Password, "b3BlbnNzaC1rZXktdjE=", want.Passphrase} {
+		if strings.Contains(rawText, secret) {
+			t.Fatalf("plaintext secret leaked in servers.json: %q", secret)
+		}
+	}
+
+	var diskList []ServerConfig
+	if err := json.Unmarshal(rawBytes, &diskList); err != nil {
+		t.Fatalf("unmarshal disk servers.json failed: %v", err)
+	}
+	if len(diskList) != 1 {
+		t.Fatalf("expected 1 disk entry, got %d", len(diskList))
+	}
+	diskItem := diskList[0]
+	for name, val := range map[string]string{
+		"user":       diskItem.User,
+		"password":   diskItem.Password,
+		"privateKey": diskItem.PrivateKey,
+		"passphrase": diskItem.Passphrase,
+	} {
+		if !strings.HasPrefix(val, CipherPrefix) {
+			t.Fatalf("disk field %s expected prefix %s, got %q", name, CipherPrefix, val)
+		}
+	}
+
+	// 2. 内存与重新加载后的实例均应完整还原明文
+	gotMem, ok := cm.Get(want.ID)
+	if !ok {
+		t.Fatalf("server missing in memory")
+	}
+	if gotMem.User != want.User || gotMem.Password != want.Password || gotMem.PrivateKey != want.PrivateKey || gotMem.Passphrase != want.Passphrase {
+		t.Fatalf("in-memory credentials mismatch: got %+v", gotMem)
+	}
+
+	cmReloaded, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatalf("reload NewConfigManager failed: %v", err)
+	}
+	gotReload, ok := cmReloaded.Get(want.ID)
+	if !ok {
+		t.Fatalf("reloaded server missing")
+	}
+	if gotReload.User != want.User || gotReload.Password != want.Password || gotReload.PrivateKey != want.PrivateKey || gotReload.Passphrase != want.Passphrase {
+		t.Fatalf("reloaded credentials mismatch: got %+v", gotReload)
+	}
+}
+
+func TestAutoMigrateLegacyPlaintextServersJSON(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "servers.json")
+	legacyJSON := `[
+  {
+    "id": "legacy-1",
+    "name": "老版本明文主机",
+    "host": "192.168.10.20",
+    "port": 22,
+    "user": "legacyadmin",
+    "password": "LegacyPlainPassword#123",
+    "privateKey": "",
+    "passphrase": "",
+    "sortOrder": 1
+  }
+]`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0600); err != nil {
+		t.Fatalf("write legacy servers.json failed: %v", err)
+	}
+
+	cm, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatalf("NewConfigManager migration failed: %v", err)
+	}
+	got, ok := cm.Get("legacy-1")
+	if !ok {
+		t.Fatalf("migrated server not found in memory")
+	}
+	if got.User != "legacyadmin" || got.Password != "LegacyPlainPassword#123" {
+		t.Fatalf("migrated plaintext mismatch: %+v", got)
+	}
+
+	rawAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read migrated servers.json failed: %v", err)
+	}
+	if strings.Contains(string(rawAfter), "legacyadmin") || strings.Contains(string(rawAfter), "LegacyPlainPassword#123") {
+		t.Fatalf("legacy plaintext remained on disk after migration: %s", string(rawAfter))
+	}
+	var diskList []ServerConfig
+	if err := json.Unmarshal(rawAfter, &diskList); err != nil {
+		t.Fatalf("unmarshal migrated file failed: %v", err)
+	}
+	if !strings.HasPrefix(diskList[0].User, CipherPrefix) || !strings.HasPrefix(diskList[0].Password, CipherPrefix) {
+		t.Fatalf("expected encrypted fields after migration, got user=%q password=%q", diskList[0].User, diskList[0].Password)
+	}
+}
+
+func TestDecryptFailWithWrongKeyDoesNotOverwriteFile(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "servers.json")
+	v1, err := NewVaultWithKey(bytes.Repeat([]byte{0x11}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := NewVaultWithKey(bytes.Repeat([]byte{0x22}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cm1, err := NewConfigManagerWithVault(cfgPath, v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cm1.Upsert(ServerConfig{
+		ID:       "s-key",
+		Name:     "密钥隔离测试",
+		Host:     "10.0.0.8",
+		User:     "root",
+		Password: "VerySecretPassword",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 错误密钥拒绝启动且不得破坏磁盘文件
+	if _, err := NewConfigManagerWithVault(cfgPath, v2); err == nil {
+		t.Fatalf("expected error loading encrypted config with wrong vault key")
+	}
+	afterWrongKeyBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeBytes, afterWrongKeyBytes) {
+		t.Fatalf("servers.json was unexpectedly modified on failed key load")
+	}
+
+	// 篡改密文后同密钥加载也应报校验错误
+	var list []ServerConfig
+	if err := json.Unmarshal(beforeBytes, &list); err != nil {
+		t.Fatal(err)
+	}
+	list[0].Password = list[0].Password[:len(list[0].Password)-2] + "AA"
+	tamperedBytes, _ := json.MarshalIndent(list, "", "  ")
+	if err := os.WriteFile(cfgPath, tamperedBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewConfigManagerWithVault(cfgPath, v1); err == nil {
+		t.Fatalf("expected tamper verification error on modified ciphertext")
+	}
+}
+
+func TestExportEnvelopeEncryptDecryptRoundTrip(t *testing.T) {
+	sample := []byte(`[{"id":"n1","user":"root","password":"Secret!@#"}]`)
+	if _, err := EncryptExportPayload(sample, "   "); err == nil {
+		t.Fatalf("expected error for blank passphrase")
+	}
+	env, err := EncryptExportPayload(sample, "CrossDevice-Pass-2026")
+	if err != nil {
+		t.Fatalf("EncryptExportPayload failed: %v", err)
+	}
+	if env.Algorithm != ExportEncAlgorithm || env.Iterations != ExportEncIterations {
+		t.Fatalf("unexpected envelope metadata: %+v", env)
+	}
+	if _, err := DecryptExportPayload(env, "WrongPass"); err == nil {
+		t.Fatalf("expected error decrypting with wrong passphrase")
+	}
+	plain, err := DecryptExportPayload(env, "CrossDevice-Pass-2026")
+	if err != nil {
+		t.Fatalf("DecryptExportPayload failed: %v", err)
+	}
+	if !bytes.Equal(plain, sample) {
+		t.Fatalf("decrypted payload mismatch: got %q, want %q", string(plain), string(sample))
 	}
 }

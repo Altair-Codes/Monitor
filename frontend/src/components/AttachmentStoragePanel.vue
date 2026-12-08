@@ -1125,29 +1125,36 @@ defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
 .segmented-control {
   display: inline-flex;
   align-items: center;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
+  background: var(--seg-track-bg);
+  border: 1px solid var(--seg-track-border);
   border-radius: var(--radius-md);
   padding: 3px;
   gap: 3px;
 }
 
 .seg-btn {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   padding: 5px 12px;
-  border-radius: 6px;
+  border-radius: 7px;
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 1.25;
   color: var(--ink-secondary);
   cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.seg-btn:hover {
+  color: var(--ink-primary);
 }
 
 .seg-btn.active {
-  background: var(--bg-surface);
-  color: var(--ink-primary);
+  background: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--seg-active-shadow);
 }
 
 .browse-search-box {

@@ -1,21 +1,30 @@
 import { defineStore } from 'pinia'
 import { checkHealth, getServers, reorderServers as reorderServersApi, ServerItem } from '../api'
 
+const purgeLegacyCredentialStorage = () => {
+  try {
+    localStorage.removeItem('MONITOR_LOCAL_CREDS')
+    localStorage.removeItem('MONITOR_OFFLINE_SERVERS')
+    sessionStorage.removeItem('CURRENT_SERVER_SECRET')
+  } catch (_) {}
+}
+
 export const useServerStore = defineStore('server', {
-  state: () => ({
-    servers: [] as ServerItem[],
-    activeServerId: '' as string,
-    reorderSeq: 0,
-    bridgeStatus: {
-      online: false,
-      mode: '',
-      checking: false,
-      lastCheck: null as Date | null,
-      error: ''
-    },
-    // 浏览器本地持久化的凭证缓存（密码与私钥存在本地，绝不上云）
-    localCredentials: JSON.parse(localStorage.getItem('MONITOR_LOCAL_CREDS') || '{}') as Record<string, { password?: string, privateKey?: string, passphrase?: string }>
-  }),
+  state: () => {
+    purgeLegacyCredentialStorage()
+    return {
+      servers: [] as ServerItem[],
+      activeServerId: '' as string,
+      reorderSeq: 0,
+      bridgeStatus: {
+        online: false,
+        mode: '',
+        checking: false,
+        lastCheck: null as Date | null,
+        error: ''
+      }
+    }
+  },
 
   getters: {
     activeServer: (state): ServerItem | undefined => {
@@ -41,50 +50,13 @@ export const useServerStore = defineStore('server', {
     },
 
     async loadServers() {
-      try {
-        const res: any = await getServers(false)
-        const remoteList: ServerItem[] = res.data || []
-        
-        // 与本地浏览器凭证缓存融合
-        this.servers = remoteList.map(s => {
-          const local = this.localCredentials[s.id]
-          if (local) {
-            return {
-              ...s,
-              password: s.password || local.password,
-              privateKey: s.privateKey || local.privateKey,
-              passphrase: s.passphrase || local.passphrase
-            }
-          }
-          return s
-        })
+      purgeLegacyCredentialStorage()
+      const res: any = await getServers(true)
+      this.servers = res.data || []
 
-        if (!this.activeServerId && this.servers.length > 0) {
-          this.activeServerId = this.servers[0].id
-        }
-      } catch (err) {
-        // 如果无法连上后端，尝试从浏览器 LocalStorage 读取全量离线配置
-        const offline = localStorage.getItem('MONITOR_OFFLINE_SERVERS')
-        if (offline) {
-          try {
-            this.servers = JSON.parse(offline)
-            if (!this.activeServerId && this.servers.length > 0) {
-              this.activeServerId = this.servers[0].id
-            }
-          } catch (_) {}
-        }
-        throw err
+      if (!this.activeServerId && this.servers.length > 0) {
+        this.activeServerId = this.servers[0].id
       }
-    },
-
-    saveLocalCredential(id: string, creds: { password?: string, privateKey?: string, passphrase?: string }) {
-      this.localCredentials[id] = { ...creds }
-      localStorage.setItem('MONITOR_LOCAL_CREDS', JSON.stringify(this.localCredentials))
-    },
-
-    removeLocalCredential(id: string) {
-      delete this.localCredentials[id]
-      localStorage.setItem('MONITOR_LOCAL_CREDS', JSON.stringify(this.localCredentials))
     },
 
     async reorderServers(orderedIds: string[]) {
@@ -127,16 +99,6 @@ export const useServerStore = defineStore('server', {
         }
         throw err
       }
-    },
-
-    exportConfigJson(): string {
-      const data = this.servers.map(s => ({
-        ...s,
-        password: s.password || this.localCredentials[s.id]?.password || '',
-        privateKey: s.privateKey || this.localCredentials[s.id]?.privateKey || '',
-        passphrase: s.passphrase || this.localCredentials[s.id]?.passphrase || ''
-      }))
-      return JSON.stringify(data, null, 2)
     }
   }
 })

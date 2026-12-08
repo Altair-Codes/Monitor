@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -89,7 +88,7 @@ func CorsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE, UPDATE")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, X-Server-Config, Access-Control-Request-Private-Network")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, Access-Control-Request-Private-Network")
 		c.Writer.Header().Set("Access-Control-Allow-Private-Network", "true")
 		c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Disposition")
 		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
@@ -102,17 +101,8 @@ func CorsMiddleware() gin.HandlerFunc {
 	}
 }
 
-// resolveServer 解析请求对应的服务器配置
-// 优先使用请求体或 Header 中传入的临时完整配置（纯浏览器缓存模式），若无则从本地 servers.json 读取
-func (app *ServerApp) resolveServer(c *gin.Context, id string) (config.ServerConfig, error) {
-	// 检查 Header 是否附带凭据
-	if customHeader := c.GetHeader("X-Server-Config"); customHeader != "" {
-		var customCfg config.ServerConfig
-		if err := json.Unmarshal([]byte(customHeader), &customCfg); err == nil && customCfg.Host != "" {
-			return customCfg, nil
-		}
-	}
-
+// resolveServer 解析请求对应的服务器配置，统一从本地加密配置管理器读取
+func (app *ServerApp) resolveServer(_ *gin.Context, id string) (config.ServerConfig, error) {
 	cfg, ok := app.Config.Get(id)
 	if !ok {
 		return config.ServerConfig{}, fmt.Errorf("服务器 [%s] 不存在", id)
@@ -246,11 +236,9 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			})
 		}
 
-		// 2. 服务器列表与配置
+		// 2. 服务器列表与配置（恒定返回脱敏结构，禁止下发密码与私钥明文）
 		api.GET("/servers", func(c *gin.Context) {
-			safeQuery := c.DefaultQuery("safe", "true")
-			safe := safeQuery == "true"
-			c.JSON(http.StatusOK, gin.H{"data": app.Config.GetAll(safe)})
+			c.JSON(http.StatusOK, gin.H{"data": app.Config.GetAll(true)})
 		})
 
 		api.GET("/servers/:id", func(c *gin.Context) {
@@ -310,17 +298,16 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			c.JSON(http.StatusOK, gin.H{"message": "删除成功"})
 		})
 
-		// 测试 SSH 连通性
+		// 测试 SSH 连通性（编辑已有主机时自动沿用本地已加密保存但前端留空的凭据）
 		api.POST("/servers/test", func(c *gin.Context) {
 			var s config.ServerConfig
 			if err := c.ShouldBindJSON(&s); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
-			// 若只传了 ID，自动补全本地凭据
-			if s.Host == "" && s.ID != "" {
+			if s.ID != "" {
 				if saved, ok := app.Config.Get(s.ID); ok {
-					s = saved
+					mergeMissingServerCredentials(&s, saved)
 				}
 			}
 
@@ -338,59 +325,10 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			})
 		})
 
-		// 批量导入（兼容纯数组与带 mode 的结构化导入）
-		api.POST("/servers/import", func(c *gin.Context) {
-			rawBody, err := c.GetRawData()
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "读取导入请求体失败"})
-				return
-			}
-
-			mode := "merge"
-			var list []config.ServerConfig
-			trimmed := strings.TrimSpace(string(rawBody))
-			if strings.HasPrefix(trimmed, "[") {
-				if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
-					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-					return
-				}
-			} else {
-				var payload struct {
-					Mode    string                `json:"mode"`
-					Servers []config.ServerConfig `json:"servers"`
-				}
-				if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-					return
-				}
-				if strings.TrimSpace(payload.Mode) != "" {
-					mode = payload.Mode
-				}
-				list = payload.Servers
-			}
-
-			start := time.Now()
-			res, err := app.Config.ImportWithOptions(list, mode)
-			status := "success"
-			errStr := ""
-			outSummary := ""
-			if err != nil {
-				status = "failed"
-				errStr = err.Error()
-			} else if res != nil {
-				outSummary = fmt.Sprintf("mode=%s added=%d updated=%d total=%d", res.Mode, res.Added, res.Updated, res.Total)
-			}
-			app.Audit.Record("global", "全局配置中心", "import_servers", fmt.Sprintf("%d 台主机 (%s)", len(list), mode), "Web-User", status, time.Since(start), outSummary, errStr)
-
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			c.JSON(http.StatusOK, gin.H{
-				"message": fmt.Sprintf("导入完成：新增 %d 台、更新 %d 台（当前共 %d 台）", res.Added, res.Updated, res.Total),
-				"data":    res,
-			})
-		})
+		// 导出、预览解密与批量导入（支持传输口令加密信封及旧版明文格式兼容）
+		api.POST("/servers/export", app.handleExportServers)
+		api.POST("/servers/import-preview", app.handleImportPreview)
+		api.POST("/servers/import", app.handleImportServers)
 
 		// 3. 基础指标采集 (CPU, 内存, 磁盘, 负载)
 		api.GET("/servers/:id/metrics", func(c *gin.Context) {

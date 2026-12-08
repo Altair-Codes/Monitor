@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { runThemeTransition } from '../utils/themeTransition'
 
 export type DashboardViewMode = 'cards' | 'list' | 'cockpit'
 export type ThemeMode = 'light' | 'dark' | 'system'
@@ -118,7 +119,14 @@ export const useSettingsStore = defineStore('settings', {
       systemMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
       const handleChange = () => {
         if (this.themeMode === 'system') {
-          this.resolvedTheme = applyThemeToDOM('system')
+          const prevResolved = this.resolvedTheme
+          const nextResolved = resolveThemeMode('system')
+          runThemeTransition(
+            () => {
+              this.resolvedTheme = applyThemeToDOM('system')
+            },
+            { animate: prevResolved !== nextResolved }
+          )
         }
       }
       if (typeof systemMediaQuery.addEventListener === 'function') {
@@ -129,8 +137,15 @@ export const useSettingsStore = defineStore('settings', {
     },
 
     setThemeMode(mode: ThemeMode) {
+      const prevResolved = this.resolvedTheme
+      const nextResolved = resolveThemeMode(mode)
       this.themeMode = mode
-      this.resolvedTheme = applyThemeToDOM(mode)
+      runThemeTransition(
+        () => {
+          this.resolvedTheme = applyThemeToDOM(mode)
+        },
+        { animate: prevResolved !== nextResolved }
+      )
       this.persist()
     },
 

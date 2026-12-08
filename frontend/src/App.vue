@@ -3,6 +3,7 @@
     <div class="app-layout">
       <router-view />
       <DownloadTransferPanel />
+      <OverlayScrollbar :top-offset="56" />
     </div>
   </el-config-provider>
 </template>
@@ -11,6 +12,7 @@
 import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import DownloadTransferPanel from './components/DownloadTransferPanel.vue'
+import OverlayScrollbar from './components/OverlayScrollbar.vue'
 
 // 识别桌面容器平台：macOS WKWebView 注入 windowDragHandler，Windows WebView2 注入 __MONITOR_DESKTOP__
 const detectDesktopPlatform = (): 'macos' | 'windows' | 'web' => {
@@ -37,11 +39,20 @@ if (typeof document !== 'undefined') {
   margin: 0;
   padding: 0;
 }
+html,
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-variant-numeric: inherit;
 }
 .app-layout {
   min-height: 100vh;

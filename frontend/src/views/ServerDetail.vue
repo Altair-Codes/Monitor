@@ -223,7 +223,7 @@
       <!-- 右侧内容面板 -->
       <main
         ref="workspaceMainRef"
-        class="workspace-main"
+        class="workspace-main no-native-scrollbar"
         :class="{ 'is-terminal-mode': activeTab === 'terminal' }"
         @scroll.passive="updateBackToTopState"
       >
@@ -1519,6 +1519,13 @@
         </section>
       </main>
 
+      <OverlayScrollbar
+        v-if="activeTab !== 'terminal'"
+        :target="workspaceMainRef"
+        :use-window="false"
+        :top-offset="56"
+      />
+
       <transition name="backtop-fade">
         <button
           v-show="showBackToTop"
@@ -1846,6 +1853,7 @@ import UpdateModal from '../components/UpdateModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
 import ThemeModeSwitch from '../components/ThemeModeSwitch.vue'
 import DesktopWindowControls from '../components/DesktopWindowControls.vue'
+import OverlayScrollbar from '../components/OverlayScrollbar.vue'
 import AttachmentStoragePanel from '../components/AttachmentStoragePanel.vue'
 import ServerFileManagerPanel from '../components/ServerFileManagerPanel.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
@@ -3940,29 +3948,41 @@ onBeforeUnmount(() => {
 
 .segmented-control {
   display: inline-flex;
-  background: var(--bg-subtle);
-  padding: 2px;
-  border-radius: 8px;
+  align-items: center;
+  background: var(--seg-track-bg);
+  border: 1px solid var(--seg-track-border);
+  padding: 3px;
+  border-radius: var(--radius-md);
+  gap: 2px;
 }
 
 .seg-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   padding: 4px 10px;
-  border-radius: 6px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.25;
   color: var(--ink-secondary);
   cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.seg-btn:hover {
+  color: var(--ink-primary);
 }
 
 .seg-btn.active {
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  background: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-text);
+  box-shadow: var(--seg-active-shadow);
+  font-weight: 600;
 }
 
 /* 容器网格：随右侧工作区 100% 全宽按比例自适应拉伸 */
