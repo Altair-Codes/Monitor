@@ -366,6 +366,24 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			c.JSON(http.StatusOK, gin.H{"data": list})
 		})
 
+		// 服务器监听端口、实时出入站连接与防火墙策略总览
+		api.GET("/servers/:id/ports", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+
+			force := c.Query("force") == "1" || c.Query("force") == "true"
+			report, err := app.Detector.InspectPorts(cfg, force)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": report})
+		})
+
 		// Nginx 配置拓扑与文件树
 		api.GET("/servers/:id/nginx/configs", func(c *gin.Context) {
 			id := c.Param("id")

@@ -211,6 +211,11 @@
       <line x1="10" y1="11" x2="10" y2="17" />
       <line x1="14" y1="11" x2="14" y2="17" />
     </template>
+    <template v-else-if="name === 'ports'">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M8 10v4M12 10v4M16 10v4" />
+      <path d="M7 2v2M17 2v2M7 20v2M17 20v2" />
+    </template>
     <template v-else-if="name === 'grip'">
       <circle cx="9" cy="6" r="1.1" fill="currentColor" stroke="none" />
       <circle cx="15" cy="6" r="1.1" fill="currentColor" stroke="none" />

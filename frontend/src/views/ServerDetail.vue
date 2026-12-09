@@ -96,6 +96,19 @@
           <span class="nav-label">系统与性能监控</span>
         </button>
 
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'ports' }"
+          @click="activeTab = 'ports'"
+        >
+          <AppIcon name="ports" :size="16" />
+          <span class="nav-label">端口与出入站</span>
+          <span v-if="portsListeningCount > 0" class="nav-badge tabular-nums">
+            {{ portsListeningCount }}
+          </span>
+        </button>
+
         <div class="sidebar-group-title">容器与服务</div>
         <button
           type="button"
@@ -1482,6 +1495,14 @@
         </section>
 
         <!-- 5.5 附件存储管理（保留实例实现切换菜单不重置、不重复统计） -->
+        <ServerPortsPanel
+          v-if="portsTabActivated && currentServer"
+          ref="portsPanelRef"
+          v-show="activeTab === 'ports'"
+          :server-id="currentServer.id"
+          @loaded="portsListeningCount = $event.listeningTotal"
+        />
+
         <AttachmentStoragePanel
           v-if="attachmentsTabActivated && currentServer"
           v-show="activeTab === 'attachments'"
@@ -1856,6 +1877,7 @@ import DesktopWindowControls from '../components/DesktopWindowControls.vue'
 import OverlayScrollbar from '../components/OverlayScrollbar.vue'
 import AttachmentStoragePanel from '../components/AttachmentStoragePanel.vue'
 import ServerFileManagerPanel from '../components/ServerFileManagerPanel.vue'
+import ServerPortsPanel from '../components/ServerPortsPanel.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { transferState } from '../utils/transferStore'
 import { handleDesktopHeaderMouseDown, handleDesktopHeaderDblClick } from '../utils/desktopWindow'
@@ -1873,6 +1895,7 @@ const currentServer = computed(() => serverStore.servers.find(s => s.id === serv
 
 const VALID_DETAIL_TABS = new Set([
   'metrics',
+  'ports',
   'containers',
   'images',
   'compose',
@@ -1890,8 +1913,11 @@ const resolveQueryTab = (q: any): string => {
 }
 
 const activeTab = ref(resolveQueryTab(route.query.tab))
+const portsTabActivated = ref(activeTab.value === 'ports')
 const attachmentsTabActivated = ref(activeTab.value === 'attachments')
 const filesTabActivated = ref(activeTab.value === 'files')
+const portsPanelRef = ref<InstanceType<typeof ServerPortsPanel> | null>(null)
+const portsListeningCount = ref(0)
 const fileManagerRef = ref<InstanceType<typeof ServerFileManagerPanel> | null>(null)
 const sshTerminalRef = ref<InstanceType<typeof SshTerminal> | null>(null)
 const workspaceMainRef = ref<HTMLElement | null>(null)
@@ -1916,6 +1942,9 @@ const scrollWorkspaceToTop = () => {
 watch(
   activeTab,
   (tab) => {
+    if (tab === 'ports') {
+      portsTabActivated.value = true
+    }
     if (tab === 'attachments') {
       attachmentsTabActivated.value = true
     }
@@ -2681,6 +2710,8 @@ const refreshAllData = async () => {
   loading.value = true
   if (activeTab.value === 'metrics') {
     await fetchMetrics(true)
+  } else if (activeTab.value === 'ports') {
+    await portsPanelRef.value?.refresh(true)
   } else if (activeTab.value === 'containers') {
     await fetchContainers(autoTelemetry.value, true)
   } else if (activeTab.value === 'middlewares') {
@@ -3071,6 +3102,9 @@ const setupPolling = () => {
     pollTimer = setInterval(() => {
       if (isUnmounted || (typeof document !== 'undefined' && document.hidden)) return
       fetchMetrics(false)
+      if (activeTab.value === 'ports') {
+        portsPanelRef.value?.refresh(false)
+      }
       if (activeTab.value === 'containers' && !isFetchingContainers && isDockerInstalled.value) {
         fetchContainers(autoTelemetry.value, false)
       }
@@ -3088,6 +3122,9 @@ const handleDetailVisibilityChange = () => {
   } else {
     if (refreshInterval.value > 0 && Date.now() - lastPollTickAt >= refreshInterval.value * 1000) {
       fetchMetrics(false)
+      if (activeTab.value === 'ports') {
+        portsPanelRef.value?.refresh(false)
+      }
       if (activeTab.value === 'containers' && !isFetchingContainers && isDockerInstalled.value) {
         fetchContainers(autoTelemetry.value, false)
       }

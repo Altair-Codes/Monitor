@@ -506,6 +506,111 @@ export const getAuditLogs = (limit = 100) => apiClient.get(`/api/audit?limit=${l
 export const getMiddlewares = (id: string, force = false) =>
   apiClient.get(`/api/servers/${id}/middlewares${force ? '?force=1' : ''}`)
 
+export interface PortSummaryStats {
+  listeningTotal: number
+  publicListening: number
+  loopbackListening: number
+  dockerMappedListening: number
+  activeEstablished: number
+  inboundCount: number
+  outboundCount: number
+  outboundTargetCount: number
+  timeWaitCount: number
+  closeWaitCount: number
+  connectionsTruncated: boolean
+}
+
+export interface ListeningPortItem {
+  protocol: string
+  protoFamily: 'tcp' | 'udp'
+  bindAddress: string
+  port: number
+  pid?: string
+  processName?: string
+  processCommand?: string
+  serviceHint?: string
+  containerId?: string
+  containerName?: string
+  image?: string
+  exposure: 'public' | 'loopback'
+  firewallStatus: 'allowed' | 'blocked' | 'inactive' | 'unknown'
+  firewallNote?: string
+  establishedCount: number
+  totalConnCount: number
+}
+
+export interface SocketConnItem {
+  direction: 'inbound' | 'outbound'
+  protocol: string
+  protoFamily: 'tcp' | 'udp'
+  state: string
+  rawState?: string
+  localAddress: string
+  localPort: number
+  remoteAddress: string
+  remotePort: number
+  scope: 'loopback' | 'lan' | 'wan'
+  pid?: string
+  processName?: string
+  processCommand?: string
+  serviceHint?: string
+}
+
+export interface OutboundTargetAgg {
+  protocol: string
+  protoFamily: 'tcp' | 'udp'
+  remoteAddress: string
+  remotePort: number
+  serviceHint?: string
+  processName?: string
+  pid?: string
+  scope: 'loopback' | 'lan' | 'wan'
+  totalCount: number
+  establishedCount: number
+  statesSummary: string
+}
+
+export interface ConnStateCount {
+  state: string
+  count: number
+}
+
+export interface FirewallRuleItem {
+  portSpec: string
+  protocol: string
+  direction: 'in' | 'out'
+  action: 'allow' | 'deny'
+  source?: string
+  zoneOrChain?: string
+}
+
+export interface FirewallSnapshot {
+  engine: string
+  active: boolean
+  permissionDenied: boolean
+  defaultInbound?: string
+  defaultOutbound?: string
+  allowedServices?: string[]
+  allowedPorts?: FirewallRuleItem[]
+  outboundRules?: FirewallRuleItem[]
+  rawRules?: string[]
+  summary: string
+}
+
+export interface PortOverviewReport {
+  collectedAt: string
+  toolUsed: string
+  summary: PortSummaryStats
+  listeningPorts: ListeningPortItem[]
+  connections: SocketConnItem[]
+  outboundTargets: OutboundTargetAgg[]
+  stateCounts: ConnStateCount[]
+  firewall: FirewallSnapshot
+}
+
+export const getServerPorts = (id: string, force = false) =>
+  apiClient.get(`/api/servers/${id}/ports${force ? '?force=1' : ''}`)
+
 export interface RuntimeSshPoolStats {
   activeConnections: number
   idleConnections: number
