@@ -10,8 +10,8 @@
    - 目标 Linux 服务器无需安装任何常驻 Agent，仅通过标准 SSH 协议即可采集 CPU、内存、磁盘挂载点、系统负载、Docker 概要与备份文件状态。
 2. **本机网络直通 (Local Bridge / Standalone)**
    - 采集与运维请求直接由用户本机网络栈发出，无需把内网主机暴露到公网；支持在「本机网络 (VPN)」与「服务端网络」之间切换。
-3. **凭据本地安全隔离**
-   - 主机密码与 SSH 私钥仅持久化在本机应用数据目录（macOS：`~/Library/Application Support/MultiServerMonitor/servers.json`；Windows：`%APPDATA%\MultiServerMonitor\servers.json`）与浏览器本地存储，不提交至代码仓库。
+3. **凭据本地安全加密隔离**
+   - 主机账号、密码与 SSH 私钥仅在本机采用 `AES-256-GCM` 逐字段加密持久化（macOS：`~/Library/Application Support/MultiServerMonitor/servers.json` + 钥匙串托管主密钥；Windows：`%APPDATA%\MultiServerMonitor\servers.json` + DPAPI 保护主密钥），绝不存储于浏览器缓存，也不提交至代码仓库；支持口令加密的跨设备导入导出迁移。
 4. **Docker 容器与镜像全生命周期管理**
    - 容器矩阵/表格双视图、实时 CPU/内存遥测、实时流式容器日志追踪（`docker logs -f`）、启停/重启/强制删除（含名称核对与倒计时二次防误删确认）。
    - 容器与对应本地镜像双向关联：在容器卡片直接查看对应镜像大小与同仓库版本数并一键跳转定位；镜像仓库支持「全部 / 使用中 / 未使用」筛选、搜索、导出 `.tar` 备份、悬空镜像清理。

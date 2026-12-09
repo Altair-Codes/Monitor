@@ -20,9 +20,9 @@ func TestGroupTagsAndSortedGetAll(t *testing.T) {
 	}
 
 	_ = cm.Upsert(ServerConfig{ID: "s3", Name: "通用网关", Host: "10.0.0.3"})
-	_ = cm.Upsert(ServerConfig{ID: "s1", Name: "物管-主库", Host: "10.0.0.1", Group: "  物管 ", Tags: []string{"核心", " 核心 ", "", "数据库"}})
-	_ = cm.Upsert(ServerConfig{ID: "s2", Name: "团餐-应用", Host: "10.0.0.2", Group: "团餐", Tags: []string{"应用"}})
-	_ = cm.Upsert(ServerConfig{ID: "s4", Name: "物管-应用", Host: "10.0.0.4", Group: "物管"})
+	_ = cm.Upsert(ServerConfig{ID: "s1", Name: "生产-主库", Host: "10.0.0.1", Group: "  生产环境 ", Tags: []string{"核心", " 核心 ", "", "数据库"}})
+	_ = cm.Upsert(ServerConfig{ID: "s2", Name: "核心-应用", Host: "10.0.0.2", Group: "核心业务", Tags: []string{"应用"}})
+	_ = cm.Upsert(ServerConfig{ID: "s4", Name: "生产-应用", Host: "10.0.0.4", Group: "生产环境"})
 
 	all := cm.GetAll(true)
 	if len(all) != 4 {
@@ -34,11 +34,11 @@ func TestGroupTagsAndSortedGetAll(t *testing.T) {
 	third := all[2].(SafeServerConfig)
 	fourth := all[3].(SafeServerConfig)
 
-	if first.Group != "团餐" {
-		t.Fatalf("expected 团餐 sorted first, got %q", first.Group)
+	if first.Group != "核心业务" {
+		t.Fatalf("expected 核心业务 sorted first, got %q", first.Group)
 	}
-	if second.Group != "物管" || third.Group != "物管" {
-		t.Fatalf("expected two 物管 grouped together, got %q and %q", second.Group, third.Group)
+	if second.Group != "生产环境" || third.Group != "生产环境" {
+		t.Fatalf("expected two 生产环境 grouped together, got %q and %q", second.Group, third.Group)
 	}
 	if len(second.Tags) != 2 && len(third.Tags) != 2 {
 		t.Fatalf("expected deduplicated tags of len 2, got %+v / %+v", second.Tags, third.Tags)
@@ -57,19 +57,19 @@ func TestImportWithOptionsPreservesCredentials(t *testing.T) {
 
 	_ = cm.Upsert(ServerConfig{
 		ID:       "s1",
-		Name:     "物管-服务器1",
+		Name:     "生产-服务器1",
 		Host:     "10.0.0.1",
 		Port:     22,
 		User:     "root",
 		AuthType: "password",
 		Password: "secret-password",
-		Group:    "物管",
+		Group:    "生产环境",
 	})
 
 	// Merge 导入脱敏配置（密码为空）与一台新主机，应自动保留原有 s1 的密码
 	res, err := cm.ImportWithOptions([]ServerConfig{
-		{ID: "s1", Name: "物管-服务器1-改名", Host: "10.0.0.1", Port: 22, User: "root", Group: "物管", Tags: []string{"核心"}},
-		{ID: "s2", Name: "团餐-服务器1", Host: "10.0.0.2", Port: 22, User: "ubuntu", Group: "团餐"},
+		{ID: "s1", Name: "生产-服务器1-改名", Host: "10.0.0.1", Port: 22, User: "root", Group: "生产环境", Tags: []string{"核心"}},
+		{ID: "s2", Name: "测试-服务器1", Host: "10.0.0.2", Port: 22, User: "ubuntu", Group: "测试环境"},
 	}, "merge")
 	if err != nil {
 		t.Fatal(err)
@@ -79,13 +79,13 @@ func TestImportWithOptionsPreservesCredentials(t *testing.T) {
 	}
 
 	s1, ok := cm.Get("s1")
-	if !ok || s1.Password != "secret-password" || s1.Name != "物管-服务器1-改名" {
+	if !ok || s1.Password != "secret-password" || s1.Name != "生产-服务器1-改名" {
 		t.Fatalf("expected s1 credential preserved and name updated, got %+v", s1)
 	}
 
 	// Replace 模式只保留本次导入的列表
 	resRep, err := cm.ImportWithOptions([]ServerConfig{
-		{ID: "s2", Name: "团餐-服务器1", Host: "10.0.0.2", Port: 22, User: "ubuntu", Group: "团餐"},
+		{ID: "s2", Name: "测试-服务器1", Host: "10.0.0.2", Port: 22, User: "ubuntu", Group: "测试环境"},
 	}, "replace")
 	if err != nil {
 		t.Fatal(err)
@@ -107,15 +107,15 @@ func TestAttachmentPathsNormalizationAndUpdate(t *testing.T) {
 
 	err = cm.Upsert(ServerConfig{
 		ID:       "s1",
-		Name:     "FastDFS节点1",
+		Name:     "存储节点1",
 		Host:     "10.0.0.10",
 		Port:     22,
 		User:     "root",
 		AuthType: "password",
 		Password: "secret",
 		AttachmentPaths: []AttachmentPath{
-			{Name: " FastDFS主存储 ", Path: "/dataext/fastdfs/store_path/data/"},
-			{Name: "重复路径", Path: "/dataext/fastdfs/store_path/data"},
+			{Name: " 主附件存储 ", Path: "/srv/storage/attachments/data/"},
+			{Name: "重复路径", Path: "/srv/storage/attachments/data"},
 			{Name: "非法相对路径", Path: "relative/path"},
 			{Name: "空路径", Path: "   "},
 		},
@@ -131,12 +131,12 @@ func TestAttachmentPathsNormalizationAndUpdate(t *testing.T) {
 	if len(got.AttachmentPaths) != 1 {
 		t.Fatalf("expected 1 cleaned attachment path, got %+v", got.AttachmentPaths)
 	}
-	if got.AttachmentPaths[0].Name != "FastDFS主存储" || got.AttachmentPaths[0].Path != "/dataext/fastdfs/store_path/data" {
+	if got.AttachmentPaths[0].Name != "主附件存储" || got.AttachmentPaths[0].Path != "/srv/storage/attachments/data" {
 		t.Fatalf("unexpected cleaned attachment path: %+v", got.AttachmentPaths[0])
 	}
 
 	safe, err := cm.UpdateAttachmentPaths("s1", []AttachmentPath{
-		{Name: "主附件", Path: "/dataext/fastdfs/store_path/data/"},
+		{Name: "主附件", Path: "/srv/storage/attachments/data/"},
 		{Name: "归档附件", Path: "/mnt/attachments/"},
 	})
 	if err != nil {

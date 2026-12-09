@@ -9,23 +9,23 @@ import (
 )
 
 func TestValidatePathWithinRootAndPrefixCollision(t *testing.T) {
-	root := "/dataext/fastdfs/store_path/data/"
+	root := "/srv/storage/attachments/data/"
 
-	valid, err := ValidatePathWithinRoot(root, "/dataext/fastdfs/store_path/data/00/02/test.jpg")
+	valid, err := ValidatePathWithinRoot(root, "/srv/storage/attachments/data/00/02/test.jpg")
 	if err != nil {
 		t.Fatalf("expected valid path, got err: %v", err)
 	}
-	if valid != "/dataext/fastdfs/store_path/data/00/02/test.jpg" {
+	if valid != "/srv/storage/attachments/data/00/02/test.jpg" {
 		t.Fatalf("unexpected cleaned path: %q", valid)
 	}
 
 	// 同前缀越界目录碰撞测试
-	if _, err := ValidatePathWithinRoot("/dataext/fastdfs", "/dataext/fastdfs2/secret.jpg"); err == nil {
+	if _, err := ValidatePathWithinRoot("/srv/storage", "/srv/storage2/secret.jpg"); err == nil {
 		t.Fatal("expected prefix collision rejected")
 	}
 
 	// 路径穿越拦截测试
-	if _, err := ValidatePathWithinRoot(root, "/dataext/fastdfs/store_path/data/../../etc/passwd"); err == nil {
+	if _, err := ValidatePathWithinRoot(root, "/srv/storage/attachments/data/../../etc/passwd"); err == nil {
 		t.Fatal("expected traversal rejected")
 	}
 	if _, _, err := ResolveSubPath(root, "../secret"); err == nil {
@@ -57,35 +57,35 @@ func TestParseOverviewAndBrowseOutput(t *testing.T) {
 	recentEpoch := now.Add(-15 * time.Minute).Unix()
 	olderEpoch := now.Add(-48 * time.Hour).Unix()
 
-	rawOverview := fmt.Sprintf(`===ROOT_START===|0|/dataext/fastdfs/store_path/data
+	rawOverview := fmt.Sprintf(`===ROOT_START===|0|/srv/storage/attachments/data
 EXISTS=1
-DF=/dev/vdb1 107374182400 32212254720 75161927680 30%% /dataext
+DF=/dev/vdb1 107374182400 32212254720 75161927680 30%% /srv/storage
 SIZE_TIMEOUT=0
-DU=204800	/dataext/fastdfs/store_path/data
+DU=204800	/srv/storage/attachments/data
 COUNT=1240
 RECENT24=18
 FILES_BEGIN
-%d.123|1048576|/dataext/fastdfs/store_path/data/00/02/wKgLatest.png
-%d.000|2048|/dataext/fastdfs/store_path/data/00/01/wKgOld.txt
+%d.123|1048576|/srv/storage/attachments/data/00/02/sampleLatest.png
+%d.000|2048|/srv/storage/attachments/data/00/01/sampleOld.txt
 FILES_END
 ===ROOT_END===`, recentEpoch, olderEpoch)
 
-	paths := []config.AttachmentPath{{Name: "FastDFS 主存储", Path: "/dataext/fastdfs/store_path/data"}}
+	paths := []config.AttachmentPath{{Name: "主附件存储", Path: "/srv/storage/attachments/data"}}
 	report := ParseOverviewOutput(paths, rawOverview, now, 20)
 
 	if len(report.Directories) != 1 {
 		t.Fatalf("expected 1 directory, got %d", len(report.Directories))
 	}
 	d := report.Directories[0]
-	if !d.Exists || d.FileCount != 1240 || d.Recent24hCount != 18 || d.SizeBytes != 204800*1024 || d.MountPoint != "/dataext" {
+	if !d.Exists || d.FileCount != 1240 || d.Recent24hCount != 18 || d.SizeBytes != 204800*1024 || d.MountPoint != "/srv/storage" {
 		t.Fatalf("unexpected directory stat: %+v", d)
 	}
-	if len(report.RecentFiles) != 2 || report.RecentFiles[0].Name != "wKgLatest.png" || report.RecentFiles[0].RelPath != "00/02/wKgLatest.png" {
+	if len(report.RecentFiles) != 2 || report.RecentFiles[0].Name != "sampleLatest.png" || report.RecentFiles[0].RelPath != "00/02/sampleLatest.png" {
 		t.Fatalf("unexpected recent files: %+v", report.RecentFiles)
 	}
 
-	rawBrowse := fmt.Sprintf("d|%d.0|4096|/dataext/fastdfs/store_path/data/00\nf|%d.0|512|/dataext/fastdfs/store_path/data/readme.txt\n", olderEpoch, recentEpoch)
-	browseRes, err := ParseBrowseOutput("/dataext/fastdfs/store_path/data", "", "", rawBrowse, 100, now)
+	rawBrowse := fmt.Sprintf("d|%d.0|4096|/srv/storage/attachments/data/00\nf|%d.0|512|/srv/storage/attachments/data/readme.txt\n", olderEpoch, recentEpoch)
+	browseRes, err := ParseBrowseOutput("/srv/storage/attachments/data", "", "", rawBrowse, 100, now)
 	if err != nil {
 		t.Fatal(err)
 	}

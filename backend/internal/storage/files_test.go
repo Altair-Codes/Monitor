@@ -19,7 +19,7 @@ func TestValidateDeletablePathSafetyAndDoubleConfirm(t *testing.T) {
 		"/etc",
 		"/usr",
 		"/var",
-		"/dataext",
+		"/srv",
 		"/opt/",
 		"/data/../../etc",
 		"relative/file.txt",
@@ -32,7 +32,7 @@ func TestValidateDeletablePathSafetyAndDoubleConfirm(t *testing.T) {
 	}
 
 	// 口令不匹配时必须拦截
-	target := "/dataext/fastdfs/store_path/data/00/02/test.jpg"
+	target := "/srv/storage/attachments/data/00/02/test.jpg"
 	if _, err := ValidateDeletablePath(target, "wrong-name.jpg"); err == nil {
 		t.Fatal("expected mismatch confirmName to be rejected")
 	}
@@ -64,17 +64,17 @@ func TestValidateUploadFileName(t *testing.T) {
 func TestParseDirectoryListOutput(t *testing.T) {
 	epoch := time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC).Unix()
 	raw := fmt.Sprintf(
-		"f|-rw-r--r--|root:root|2048|%d.0||/dataext/fastdfs/readme.txt\n"+
-			"d|drwxr-xr-x|root:root|4096|%d.0||/dataext/fastdfs/store_path\n"+
-			"l|lrwxrwxrwx|root:root|12|%d.0|/mnt/real|/dataext/fastdfs/current_link\n",
+		"f|-rw-r--r--|root:root|2048|%d.0||/srv/attachments/readme.txt\n"+
+			"d|drwxr-xr-x|root:root|4096|%d.0||/srv/attachments/store_path\n"+
+			"l|lrwxrwxrwx|root:root|12|%d.0|/mnt/real|/srv/attachments/current_link\n",
 		epoch, epoch, epoch,
 	)
 
-	res, err := ParseDirectoryListOutput("/dataext/fastdfs", false, raw, 200)
+	res, err := ParseDirectoryListOutput("/srv/attachments", false, raw, 200)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ParentPath != "/dataext" || len(res.Entries) != 3 {
+	if res.ParentPath != "/srv" || len(res.Entries) != 3 {
 		t.Fatalf("unexpected result header/count: %+v", res)
 	}
 	if res.Entries[0].Type != "dir" || res.Entries[1].Type != "link" || res.Entries[2].Type != "file" {
@@ -100,7 +100,7 @@ func TestValidateMutablePath(t *testing.T) {
 		"/",
 		"/etc",
 		"/www",
-		"/dataext/",
+		"/srv/",
 		"/www/server/../..",
 		"relative/file",
 		"/tmp/bad\x00name",
@@ -115,7 +115,7 @@ func TestValidateMutablePath(t *testing.T) {
 	allowed := []string{
 		"/www/wwwroot",
 		"/www/server/nginx/conf/nginx.conf",
-		"/dataext/fastdfs/data/test.png",
+		"/srv/attachments/data/test.png",
 	}
 	for _, p := range allowed {
 		if _, err := ValidateMutablePath(p); err != nil {

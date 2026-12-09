@@ -91,7 +91,7 @@
         <el-input
           v-model="pathInput"
           size="small"
-          placeholder="输入服务器绝对路径，按回车直达，例如 /dataext/fastdfs/store_path/data"
+          placeholder="输入服务器绝对路径，按回车直达，例如 /data/app 或 /var/log"
           @keyup.enter="jumpToInputPath"
         >
           <template #prepend>路径</template>

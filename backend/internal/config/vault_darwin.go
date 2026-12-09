@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	darwinKeychainService = "com.songh.multiservermonitor.vault"
+	darwinKeychainService = "com.multiservermonitor.vault"
 	keychainRefPrefix     = "keychain-v1:"
 	rawKeyPrefix          = "raw-v1:"
 )

@@ -8,7 +8,7 @@
   >
     <el-form ref="formRef" :model="formData" :rules="rules" label-width="110px" size="default">
       <el-form-item label="服务器名称" prop="name">
-        <el-input v-model="formData.name" placeholder="例如: 物管-主应用节点 / 团餐-数据库节点" />
+        <el-input v-model="formData.name" placeholder="例如: 生产-主应用节点 / 核心数据库节点" />
       </el-form-item>
 
       <el-form-item label="归属分组">
@@ -18,7 +18,7 @@
           allow-create
           default-first-option
           clearable
-          placeholder="选择或直接输入分组名（如：物管、团餐），同组主机自动归类"
+          placeholder="选择或直接输入分组名（如：生产环境、核心服务），同组主机自动归类"
           style="width: 100%;"
         >
           <el-option
@@ -155,13 +155,13 @@
             <el-input
               v-model="newAttachmentName"
               size="small"
-              placeholder="别名(可选，如 FastDFS主库)"
+              placeholder="别名(可选，如 附件存储)"
               style="width: 155px;"
             />
             <el-input
               v-model="newAttachmentPath"
               size="small"
-              placeholder="输入绝对路径，例如 /dataext/fastdfs/store_path/data/"
+              placeholder="输入绝对路径，例如 /data/attachments/"
               style="width: 245px;"
               @keyup.enter="addAttachmentPath"
             />
@@ -247,7 +247,7 @@ const newAttachmentPath = ref('')
 const testResult = ref<{ success: boolean, latency?: string, error?: string } | null>(null)
 
 const groupSuggestions = computed(() => {
-  const set = new Set<string>(['物管', '团餐', '生产环境', '测试环境', '基础设施'])
+  const set = new Set<string>(['生产环境', '测试环境', '预发布环境', '基础设施', '核心服务'])
   for (const s of serverStore.servers) {
     if (s.group?.trim()) set.add(s.group.trim())
   }

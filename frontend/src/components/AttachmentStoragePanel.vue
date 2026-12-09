@@ -43,7 +43,7 @@
       </div>
       <div class="empty-guide-title">该服务器尚未配置附件存储目录</div>
       <div class="empty-guide-desc">
-        每台服务器的附件存放路径各不相同（例如 <code>/dataext/fastdfs/store_path/data/</code>），配置后即可在此查看目录容量、近 24 小时新增附件并检索下载。
+        每台服务器的附件存放路径各不相同（例如 <code>/data/attachments/</code>），配置后即可在此查看目录容量、近 24 小时新增附件并检索下载。
       </div>
       <el-button type="primary" class="apple-btn primary-btn" @click="openPathConfigDialog">
         立即配置本机附件目录
@@ -402,7 +402,7 @@
     <!-- 快捷配置附件存储目录弹窗 -->
     <el-dialog v-model="showConfigDialog" title="配置当前服务器附件存储目录" width="620px" destroy-on-close>
       <div class="config-dialog-tip">
-        支持每台服务器独立配置多个附件存放目录。若为 FastDFS 节点，可直接添加 <code>/dataext/fastdfs/store_path/data/</code>。
+        支持每台服务器独立配置多个附件存放目录，例如业务文件或共享存储目录 <code>/data/attachments/</code>。
       </div>
 
       <div class="editing-paths-list">
@@ -410,13 +410,13 @@
           <el-input
             v-model="item.name"
             size="small"
-            placeholder="目录别名（可选，如 FastDFS主库）"
+            placeholder="目录别名（可选，如 附件主目录）"
             style="width: 190px;"
           />
           <el-input
             v-model="item.path"
             size="small"
-            placeholder="绝对路径，例如 /dataext/fastdfs/store_path/data/"
+            placeholder="绝对路径，例如 /data/attachments/"
             style="flex: 1;"
           />
           <el-button size="small" type="danger" plain @click="editingPaths.splice(idx, 1)">
@@ -432,8 +432,8 @@
         <el-button size="small" plain @click="editingPaths.push({ name: '', path: '' })">
           + 新增一行目录
         </el-button>
-        <el-button size="small" type="primary" plain @click="quickAddFastDFS">
-          + 填入 FastDFS 默认路径 (/dataext/fastdfs/store_path/data)
+        <el-button size="small" type="primary" plain @click="quickAddDefaultPath">
+          + 填入常用附件路径 (/data/attachments)
         </el-button>
       </div>
 
@@ -803,14 +803,14 @@ const copyRelPath = async (item: AttachmentFileItem) => {
 const openPathConfigDialog = () => {
   editingPaths.value = normalizedPaths.value.length > 0
     ? normalizedPaths.value.map(p => ({ ...p }))
-    : [{ name: 'FastDFS 主存储', path: '/dataext/fastdfs/store_path/data' }]
+    : [{ name: '默认附件目录', path: '/data/attachments' }]
   showConfigDialog.value = true
 }
 
-const quickAddFastDFS = () => {
-  const target = '/dataext/fastdfs/store_path/data'
+const quickAddDefaultPath = () => {
+  const target = '/data/attachments'
   if (!editingPaths.value.some(item => item.path.replace(/\/+$/, '') === target)) {
-    editingPaths.value.push({ name: 'FastDFS 主存储', path: target })
+    editingPaths.value.push({ name: '默认附件目录', path: target })
   }
 }
 

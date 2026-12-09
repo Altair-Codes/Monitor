@@ -46,7 +46,7 @@ func TestParseOfficePreview_XLSX(t *testing.T) {
 <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <si><t>项目名称</t></si>
   <si><t>金额</t></si>
-  <si><r><t>社区</t></r><r><t>物业</t></r></si>
+  <si><r><t>示例</t></r><r><t>业务</t></r></si>
 </sst>`,
 		"xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -85,7 +85,7 @@ func TestParseOfficePreview_XLSX(t *testing.T) {
 	if s1.Rows[0][0] != "项目名称" || s1.Rows[0][1] != "" || s1.Rows[0][2] != "金额" || s1.Rows[0][3] != "状态" {
 		t.Fatalf("unexpected row0 sparse alignment: %#v", s1.Rows[0])
 	}
-	if s1.Rows[1][0] != "社区物业" || s1.Rows[1][2] != "1280.5" || s1.Rows[1][3] != "TRUE" {
+	if s1.Rows[1][0] != "示例业务" || s1.Rows[1][2] != "1280.5" || s1.Rows[1][3] != "TRUE" {
 		t.Fatalf("unexpected row1 values: %#v", s1.Rows[1])
 	}
 	if res.Sheets[1].Name != "汇总" || res.Sheets[1].Rows[0][0] != "合计" {
