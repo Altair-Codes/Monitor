@@ -153,7 +153,7 @@ def main() -> None:
     parser.add_argument("--tag", required=True, help="目标发布标签，例如 v1.8.8")
     parser.add_argument("--changelog", default="CHANGELOG.md", help="CHANGELOG.md 文件路径")
     parser.add_argument("--repo-dir", default=".", help="Git 仓库根目录")
-    parser.add_argument("--limit", type=int, default=6, help="recentReleases 最大保留版本条数")
+    parser.add_argument("--limit", type=int, default=0, help="recentReleases 最大保留版本条数（<= 0 表示保留全部历史版本）")
     parser.add_argument("--out-notes", required=True, help="输出当前版本纯公告文本路径")
     parser.add_argument("--out-recent-json", required=True, help="输出 recentReleases JSON 路径")
     parser.add_argument("--out-github-body", default="", help="可选：输出完整 GitHub Release Markdown 说明路径")
@@ -186,7 +186,8 @@ def main() -> None:
     elif not matched.get("date"):
         matched["date"] = today
 
-    recent = [matched, *remaining][: max(1, args.limit)]
+    all_releases = [matched, *remaining]
+    recent = all_releases[: args.limit] if args.limit > 0 else all_releases
 
     out_notes_path = Path(args.out_notes)
     out_notes_path.parent.mkdir(parents=True, exist_ok=True)

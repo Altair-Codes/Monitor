@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var isTerminating = false
     private var backendLogHandle: FileHandle?
     private var restartTimestamps: [Date] = []
+    private var loadGeneration: UInt64 = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 严控本地共享缓存上限，降低 WebKit 与底座物理内存占用
@@ -91,6 +92,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 self.trimTransientCaches {
                     replyHandler(self.collectMemoryStats(), nil)
                 }
+            case "retryBackend":
+                self.retryBackendConnection()
+                replyHandler(["ok": true], nil)
+            case "openBackendLog":
+                let logURL = URL(fileURLWithPath: self.backendLogPath())
+                if FileManager.default.fileExists(atPath: logURL.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([logURL])
+                } else {
+                    NSWorkspace.shared.open(logURL.deletingLastPathComponent())
+                }
+                replyHandler(["ok": true], nil)
             default:
                 replyHandler(nil, "不支持的原生操作: \(action)")
             }
@@ -315,7 +327,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     @objc private func reloadWebView() {
-        webView?.reload()
+        if webView?.url?.scheme == "http" {
+            webView?.reload()
+        } else {
+            retryBackendConnection()
+        }
+    }
+
+    private func backendAppDir() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("MultiServerMonitor")
+    }
+
+    private func backendLogPath() -> String {
+        return backendAppDir().appendingPathComponent("monitor-core.log").path
+    }
+
+    private func retryBackendConnection() {
+        restartTimestamps.removeAll()
+        if backendProcess?.isRunning != true {
+            startBackendProcess()
+        }
+        loadWebInterface(forceShowLoading: true)
     }
 
     private func prepareCoreExecutable(appDir: URL) -> String? {
@@ -389,8 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private func startBackendProcess() {
         // 确保配置持久化路径在 ~/Library/Application Support/MultiServerMonitor
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appDir = appSupport.appendingPathComponent("MultiServerMonitor")
+        let appDir = backendAppDir()
         try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
 
         guard let executablePath = prepareCoreExecutable(appDir: appDir) else {
@@ -439,7 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         process.environment = env
 
         // 将后端输出重定向到日志文件，替代无人读取的 Pipe 阻塞并保留异常退出排查依据
-        let logPath = appDir.appendingPathComponent("monitor-core.log").path
+        let logPath = backendLogPath()
         if let attrs = try? FileManager.default.attributesOfItem(atPath: logPath),
            let fileSize = attrs[.size] as? NSNumber,
            fileSize.uint64Value > 5 * 1024 * 1024 {
@@ -480,6 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 self.restartTimestamps = self.restartTimestamps.filter { now.timeIntervalSince($0) < 60 }
                 guard self.restartTimestamps.count < 5 else {
                     NSLog("60 秒内重启次数已达上限 (5次)，暂停自动重启以避免循环崩溃")
+                    self.showBackendErrorPage(reason: "本地核心服务 (monitor-core) 连续启动失败，已暂停自动重启。")
                     return
                 }
                 self.restartTimestamps.append(now)
@@ -507,7 +540,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    (json["status"] as? String) == "ok" {
                     DispatchQueue.main.async {
-                        self.webView?.reload()
+                        if self.webView?.url?.scheme == "http" {
+                            self.webView?.reload()
+                        } else if let targetURL = URL(string: "http://127.0.0.1:\(self.targetPort)") {
+                            self.webView?.load(URLRequest(url: targetURL))
+                        }
                     }
                     return
                 }
@@ -530,6 +567,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.title = "Multi-Server Monitor"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.backgroundColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
+                : NSColor(calibratedRed: 0.96, green: 0.97, blue: 0.98, alpha: 1.0)
+        }
         window.isMovableByWindowBackground = true // 开启鼠标按住背景/工具栏直接拖拽窗口
         window.minSize = NSSize(width: 980, height: 640)
         window.delegate = self
@@ -626,25 +668,168 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
-    private func loadWebInterface() {
+    private func loadWebInterface(forceShowLoading: Bool = false) {
+        loadGeneration &+= 1
+        let currentGen = loadGeneration
         let url = URL(string: "http://127.0.0.1:\(targetPort)")!
-        
+        if forceShowLoading || webView?.url?.scheme != "http" {
+            showLoadingPage()
+        }
+
         // 轮询探活检测后端是否就绪后加载
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            for _ in 0..<30 {
+            var ready = false
+            for _ in 0..<40 {
                 if let data = try? Data(contentsOf: URL(string: "http://127.0.0.1:\(self.targetPort)/api/health")!),
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    (json["status"] as? String) == "ok" {
+                    ready = true
                     break
                 }
                 Thread.sleep(forTimeInterval: 0.1)
             }
 
             DispatchQueue.main.async {
-                self.webView.load(URLRequest(url: url))
+                guard self.loadGeneration == currentGen else { return }
+                if ready {
+                    self.webView.load(URLRequest(url: url))
+                } else {
+                    self.showBackendErrorPage(reason: "等待本地核心服务就绪超时 (127.0.0.1:\(self.targetPort))，请检查启动日志或点击重试。")
+                }
             }
         }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleWebLoadFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleWebLoadFailure(error)
+    }
+
+    private func handleWebLoadFailure(_ error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        showBackendErrorPage(reason: "页面加载失败: \(error.localizedDescription)")
+    }
+
+    private func showLoadingPage() {
+        let html = """
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="utf-8" />
+        <style>
+          :root { color-scheme: light dark; }
+          body {
+            margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            background: #0f1117; color: #e2e8f0; user-select: none; -webkit-app-region: drag;
+          }
+          @media (prefers-color-scheme: light) {
+            body { background: #f5f7fa; color: #1e293b; }
+          }
+          .wrap { text-align: center; }
+          .spinner {
+            width: 28px; height: 28px; margin: 0 auto 14px; border-radius: 50%;
+            border: 2.5px solid rgba(59, 130, 246, 0.25); border-top-color: #3b82f6;
+            animation: spin 0.85s linear infinite;
+          }
+          .title { font-size: 14px; opacity: 0.82; }
+          @keyframes spin { to { transform: rotate(360deg); } }
+        </style>
+        </head>
+        <body>
+          <div class="wrap">
+            <div class="spinner"></div>
+            <div class="title">正在启动本地监控核心服务...</div>
+          </div>
+        </body>
+        </html>
+        """
+        webView?.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func showBackendErrorPage(reason: String) {
+        let logPath = backendLogPath()
+        var tailText = "暂无日志输出"
+        if let raw = try? String(contentsOfFile: logPath, encoding: .utf8) {
+            let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+            tailText = lines.suffix(12).joined(separator: "\n")
+        }
+        let safeReason = escapeHTML(reason)
+        let safeTail = escapeHTML(tailText)
+        let html = """
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="utf-8" />
+        <style>
+          :root { color-scheme: light dark; }
+          body {
+            margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            background: #0f1117; color: #e2e8f0;
+          }
+          @media (prefers-color-scheme: light) {
+            body { background: #f5f7fa; color: #0f172a; }
+            .card { background: #ffffff !important; border-color: #e2e8f0 !important; }
+            .log { background: #f8fafc !important; color: #334155 !important; border-color: #e2e8f0 !important; }
+            .btn-sec { background: #f1f5f9 !important; color: #0f172a !important; border-color: #cbd5e1 !important; }
+          }
+          .card {
+            width: min(620px, 86vw); padding: 26px 28px; border-radius: 14px;
+            background: #161b22; border: 1px solid #2b3340; box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+          }
+          h2 { margin: 0 0 10px; font-size: 18px; color: #f87171; }
+          .desc { margin: 0 0 16px; font-size: 13.5px; line-height: 1.55; opacity: 0.9; }
+          .log {
+            margin: 0 0 18px; padding: 12px 14px; border-radius: 8px;
+            background: #0d1117; border: 1px solid #262e3a; color: #94a3b8;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+            line-height: 1.5; max-height: 190px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+          }
+          .actions { display: flex; gap: 10px; }
+          button {
+            border: 0; border-radius: 8px; padding: 8px 16px; font-size: 13px; cursor: pointer; font-weight: 500;
+          }
+          .btn-pri { background: #2563eb; color: #fff; }
+          .btn-sec { background: #21262d; color: #cbd5e1; border: 1px solid #30363d; }
+        </style>
+        </head>
+        <body>
+          <div class="card">
+            <h2>本地服务未能正常启动</h2>
+            <p class="desc">\(safeReason)</p>
+            <pre class="log">\(safeTail)</pre>
+            <div class="actions">
+              <button class="btn-pri" onclick="callBridge('retryBackend')">重试启动并连接</button>
+              <button class="btn-sec" onclick="callBridge('openBackendLog')">在访达中查看日志</button>
+            </div>
+          </div>
+          <script>
+            function callBridge(action) {
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeBridge) {
+                window.webkit.messageHandlers.nativeBridge.postMessage({ action: action, payload: {} });
+              }
+            }
+          </script>
+        </body>
+        </html>
+        """
+        webView?.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func escapeHTML(_ text: String) -> String {
+        return text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     private var isRestoringWindowState = false

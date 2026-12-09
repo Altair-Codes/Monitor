@@ -191,7 +191,7 @@
 
       <!-- 往期版本更新记录折叠查看 -->
       <el-collapse v-if="pastReleases.length > 0" class="history-collapse">
-        <el-collapse-item :title="`往期版本更新记录（近 ${pastReleases.length} 个版本）`" name="history">
+        <el-collapse-item :title="`往期版本更新记录（共 ${pastReleases.length} 个版本）`" name="history">
           <div class="history-list">
             <div v-for="rel in pastReleases" :key="rel.version" class="history-entry">
               <div class="history-entry-head">
@@ -424,7 +424,6 @@ const pastReleases = computed<ChangelogReleaseEntry[]>(() => {
   const primaryVer = normalizeVersion(primaryAnnouncement.value?.version || '')
   return mergedHistory.value
     .filter((item) => normalizeVersion(item.version) !== primaryVer)
-    .slice(0, 6)
 })
 
 const handleOneClickUpdate = () => {
@@ -887,7 +886,7 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-height: 200px;
+  max-height: 260px;
   overflow-y: auto;
   padding-right: 4px;
 }

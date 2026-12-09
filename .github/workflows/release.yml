@@ -259,7 +259,7 @@ jobs:
           python3 scripts/generate_release_notes.py \
             --tag "$TAG" \
             --changelog CHANGELOG.md \
-            --limit 6 \
+            --limit 0 \
             --out-notes /tmp/release-meta/release_notes.txt \
             --out-recent-json /tmp/release-meta/recent_releases.json \
             --out-github-body /tmp/release-meta/RELEASE_BODY.md
