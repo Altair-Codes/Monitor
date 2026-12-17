@@ -102,6 +102,9 @@ type ConnStateCount struct {
 type FirewallSnapshot struct {
 	Engine           string             `json:"engine"` // "firewalld" | "ufw" | "iptables" | "nftables" | "none" | "unknown"
 	Active           bool               `json:"active"`
+	Manageable       bool               `json:"manageable"`
+	AvailableEngines []string           `json:"availableEngines,omitempty"`
+	ActiveZone       string             `json:"activeZone,omitempty"`
 	PermissionDenied bool               `json:"permissionDenied"`
 	DefaultInbound   string             `json:"defaultInbound,omitempty"`
 	DefaultOutbound  string             `json:"defaultOutbound,omitempty"`
@@ -162,39 +165,53 @@ ps -eo pid=,comm=,args= 2>/dev/null | head -n 300 || ps 2>/dev/null | head -n 20
 echo "===FW_META==="
 FW_ENGINE="none"
 FW_ACTIVE="false"
+AVAIL=""
 if command -v firewall-cmd >/dev/null 2>&1; then
+  AVAIL="${AVAIL}firewalld,"
+  FW_ENGINE="firewalld"
   FW_STATE=$(systemctl is-active firewalld 2>/dev/null || firewall-cmd --state 2>/dev/null || true)
   if printf '%s' "$FW_STATE" | grep -qiE '^active$|^running$'; then
-    FW_ENGINE="firewalld"
     FW_ACTIVE="true"
   fi
 fi
-if [ "$FW_ACTIVE" = "false" ] && command -v ufw >/dev/null 2>&1; then
+if command -v ufw >/dev/null 2>&1; then
+  AVAIL="${AVAIL}ufw,"
+  if [ "$FW_ENGINE" = "none" ]; then
+    FW_ENGINE="ufw"
+  fi
   UFW_SYS=$(systemctl is-active ufw 2>/dev/null || true)
   UFW_RAW=$(ufw status verbose 2>/dev/null || sudo -n ufw status verbose 2>/dev/null || true)
   if printf '%s' "$UFW_RAW" | grep -qi "Status: active"; then
     FW_ENGINE="ufw"
     FW_ACTIVE="true"
-  elif printf '%s' "$UFW_SYS" | grep -qi "^active$" || command -v ufw >/dev/null 2>&1; then
-    if printf '%s' "$UFW_RAW" | grep -qi "Status: inactive"; then
-      FW_ENGINE="ufw"
-      FW_ACTIVE="false"
-    elif [ "$UFW_SYS" = "active" ]; then
-      FW_ENGINE="ufw"
-      FW_ACTIVE="true"
-    fi
+  elif [ "$UFW_SYS" = "active" ] && [ "$FW_ENGINE" = "ufw" ]; then
+    FW_ACTIVE="true"
   fi
+fi
+if command -v iptables >/dev/null 2>&1; then
+  AVAIL="${AVAIL}iptables,"
+fi
+if command -v nft >/dev/null 2>&1; then
+  AVAIL="${AVAIL}nftables,"
 fi
 echo "engine=$FW_ENGINE"
 echo "active=$FW_ACTIVE"
+echo "available=${AVAIL%,}"
 
 echo "===FW_FIREWALLD==="
 if [ "$FW_ENGINE" = "firewalld" ]; then
-  firewall-cmd --get-active-zones 2>/dev/null || sudo -n firewall-cmd --get-active-zones 2>/dev/null || echo "__PERM_DENIED__"
-  echo "---ALL_ZONES---"
-  firewall-cmd --list-all-zones 2>/dev/null || sudo -n firewall-cmd --list-all-zones 2>/dev/null || true
-  echo "---DIRECT---"
-  firewall-cmd --direct --get-all-rules 2>/dev/null || sudo -n firewall-cmd --direct --get-all-rules 2>/dev/null || true
+  if [ "$FW_ACTIVE" = "true" ]; then
+    firewall-cmd --get-active-zones 2>/dev/null || sudo -n firewall-cmd --get-active-zones 2>/dev/null || echo "__PERM_DENIED__"
+    echo "---ALL_ZONES---"
+    firewall-cmd --list-all-zones 2>/dev/null || sudo -n firewall-cmd --list-all-zones 2>/dev/null || true
+    echo "---DIRECT---"
+    firewall-cmd --direct --get-all-rules 2>/dev/null || sudo -n firewall-cmd --direct --get-all-rules 2>/dev/null || true
+  elif command -v firewall-offline-cmd >/dev/null 2>&1; then
+    echo "---OFFLINE_ZONE---"
+    firewall-offline-cmd --get-default-zone 2>/dev/null || sudo -n firewall-offline-cmd --get-default-zone 2>/dev/null || true
+    echo "---ALL_ZONES---"
+    firewall-offline-cmd --list-all 2>/dev/null || sudo -n firewall-offline-cmd --list-all 2>/dev/null || true
+  fi
 fi
 
 echo "===FW_UFW==="
@@ -838,45 +855,64 @@ func formatStateMapSummary(m map[string]int) string {
 func parseFirewallSections(sections map[string][]string) FirewallSnapshot {
 	engine := "none"
 	active := false
+	var available []string
 	for _, line := range sections["FW_META"] {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "engine=") {
 			engine = strings.TrimPrefix(line, "engine=")
 		} else if strings.HasPrefix(line, "active=") {
 			active = strings.TrimPrefix(line, "active=") == "true"
+		} else if strings.HasPrefix(line, "available=") {
+			rawAvail := strings.TrimPrefix(line, "available=")
+			for _, item := range strings.Split(rawAvail, ",") {
+				item = strings.TrimSpace(item)
+				if item != "" {
+					available = append(available, item)
+				}
+			}
 		}
 	}
 
+	var snap FirewallSnapshot
 	switch engine {
 	case "firewalld":
-		return parseFirewalldOutput(sections["FW_FIREWALLD"], active)
+		snap = parseFirewalldOutput(sections["FW_FIREWALLD"], active)
 	case "ufw":
-		return parseUFWOutput(sections["FW_UFW"], active)
+		snap = parseUFWOutput(sections["FW_UFW"], active)
 	default:
 		if lines := sections["FW_UFW"]; len(lines) > 0 {
 			joined := strings.ToLower(strings.Join(lines, "\n"))
 			if strings.Contains(joined, "status: active") || strings.Contains(joined, "status: inactive") || strings.Contains(joined, "need to be root") {
-				return parseUFWOutput(lines, strings.Contains(joined, "status: active"))
+				snap = parseUFWOutput(lines, strings.Contains(joined, "status: active"))
+				break
 			}
 		}
-		return parseIPTablesOrNFT(sections["FW_IPTABLES"])
+		snap = parseIPTablesOrNFT(sections["FW_IPTABLES"])
 	}
+	snap.AvailableEngines = available
+	if !snap.Manageable && len(available) > 0 {
+		for _, av := range available {
+			if av == "firewalld" || av == "ufw" || av == "iptables" {
+				snap.Manageable = true
+				break
+			}
+		}
+	}
+	return snap
 }
 
 func parseFirewalldOutput(lines []string, active bool) FirewallSnapshot {
 	snap := FirewallSnapshot{
 		Engine:          "firewalld",
 		Active:          active,
+		Manageable:      true,
+		ActiveZone:      "public",
 		DefaultInbound:  "DENY (非放行端口拦截)",
 		DefaultOutbound: "ALLOW (默认出站放行)",
 	}
-	if !active {
-		snap.Summary = "firewalld 未启用"
-		return snap
-	}
 
 	joined := strings.Join(lines, "\n")
-	if strings.Contains(joined, "__PERM_DENIED__") || strings.TrimSpace(joined) == "---ALL_ZONES---\n---DIRECT---" {
+	if active && (strings.Contains(joined, "__PERM_DENIED__") || strings.TrimSpace(joined) == "---ALL_ZONES---\n---DIRECT---") {
 		snap.PermissionDenied = true
 		snap.Summary = "firewalld 运行中，当前 SSH 账号无权读取具体规则（需 root 权限）"
 		return snap
@@ -890,6 +926,10 @@ func parseFirewalldOutput(lines []string, active bool) FirewallSnapshot {
 	svcSet := make(map[string]bool)
 	for _, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
+		if trimmed == "---OFFLINE_ZONE---" {
+			mode = "offline_zone"
+			continue
+		}
 		if trimmed == "---ALL_ZONES---" {
 			mode = "all_zones"
 			continue
@@ -907,12 +947,23 @@ func parseFirewalldOutput(lines []string, active bool) FirewallSnapshot {
 			// 非缩进行通常是 zone 名（如 public），下一行为 interfaces/sources
 			if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") && !strings.Contains(trimmed, ":") {
 				activeZones[trimmed] = true
+				if snap.ActiveZone == "public" || snap.ActiveZone == "" {
+					snap.ActiveZone = trimmed
+				}
+			}
+		case "offline_zone":
+			if trimmed != "" {
+				snap.ActiveZone = strings.Fields(trimmed)[0]
+				activeZones[snap.ActiveZone] = true
 			}
 		case "all_zones":
 			if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
 				zoneName := strings.Fields(trimmed)[0]
 				currentZone = zoneName
-				currentZoneActive = len(activeZones) == 0 || activeZones[zoneName] || strings.Contains(trimmed, "(active)")
+				currentZoneActive = !active || len(activeZones) == 0 || activeZones[zoneName] || strings.Contains(trimmed, "(active)")
+				if currentZoneActive && snap.ActiveZone == "" {
+					snap.ActiveZone = zoneName
+				}
 				continue
 			}
 			if !currentZoneActive {
@@ -982,17 +1033,23 @@ func parseFirewalldOutput(lines []string, active bool) FirewallSnapshot {
 		}
 	}
 
+	if !active {
+		snap.Summary = "firewalld 已安装但未开启（支持一键开启，下列规则将在开启后生效）"
+		return snap
+	}
 	snap.Summary = fmt.Sprintf("firewalld 运行中（放行服务 %d 项，开放端口规则 %d 条）", len(snap.AllowedServices), len(snap.AllowedPorts))
 	return snap
 }
 
 func parseFirewalldRichRule(rule, zone string) (FirewallRuleItem, bool) {
-	var portVal, protoVal string
+	var portVal, protoVal, srcVal string
 	for _, f := range strings.Fields(rule) {
 		if strings.HasPrefix(f, "port=\"") {
 			portVal = strings.Trim(strings.TrimPrefix(f, "port="), "\"")
 		} else if strings.HasPrefix(f, "protocol=\"") {
 			protoVal = strings.Trim(strings.TrimPrefix(f, "protocol="), "\"")
+		} else if strings.HasPrefix(f, "address=\"") {
+			srcVal = strings.Trim(strings.TrimPrefix(f, "address="), "\"")
 		}
 	}
 	if portVal == "" {
@@ -1010,15 +1067,16 @@ func parseFirewalldRichRule(rule, zone string) (FirewallRuleItem, bool) {
 		Protocol:    protoVal,
 		Direction:   "in",
 		Action:      action,
-		Source:      "rich-rule",
+		Source:      srcVal,
 		ZoneOrChain: zone,
 	}, true
 }
 
 func parseUFWOutput(lines []string, active bool) FirewallSnapshot {
 	snap := FirewallSnapshot{
-		Engine: "ufw",
-		Active: active,
+		Engine:     "ufw",
+		Active:     active,
+		Manageable: true,
 	}
 	joined := strings.Join(lines, "\n")
 	if strings.Contains(strings.ToLower(joined), "need to be root") || strings.Contains(strings.ToLower(joined), "permission denied") {
@@ -1027,7 +1085,7 @@ func parseUFWOutput(lines []string, active bool) FirewallSnapshot {
 		return snap
 	}
 	if !active && strings.Contains(strings.ToLower(joined), "status: inactive") {
-		snap.Summary = "ufw 未启用（inactive）"
+		snap.Summary = "ufw 已安装但未开启（支持一键开启）"
 		return snap
 	}
 
@@ -1144,6 +1202,7 @@ func parseIPTablesOrNFT(lines []string) FirewallSnapshot {
 	snap := FirewallSnapshot{
 		Engine:          "iptables",
 		Active:          false,
+		Manageable:      true,
 		DefaultInbound:  "ACCEPT",
 		DefaultOutbound: "ACCEPT",
 	}

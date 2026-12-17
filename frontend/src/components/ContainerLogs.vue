@@ -305,15 +305,23 @@
       <div class="toolbar-right">
         <span v-if="selectedBlockId" class="selected-status-pill">
           聚焦第 #{{ selectedBlockId }} 块
-          <button class="clear-select-btn" @click="selectedBlockId = null">✕ 取消</button>
+          <button class="clear-select-btn" @click="clearSelectedBlock">✕ 取消</button>
         </span>
         <el-button
           size="small"
-          :type="autoScroll ? 'primary' : 'default'"
-          plain
-          @click="toggleAutoScroll"
+          :type="isPaused ? 'primary' : 'warning'"
+          :plain="!isPaused"
+          :disabled="(connectionStatus !== 'connected' && !isPaused) || Boolean(activeSelectedDockerFile?.isCompressed)"
+          :title="isPaused ? '点击或按空格键继续接收新日志并跳至底部' : '点击或按空格键冻结当前画面（后台暂存新日志，不顶走当前内容）'"
+          @click="togglePause"
         >
-          {{ autoScroll ? '⬇ 跟随滚动' : '⏸ 暂停滚屏' }}
+          <template v-if="isPaused">
+            ▶ 继续追踪
+            <span v-if="pausedLineCount > 0" class="btn-paused-count">(+{{ pausedLineCount }})</span>
+          </template>
+          <template v-else>
+            ⏸ 暂停日志
+          </template>
         </el-button>
         <el-button size="small" @click="clearLogs">清屏</el-button>
         <el-button size="small" type="primary" plain @click="copyLogs">全部复制</el-button>
@@ -375,8 +383,42 @@
     </div>
 
     <!-- 实时状态与服务器资源保护横幅 -->
-    <div class="stream-status-bar" :class="connectionStatus">
-      <template v-if="connectionStatus === 'connected'">
+    <div
+      class="stream-status-bar"
+      :class="connectionStatus === 'connected' && isPaused ? 'paused' : connectionStatus"
+    >
+      <template v-if="connectionStatus === 'connected' && isPaused">
+        <div class="status-left">
+          <span class="paused-dot"></span>
+          <span class="status-text">
+            {{
+              pauseReason === 'scroll'
+                ? '浏览历史中，已自动暂停'
+                : pauseReason === 'select'
+                  ? '聚焦排查中，已自动暂停'
+                  : '已手动暂停画面'
+            }}
+          </span>
+          <span class="idle-hint">
+            <template v-if="pausedLineCount > 0">
+              · 后台已暂存 +{{ pausedLineCount }} 行新日志（当前画面完全冻结，不会覆盖或裁剪{{ pausedBufferTrimmed ? '；暂存已达上限仅保留最新片段' : '' }}）
+            </template>
+            <template v-else>
+              · 当前画面已完全冻结，新日志将进入后台暂存（按空格键恢复）
+            </template>
+          </span>
+        </div>
+        <div class="status-actions">
+          <el-button size="small" type="primary" @click="resumeLogs({ jumpToBottom: true })">
+            ▶ 继续追踪<span v-if="pausedLineCount > 0"> (+{{ pausedLineCount }})</span>
+          </el-button>
+          <el-button size="small" link type="warning" @click="disconnectManually">
+            挂起断开
+          </el-button>
+        </div>
+      </template>
+
+      <template v-else-if="connectionStatus === 'connected'">
         <div class="status-left">
           <span class="live-dot pulse"></span>
           <span class="status-text">{{ streamStatusLabel }}</span>
@@ -384,9 +426,20 @@
             · 若连续 {{ remainingIdleSeconds }}s 无新日志将自动挂起断开以释放服务器资源
           </span>
         </div>
-        <el-button size="small" link type="warning" @click="disconnectManually">
-          挂起断开
-        </el-button>
+        <div class="status-actions">
+          <el-button
+            v-if="!activeSelectedDockerFile?.isCompressed"
+            size="small"
+            link
+            type="warning"
+            @click="pauseLogs('manual')"
+          >
+            ⏸ 暂停画面
+          </el-button>
+          <el-button size="small" link type="warning" @click="disconnectManually">
+            挂起断开
+          </el-button>
+        </div>
       </template>
 
       <template v-else-if="connectionStatus === 'idle'">
@@ -394,9 +447,14 @@
           <span class="idle-dot"></span>
           <span class="status-text">已自动挂起断开（远端追踪进程已关闭，服务器资源 0 占用）</span>
         </div>
-        <el-button size="small" type="primary" class="reconnect-btn" :loading="connecting" @click="connectWebSocket">
-          ⚡️ 立即重新连接
-        </el-button>
+        <div class="status-actions">
+          <el-button v-if="pausedLineCount > 0" size="small" plain @click="flushPausedOnly">
+            查看暂存 (+{{ pausedLineCount }})
+          </el-button>
+          <el-button size="small" type="primary" class="reconnect-btn" :loading="connecting" @click="connectWebSocket">
+            ⚡️ 立即重新连接
+          </el-button>
+        </div>
       </template>
 
       <template v-else>
@@ -404,65 +462,89 @@
           <span class="offline-dot"></span>
           <span class="status-text">{{ activeSelectedDockerFile?.isCompressed ? '归档预览已加载完成' : '连接已断开' }}</span>
         </div>
-        <el-button size="small" type="primary" class="reconnect-btn" :loading="connecting" @click="connectWebSocket">
-          重新连接
-        </el-button>
+        <div class="status-actions">
+          <el-button v-if="pausedLineCount > 0" size="small" plain @click="flushPausedOnly">
+            查看暂存 (+{{ pausedLineCount }})
+          </el-button>
+          <el-button size="small" type="primary" class="reconnect-btn" :loading="connecting" @click="connectWebSocket">
+            重新连接
+          </el-button>
+        </div>
       </template>
     </div>
 
     <!-- 终端日志输出视窗 (flex 自适应容器剩余高度，100% 严禁溢出弹窗) -->
-    <div
-      ref="logContainer"
-      class="log-viewer"
-      @scroll="handleScroll"
-    >
-      <div v-if="connecting && !logs" class="loading-box">
-        <el-icon class="is-loading"><Loading /></el-icon> 正在与目标服务器建立实时日志隧道...
-      </div>
-      <div v-else-if="filteredBlocks.length > 0" class="log-content-blocks">
-        <!-- 每一个日志事件块 -->
-        <div
-          v-for="block in filteredBlocks"
-          :key="block.id"
-          class="log-block"
-          :class="[
-            `block-${block.level}`,
-            { 'is-selected': selectedBlockId === block.id }
-          ]"
-          @click="selectBlock(block.id)"
-        >
-          <!-- 选定高亮锁定时的发光顶部控制条 -->
-          <div v-if="selectedBlockId === block.id" class="block-floating-bar" @click.stop>
-            <div class="block-bar-left">
-              <span class="block-tag-badge">#块 {{ block.id }}</span>
-              <span class="block-lines-badge">{{ block.rawLines.length }} 行</span>
-              <span v-if="block.level === 'error'" class="block-badge-err">⚠️ 异常块</span>
-              <span v-else-if="block.level === 'warn'" class="block-badge-warn">⚡️ 警告块</span>
-              <span v-else class="block-badge-info">ℹ️ 正常段落</span>
-            </div>
-            <div class="block-bar-right">
-              <button class="block-copy-btn" @click="copyBlock(block)">
-                📋 复制本段
-              </button>
-              <button class="block-close-btn" title="取消锁定高亮" @click="selectedBlockId = null">
-                ✕ 取消聚焦
-              </button>
-            </div>
-          </div>
-
-          <!-- 段落内的具体日志行 -->
+    <div class="log-viewer-wrapper">
+      <div
+        ref="logContainer"
+        class="log-viewer"
+        @scroll="handleScroll"
+        @wheel.passive="handleWheel"
+        @mousedown="handleLogMouseDown"
+      >
+        <div v-if="connecting && !logs" class="loading-box">
+          <el-icon class="is-loading"><Loading /></el-icon> 正在与目标服务器建立实时日志隧道...
+        </div>
+        <div v-else-if="filteredBlocks.length > 0" class="log-content-blocks">
+          <!-- 每一个日志事件块 -->
           <div
-            v-for="(line, idx) in block.rawLines"
-            :key="idx"
-            class="log-row"
-            :class="getRowClass(line)"
-            v-html="renderLineHtml(line)"
-          />
+            v-for="block in filteredBlocks"
+            :key="block.id"
+            class="log-block"
+            :class="[
+              `block-${block.level}`,
+              { 'is-selected': selectedBlockId === block.id }
+            ]"
+            @click="selectBlock(block.id)"
+          >
+            <!-- 选定高亮锁定时的发光顶部控制条 -->
+            <div v-if="selectedBlockId === block.id" class="block-floating-bar" @click.stop>
+              <div class="block-bar-left">
+                <span class="block-tag-badge">#块 {{ block.id }}</span>
+                <span class="block-lines-badge">{{ block.rawLines.length }} 行</span>
+                <span v-if="block.level === 'error'" class="block-badge-err">⚠️ 异常块</span>
+                <span v-else-if="block.level === 'warn'" class="block-badge-warn">⚡️ 警告块</span>
+                <span v-else class="block-badge-info">ℹ️ 正常段落</span>
+              </div>
+              <div class="block-bar-right">
+                <button class="block-copy-btn" @click="copyBlock(block)">
+                  📋 复制本段
+                </button>
+                <button class="block-close-btn" title="取消锁定高亮" @click="clearSelectedBlock">
+                  ✕ 取消聚焦
+                </button>
+              </div>
+            </div>
+
+            <!-- 段落内的具体日志行 -->
+            <div
+              v-for="(line, idx) in block.rawLines"
+              :key="idx"
+              class="log-row"
+              :class="getRowClass(line)"
+              v-html="renderLineHtml(line)"
+            />
+          </div>
+        </div>
+        <div v-else class="empty-log-hint">
+          (暂无日志输出或已被关键词/级别过滤)
         </div>
       </div>
-      <div v-else class="empty-log-hint">
-        (暂无日志输出或已被关键词/级别过滤)
-      </div>
+
+      <!-- 暂停期间底部悬浮恢复胶囊 -->
+      <transition name="paused-pill-fade">
+        <button
+          v-if="isPaused && connectionStatus === 'connected'"
+          type="button"
+          class="paused-floating-pill"
+          @click="resumeLogs({ jumpToBottom: true })"
+        >
+          <span class="pill-dot"></span>
+          <span>已暂停</span>
+          <span v-if="pausedLineCount > 0" class="pill-count-badge">+{{ pausedLineCount }} 行新日志</span>
+          <span class="pill-action-text">↓ 继续并跳至最新</span>
+        </button>
+      </transition>
     </div>
 
     <!-- 右侧边框拉伸手柄 (横向调宽) -->
@@ -665,9 +747,13 @@ const fetchDockerHostLogs = async () => {
 }
 
 const handleDockerSourceChange = () => {
+  clearPausedBuffer()
+  isPaused.value = false
+  pauseReason.value = null
   logs.value = ''
   selectedBlockId.value = null
   autoScroll.value = true
+  lastScrollTop = 0
   connectWebSocket()
 }
 
@@ -858,8 +944,13 @@ const fetchHostLogFiles = async () => {
 }
 
 const handleHostLogChange = () => {
+  clearPausedBuffer()
+  isPaused.value = false
+  pauseReason.value = null
   logs.value = ''
   selectedBlockId.value = null
+  autoScroll.value = true
+  lastScrollTop = 0
   connectWebSocket()
 }
 
@@ -986,6 +1077,11 @@ const startResize = (dir: ResizeDirection, e: MouseEvent) => {
 }
 
 // 日志数据流与长连接
+type PauseReason = 'manual' | 'scroll' | 'select' | null
+
+const MAX_LOG_LENGTH = 320000 // 主视窗最大字符缓冲区保护
+const MAX_PAUSED_BUFFER = 512000 // 暂停期间后台暂存上限，避免长时暂停内存溢出
+
 const logs = ref('')
 const connecting = ref(false)
 const connectionStatus = ref<'connected' | 'idle' | 'disconnected'>('disconnected')
@@ -993,6 +1089,10 @@ const tailLines = ref(200)
 const idleTimeout = ref(60) // 默认 1 分钟自动休眠断开，彻底释放服务器端资源
 const searchKeyword = ref('')
 const autoScroll = ref(true)
+const isPaused = ref(false)
+const pauseReason = ref<PauseReason>(null)
+const pausedLineCount = ref(0)
+const pausedBufferTrimmed = ref(false)
 const logContainer = ref<HTMLElement | null>(null)
 const selectedBlockId = ref<number | null>(null)
 
@@ -1001,22 +1101,47 @@ let idleTicker: any = null
 let lastLogTime = Date.now()
 const remainingIdleSeconds = ref(60)
 let pendingLogChunk = ''
+let pausedBuffer = ''
 let flushTimer: ReturnType<typeof setTimeout> | null = null
+let isProgrammaticScroll = false
+let lastScrollTop = 0
+let isPointerSelecting = false
+let pendingScrollRaf: number | null = null
 
-const flushPendingLogs = () => {
-  if (flushTimer !== null) {
-    clearTimeout(flushTimer)
-    flushTimer = null
+const trimToLineBoundary = (text: string, maxLen: number): { text: string; trimmed: boolean } => {
+  if (text.length <= maxLen) return { text, trimmed: false }
+  const sliceStart = text.length - maxLen
+  const nextNewline = text.indexOf('\n', sliceStart)
+  if (nextNewline !== -1 && nextNewline + 1 < text.length) {
+    return { text: text.slice(nextNewline + 1), trimmed: true }
   }
-  if (!pendingLogChunk) return
-  const combined = logs.value + pendingLogChunk
-  pendingLogChunk = ''
-  logs.value = combined.length > MAX_LOG_LENGTH
-    ? combined.slice(combined.length - MAX_LOG_LENGTH)
-    : combined
-  lastLogTime = Date.now()
-  remainingIdleSeconds.value = idleTimeout.value
-  nextTick(scrollToBottom)
+  return { text: text.slice(sliceStart), trimmed: true }
+}
+
+const countChunkLines = (chunk: string): number => {
+  if (!chunk) return 0
+  let count = 0
+  const parts = chunk.split('\n')
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].trim().length > 0) count++
+  }
+  return count
+}
+
+const clearPausedBuffer = () => {
+  pausedBuffer = ''
+  pausedLineCount.value = 0
+  pausedBufferTrimmed.value = false
+}
+
+const appendToPausedBuffer = (chunk: string) => {
+  if (!chunk) return
+  pausedLineCount.value += countChunkLines(chunk)
+  const { text, trimmed } = trimToLineBoundary(pausedBuffer + chunk, MAX_PAUSED_BUFFER)
+  pausedBuffer = text
+  if (trimmed) {
+    pausedBufferTrimmed.value = true
+  }
 }
 
 const clearPendingLogs = () => {
@@ -1027,7 +1152,90 @@ const clearPendingLogs = () => {
   pendingLogChunk = ''
 }
 
-const MAX_LOG_LENGTH = 160000 // 最大字符缓冲区保护
+const pauseLogs = (reason: Exclude<PauseReason, null> = 'manual') => {
+  if (isPaused.value) {
+    if (reason === 'manual') {
+      pauseReason.value = 'manual'
+    }
+    return
+  }
+
+  // 把已入队但尚未刷上 DOM 的片段并入暂存，保证画面立刻冻结在肉眼所见帧
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  if (pendingLogChunk) {
+    appendToPausedBuffer(pendingLogChunk)
+    pendingLogChunk = ''
+  }
+
+  isPaused.value = true
+  pauseReason.value = reason
+  autoScroll.value = false
+}
+
+const resumeLogs = (options?: { jumpToBottom?: boolean }) => {
+  const jumpToBottom = options?.jumpToBottom ?? true
+  isPaused.value = false
+  pauseReason.value = null
+  autoScroll.value = jumpToBottom
+
+  const merged = pausedBuffer + pendingLogChunk
+  clearPausedBuffer()
+  clearPendingLogs()
+
+  if (merged) {
+    logs.value = trimToLineBoundary(logs.value + merged, MAX_LOG_LENGTH).text
+  }
+
+  if (jumpToBottom) {
+    nextTick(scrollToBottom)
+  }
+}
+
+const flushPausedOnly = () => {
+  if (!pausedBuffer && !pendingLogChunk) return
+  const merged = pausedBuffer + pendingLogChunk
+  clearPausedBuffer()
+  clearPendingLogs()
+  logs.value = trimToLineBoundary(logs.value + merged, MAX_LOG_LENGTH).text
+  autoScroll.value = true
+  nextTick(scrollToBottom)
+}
+
+const togglePause = () => {
+  if (isPaused.value) {
+    resumeLogs({ jumpToBottom: true })
+    return
+  }
+  if (connectionStatus.value !== 'connected' || activeSelectedDockerFile.value?.isCompressed) {
+    return
+  }
+  pauseLogs('manual')
+}
+
+const flushPendingLogs = () => {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  if (!pendingLogChunk) return
+  if (isPaused.value) {
+    appendToPausedBuffer(pendingLogChunk)
+    pendingLogChunk = ''
+    return
+  }
+  if (isPointerSelecting) {
+    return
+  }
+  const chunk = pendingLogChunk
+  pendingLogChunk = ''
+  logs.value = trimToLineBoundary(logs.value + chunk, MAX_LOG_LENGTH).text
+  lastLogTime = Date.now()
+  remainingIdleSeconds.value = idleTimeout.value
+  nextTick(scrollToBottom)
+}
 
 // 智能日志块数据模型
 interface LogBlock {
@@ -1182,14 +1390,24 @@ function getRowClass(line: string): string {
 }
 
 // 点击块聚焦高亮
+const clearSelectedBlock = () => {
+  selectedBlockId.value = null
+  if (isPaused.value && pauseReason.value === 'select' && connectionStatus.value === 'connected') {
+    resumeLogs({ jumpToBottom: true })
+  }
+}
+
 const selectBlock = (id: number) => {
+  // 用户刚完成划选复制时，不切换块聚焦，避免触发顶部控制条撑开导致选区错位
+  const selectionText = window.getSelection()?.toString().trim()
+  if (selectionText) return
+
   if (selectedBlockId.value === id) {
-    selectedBlockId.value = null
+    clearSelectedBlock()
   } else {
     selectedBlockId.value = id
-    // 用户聚焦某个块时，临时暂停自动滚屏以免干扰阅读
-    if (autoScroll.value) {
-      autoScroll.value = false
+    if (!isPaused.value && connectionStatus.value === 'connected') {
+      pauseLogs('select')
     }
   }
 }
@@ -1202,34 +1420,100 @@ const copyBlock = (block: LogBlock) => {
 }
 
 const scrollToBottom = () => {
-  if (autoScroll.value && logContainer.value) {
-    logContainer.value.scrollTop = logContainer.value.scrollHeight
+  if (!autoScroll.value || isPaused.value || !logContainer.value) return
+  const el = logContainer.value
+  isProgrammaticScroll = true
+  el.scrollTop = el.scrollHeight
+  lastScrollTop = el.scrollTop
+  if (pendingScrollRaf !== null) {
+    cancelAnimationFrame(pendingScrollRaf)
+  }
+  pendingScrollRaf = requestAnimationFrame(() => {
+    pendingScrollRaf = null
+    if (logContainer.value) {
+      lastScrollTop = logContainer.value.scrollTop
+    }
+    isProgrammaticScroll = false
+  })
+}
+
+const handleWheel = (e: WheelEvent) => {
+  if (isPaused.value || connectionStatus.value !== 'connected') return
+  if (e.deltaY >= 0 || !logContainer.value) return
+  const { scrollHeight, clientHeight } = logContainer.value
+  if (scrollHeight > clientHeight + 4) {
+    pauseLogs('scroll')
   }
 }
 
 const handleScroll = () => {
   if (!logContainer.value) return
   const { scrollTop, scrollHeight, clientHeight } = logContainer.value
-  // 如果用户往上滚动超过 50px，自动暂停滚屏以方便阅读历史
-  const isNearBottom = scrollHeight - scrollTop - clientHeight < 50
-  if (!isNearBottom && autoScroll.value) {
-    autoScroll.value = false
-  } else if (isNearBottom && !autoScroll.value) {
-    autoScroll.value = true
+  const delta = scrollTop - lastScrollTop
+  lastScrollTop = scrollTop
+
+  if (isProgrammaticScroll) return
+
+  const distanceToBottom = scrollHeight - scrollTop - clientHeight
+  if (!isPaused.value && connectionStatus.value === 'connected' && delta < -2 && distanceToBottom > 36) {
+    pauseLogs('scroll')
+  } else if (isPaused.value && pauseReason.value === 'scroll' && delta > 0 && distanceToBottom <= 8) {
+    resumeLogs({ jumpToBottom: true })
   }
 }
 
-const toggleAutoScroll = () => {
-  autoScroll.value = !autoScroll.value
-  if (autoScroll.value) {
-    scrollToBottom()
+const handleLogMouseUp = () => {
+  isPointerSelecting = false
+  const selectedText = window.getSelection()?.toString().trim()
+  if (selectedText && connectionStatus.value === 'connected') {
+    pauseLogs('select')
+    return
+  }
+  if (!isPaused.value && pendingLogChunk && flushTimer === null) {
+    flushPendingLogs()
+  }
+}
+
+const handleLogMouseDown = (e: MouseEvent) => {
+  if (e.button !== 0 || isPaused.value || connectionStatus.value !== 'connected') return
+  const target = e.target as HTMLElement | null
+  if (!target?.closest('.log-block')) return
+  isPointerSelecting = true
+  window.addEventListener('mouseup', handleLogMouseUp, { once: true })
+}
+
+const handleKeydown = (e: KeyboardEvent) => {
+  if (!dialogVisible.value || e.code !== 'Space') return
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+
+  const activeEl = document.activeElement as HTMLElement | null
+  if (activeEl) {
+    const tag = activeEl.tagName
+    if (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      activeEl.isContentEditable ||
+      activeEl.closest('.el-select, .el-input')
+    ) {
+      return
+    }
+  }
+
+  if (connectionStatus.value === 'connected' || isPaused.value) {
+    e.preventDefault()
+    togglePause()
   }
 }
 
 const clearLogs = () => {
   clearPendingLogs()
+  clearPausedBuffer()
   logs.value = ''
   selectedBlockId.value = null
+  lastScrollTop = 0
   ElMessage.info('已清空当前视窗日志')
 }
 
@@ -1247,6 +1531,11 @@ const connectWebSocket = () => {
   if (props.logMode === 'host' && !currentHostLogPath.value) return
   closeWebSocket()
   clearPendingLogs()
+  clearPausedBuffer()
+  isPaused.value = false
+  pauseReason.value = null
+  autoScroll.value = true
+  lastScrollTop = 0
 
   connecting.value = true
   let wsUrl = ''
@@ -1287,10 +1576,16 @@ const connectWebSocket = () => {
   currentWs.onmessage = (event) => {
     if (ws !== currentWs) return
     if (typeof event.data === 'string') {
-      pendingLogChunk += event.data
-      if (pendingLogChunk.length > MAX_LOG_LENGTH) {
-        pendingLogChunk = pendingLogChunk.slice(pendingLogChunk.length - MAX_LOG_LENGTH)
+      lastLogTime = Date.now()
+      remainingIdleSeconds.value = idleTimeout.value
+
+      // 暂停状态下仅追加到后台暂存缓冲，绝不触碰主视窗 logs，保障排查现场完全静止
+      if (isPaused.value) {
+        appendToPausedBuffer(event.data)
+        return
       }
+
+      pendingLogChunk = trimToLineBoundary(pendingLogChunk + event.data, MAX_LOG_LENGTH).text
       // 合并高频日志帧（60ms 批量刷新一次），避免大流量容器追踪时 UI 主线程卡顿转圈
       if (flushTimer === null) {
         flushTimer = setTimeout(flushPendingLogs, 60)
@@ -1306,7 +1601,14 @@ const connectWebSocket = () => {
 
   currentWs.onclose = () => {
     if (ws !== currentWs) return
-    flushPendingLogs()
+    if (isPaused.value) {
+      if (pendingLogChunk) {
+        appendToPausedBuffer(pendingLogChunk)
+        clearPendingLogs()
+      }
+    } else {
+      flushPendingLogs()
+    }
     connecting.value = false
     if (connectionStatus.value === 'connected') {
       connectionStatus.value = 'disconnected'
@@ -1331,6 +1633,9 @@ const closeWebSocket = () => {
 
 const disconnectManually = () => {
   connectionStatus.value = 'idle'
+  isPaused.value = false
+  pauseReason.value = null
+  clearPausedBuffer()
   closeWebSocket()
   ElMessage.info('已主动挂起长连接，服务器端追踪进程已关闭')
 }
@@ -1366,20 +1671,31 @@ const resetIdleTimer = () => {
 }
 
 const handleTailChange = () => {
+  clearPausedBuffer()
+  isPaused.value = false
+  pauseReason.value = null
   logs.value = ''
   selectedBlockId.value = null
+  autoScroll.value = true
+  lastScrollTop = 0
   connectWebSocket()
 }
 
 watch(() => props.modelValue, (isOpen) => {
   if (isOpen) {
+    clearPausedBuffer()
+    isPaused.value = false
+    pauseReason.value = null
+    isPointerSelecting = false
     logs.value = ''
     selectedBlockId.value = null
     autoScroll.value = true
+    lastScrollTop = 0
     activeDockerSource.value = 'stdout'
     hostReport.value = null
     selectedHostFiles.value = []
     showHostFilesPanel.value = false
+    window.addEventListener('keydown', handleKeydown)
     if (props.logMode === 'host') {
       fetchHostLogFiles()
     } else {
@@ -1388,6 +1704,16 @@ watch(() => props.modelValue, (isOpen) => {
     }
   } else {
     // 关键：弹窗一旦关闭，立即 100% 斩断 WebSocket 连接，后端杀死远端追踪进程
+    window.removeEventListener('keydown', handleKeydown)
+    window.removeEventListener('mouseup', handleLogMouseUp)
+    if (pendingScrollRaf !== null) {
+      cancelAnimationFrame(pendingScrollRaf)
+      pendingScrollRaf = null
+    }
+    isPointerSelecting = false
+    clearPausedBuffer()
+    isPaused.value = false
+    pauseReason.value = null
     closeWebSocket()
     connecting.value = false
     hostLogsLoading.value = false
@@ -1396,6 +1722,12 @@ watch(() => props.modelValue, (isOpen) => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('mouseup', handleLogMouseUp)
+  if (pendingScrollRaf !== null) {
+    cancelAnimationFrame(pendingScrollRaf)
+    pendingScrollRaf = null
+  }
   closeWebSocket()
 })
 </script>
@@ -1845,12 +2177,20 @@ onBeforeUnmount(() => {
   opacity: 0.85;
 }
 
+.btn-paused-count {
+  margin-left: 3px;
+  font-family: monospace;
+  font-size: 11px;
+  opacity: 0.92;
+}
+
 /* 实时状态提示横幅 */
 .stream-status-bar {
   flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   padding: 6px 12px;
   border-radius: 8px;
   margin-bottom: 8px;
@@ -1861,6 +2201,12 @@ onBeforeUnmount(() => {
   background: rgba(16, 185, 129, 0.08);
   border: 1px solid rgba(16, 185, 129, 0.25);
   color: #065f46;
+}
+
+.stream-status-bar.paused {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #92400e;
 }
 
 .stream-status-bar.idle {
@@ -1875,10 +2221,51 @@ onBeforeUnmount(() => {
   color: #475569;
 }
 
+:global(html.dark) .stream-status-bar.connected {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #6ee7b7;
+}
+
+:global(html.dark) .stream-status-bar.paused {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+}
+
+:global(html.dark) .stream-status-bar.idle {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.3);
+  color: #fbbf24;
+}
+
+:global(html.dark) .stream-status-bar.disconnected {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+}
+
 .status-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+
+.status-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.paused-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #f59e0b;
+  flex-shrink: 0;
 }
 
 .live-dot {
@@ -1886,6 +2273,7 @@ onBeforeUnmount(() => {
   height: 8px;
   border-radius: 50%;
   background: #10b981;
+  flex-shrink: 0;
 }
 
 .pulse {
@@ -1913,6 +2301,7 @@ onBeforeUnmount(() => {
   height: 8px;
   border-radius: 50%;
   background: #f59e0b;
+  flex-shrink: 0;
 }
 
 .offline-dot {
@@ -1920,6 +2309,7 @@ onBeforeUnmount(() => {
   height: 8px;
   border-radius: 50%;
   background: #94a3b8;
+  flex-shrink: 0;
 }
 
 .status-text {
@@ -1935,11 +2325,23 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
+/* 终端输出视窗容器：承接悬浮恢复胶囊并严禁溢出弹窗 */
+.log-viewer-wrapper {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
 /* 终端输出视窗：flex 自适应剩余空间，100% 严禁溢出顶出弹窗底框 */
 .log-viewer {
   display: block;
   flex: 1;
-  min-height: 180px;
+  min-height: 0;
+  height: 100%;
   box-sizing: border-box;
   background: #0b1120;
   border-radius: 8px;
@@ -1951,6 +2353,66 @@ onBeforeUnmount(() => {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 12.5px;
   transition: height 0.05s linear;
+}
+
+.paused-floating-pill {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(10px);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(245, 158, 11, 0.15);
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.paused-floating-pill:hover {
+  transform: translateY(-1px);
+  background: rgba(30, 41, 59, 0.96);
+  border-color: rgba(56, 189, 248, 0.7);
+  color: #f8fafc;
+}
+
+.pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: #f59e0b;
+}
+
+.pill-count-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+}
+
+.pill-action-text {
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.paused-pill-fade-enter-active,
+.paused-pill-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.paused-pill-fade-enter-from,
+.paused-pill-fade-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 .loading-box {

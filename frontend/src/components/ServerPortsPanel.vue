@@ -15,6 +15,27 @@
           更新于 {{ formatTime(report.collectedAt) }}
         </span>
         <el-button
+          v-if="canToggleFirewall"
+          size="small"
+          :type="report?.firewall?.active ? 'warning' : 'success'"
+          plain
+          class="apple-btn"
+          :loading="fwActionLoading"
+          @click="handleToggleFirewallClick(!report?.firewall?.active)"
+        >
+          {{ report?.firewall?.active ? `关闭防火墙 (${primaryToggleEngine})` : `开启防火墙 (${primaryToggleEngine})` }}
+        </el-button>
+        <el-button
+          v-if="report?.firewall?.manageable"
+          size="small"
+          type="primary"
+          class="apple-btn"
+          :disabled="fwActionLoading"
+          @click="openAddRuleModal()"
+        >
+          + 放行 / 拦截端口
+        </el-button>
+        <el-button
           size="small"
           class="apple-btn"
           :loading="loading"
@@ -282,6 +303,46 @@
                 活跃 {{ row.establishedCount }} / 共 {{ row.totalConnCount }} →
               </button>
               <span v-else class="muted-text tabular-nums">暂无活跃连接</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            v-if="report?.firewall?.manageable"
+            label="端口策略操作"
+            width="135"
+            fixed="right"
+          >
+            <template #default="{ row }">
+              <span v-if="row.exposure === 'loopback'" class="muted-text">本机仅内部</span>
+              <span
+                v-else-if="row.port === sshPort && row.protoFamily === 'tcp' && row.firewallStatus === 'allowed'"
+                class="ssh-protect-tag"
+                title="当前 SSH 管理端口受防失联保护"
+              >
+                SSH 管理保护
+              </span>
+              <div v-else class="port-action-cell">
+                <el-button
+                  v-if="row.firewallStatus === 'blocked' || row.firewallStatus === 'inactive' || row.firewallStatus === 'unknown'"
+                  size="small"
+                  type="primary"
+                  link
+                  :disabled="fwActionLoading"
+                  @click="quickAllowListeningPort(row)"
+                >
+                  一键放行
+                </el-button>
+                <el-button
+                  v-if="row.firewallStatus === 'allowed'"
+                  size="small"
+                  type="danger"
+                  link
+                  :disabled="fwActionLoading"
+                  @click="quickCloseListeningPort(row)"
+                >
+                  关闭 / 拦截
+                </el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -558,6 +619,27 @@
             </span>
             <span class="fw-ov-summary">{{ report.firewall.summary }}</span>
           </div>
+          <div class="fw-ov-actions">
+            <el-button
+              v-if="canToggleFirewall"
+              size="small"
+              :type="report.firewall.active ? 'danger' : 'success'"
+              plain
+              :loading="fwActionLoading"
+              @click="handleToggleFirewallClick(!report.firewall.active)"
+            >
+              {{ report.firewall.active ? `关闭 ${primaryToggleEngine}` : `开启 ${primaryToggleEngine}` }}
+            </el-button>
+            <el-button
+              v-if="report.firewall.manageable"
+              size="small"
+              type="primary"
+              :disabled="fwActionLoading"
+              @click="openAddRuleModal()"
+            >
+              + 放行 / 拦截端口
+            </el-button>
+          </div>
         </div>
 
         <div class="fw-policy-grid">
@@ -611,10 +693,28 @@
                 </span>
               </template>
             </el-table-column>
-            <el-table-column prop="zoneOrChain" label="Zone / 链" width="120" />
-            <el-table-column prop="source" label="来源 / 说明" min-width="140">
+            <el-table-column prop="zoneOrChain" label="Zone / 链" width="110" />
+            <el-table-column prop="source" label="来源 / 说明" min-width="120">
               <template #default="{ row }">
                 <span class="mono-val">{{ row.source || 'All' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-if="report?.firewall?.manageable"
+              label="操作"
+              width="86"
+              fixed="right"
+            >
+              <template #default="{ row }">
+                <el-button
+                  size="small"
+                  type="danger"
+                  link
+                  :disabled="fwActionLoading"
+                  @click="handleRemoveRule(row)"
+                >
+                  移除
+                </el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -630,24 +730,42 @@
             stripe
             empty-text="未配置额外出站限制（遵循系统默认出站策略）"
           >
-            <el-table-column prop="portSpec" label="目的端口" width="130">
+            <el-table-column prop="portSpec" label="目的端口" width="120">
               <template #default="{ row }">
                 <span class="port-num mono-val tabular-nums">{{ row.portSpec || '全部' }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="protocol" label="协议" width="85">
+            <el-table-column prop="protocol" label="协议" width="80">
               <template #default="{ row }">
                 <span class="proto-pill mono-val">{{ (row.protocol || 'any').toUpperCase() }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="action" label="动作" width="90">
+            <el-table-column prop="action" label="动作" width="80">
               <template #default="{ row }">
                 <span :class="row.action === 'allow' ? 'pill-ok' : 'pill-danger'">
                   {{ row.action === 'allow' ? '放行' : '拦截' }}
                 </span>
               </template>
             </el-table-column>
-            <el-table-column prop="zoneOrChain" label="规则链" min-width="120" />
+            <el-table-column prop="zoneOrChain" label="规则链" min-width="110" />
+            <el-table-column
+              v-if="report?.firewall?.manageable"
+              label="操作"
+              width="86"
+              fixed="right"
+            >
+              <template #default="{ row }">
+                <el-button
+                  size="small"
+                  type="danger"
+                  link
+                  :disabled="fwActionLoading"
+                  @click="handleRemoveRule(row)"
+                >
+                  移除
+                </el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </div>
       </div>
@@ -661,25 +779,151 @@
         </el-collapse-item>
       </el-collapse>
     </div>
+
+    <!-- 新增放行 / 拦截端口规则弹窗 -->
+    <el-dialog
+      v-model="showRuleDialog"
+      title="配置防火墙端口出入站规则"
+      width="500px"
+      align-center
+      append-to-body
+    >
+      <el-form label-width="104px" size="default" class="rule-form">
+        <el-form-item label="操作引擎">
+          <el-select v-model="ruleForm.engine" style="width: 100%;">
+            <el-option
+              v-for="eng in availableControlEngines"
+              :key="eng"
+              :label="eng === report?.firewall?.engine ? `${eng}（当前主引擎）` : eng"
+              :value="eng"
+            />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="方向与策略">
+          <div class="form-inline-pair">
+            <el-radio-group v-model="ruleForm.direction" size="small">
+              <el-radio-button label="in">入站 (连入本机)</el-radio-button>
+              <el-radio-button label="out">出站 (本机外连)</el-radio-button>
+            </el-radio-group>
+            <el-radio-group v-model="ruleForm.action" size="small">
+              <el-radio-button label="allow">放行</el-radio-button>
+              <el-radio-button label="deny">拦截</el-radio-button>
+            </el-radio-group>
+          </div>
+        </el-form-item>
+
+        <el-form-item label="端口 / 范围" required>
+          <el-input
+            v-model="ruleForm.portSpec"
+            placeholder="例如: 8080 或端口范围 8000-8010"
+            clearable
+          />
+          <div class="quick-ports-row">
+            <span class="quick-ports-label">常用：</span>
+            <button
+              v-for="preset in presetPorts"
+              :key="preset.port"
+              type="button"
+              class="quick-port-chip"
+              @click="ruleForm.portSpec = String(preset.port)"
+            >
+              {{ preset.port }} {{ preset.label }}
+            </button>
+          </div>
+        </el-form-item>
+
+        <el-form-item label="传输协议">
+          <el-radio-group v-model="ruleForm.protocol" size="small">
+            <el-radio-button label="tcp">TCP</el-radio-button>
+            <el-radio-button label="udp">UDP</el-radio-button>
+            <el-radio-button label="both">TCP + UDP</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item :label="ruleForm.direction === 'in' ? '限制来源 IP' : '限制目标 IP'">
+          <el-input
+            v-model="ruleForm.source"
+            placeholder="可选，如 10.0.0.0/24 或 1.2.3.4（留空表示全部）"
+            clearable
+          />
+        </el-form-item>
+
+        <el-form-item
+          v-if="canToggleFirewall && !report?.firewall?.active"
+          label="联动开启"
+        >
+          <el-checkbox v-model="ruleForm.enableFirewall">
+            添加后立即开启 {{ primaryToggleEngine }} 防火墙（自动保底放行 SSH :{{ sshPort }}）
+          </el-checkbox>
+        </el-form-item>
+
+        <div
+          v-if="ruleFormTouchesSSH && ruleForm.direction === 'in' && ruleForm.action === 'deny'"
+          class="ssh-warn-box"
+        >
+          <AppIcon name="warning" :size="15" />
+          <span>注意：该规则涉及当前 SSH 管理端口 (:{{ sshPort }})，拦截后可能导致无法连接主机！</span>
+        </div>
+      </el-form>
+
+      <template #footer>
+        <el-button :disabled="fwActionLoading" @click="showRuleDialog = false">取消</el-button>
+        <el-button
+          :type="ruleForm.action === 'deny' ? 'danger' : 'primary'"
+          :loading="fwActionLoading"
+          @click="submitAddRule"
+        >
+          确认应用规则
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 高危防火墙开关 / SSH 保护双步确认弹窗 -->
+    <ConfirmDialog
+      v-model="confirmModal.visible"
+      :title="confirmModal.title"
+      :action-type="confirmModal.actionType"
+      :target-name="confirmModal.targetName"
+      :is-dangerous="confirmModal.isDangerous"
+      :require-double-confirm="confirmModal.requireDoubleConfirm"
+      :confirm-keyword="confirmModal.confirmKeyword"
+      :message="confirmModal.message"
+      :extra-warning="confirmModal.extraWarning"
+      :loading="fwActionLoading"
+      @confirm="executePendingConfirmAction"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  applyFirewallPortRule,
+  FirewallPortRuleRequest,
+  FirewallRuleItem,
   getServerPorts,
   ListeningPortItem,
   OutboundTargetAgg,
   PortOverviewReport,
   PortSummaryStats,
-  SocketConnItem
+  SocketConnItem,
+  toggleServerFirewall
 } from '../api'
 import { useSettingsStore } from '../store/settings'
 import AppIcon from './AppIcon.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 
-const props = defineProps<{
-  serverId: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    serverId: string
+    sshPort?: number
+  }>(),
+  {
+    sshPort: 22
+  }
+)
 
 const emit = defineEmits<{
   (e: 'loaded', stats: PortSummaryStats): void
@@ -688,8 +932,83 @@ const emit = defineEmits<{
 const settingsStore = useSettingsStore()
 
 const loading = ref(false)
+const fwActionLoading = ref(false)
 const errorMsg = ref('')
 const report = ref<PortOverviewReport | null>(null)
+const showRuleDialog = ref(false)
+
+const sshPort = computed(() => (props.sshPort && props.sshPort > 0 ? props.sshPort : 22))
+
+const availableControlEngines = computed<string[]>(() => {
+  const fw = report.value?.firewall
+  if (!fw) return []
+  const raw = [fw.engine, ...(fw.availableEngines || [])]
+  const valid = new Set(['firewalld', 'ufw', 'iptables'])
+  const seen: string[] = []
+  for (const item of raw) {
+    if (valid.has(item) && !seen.includes(item)) {
+      seen.push(item)
+    }
+  }
+  return seen
+})
+
+const primaryToggleEngine = computed(() => {
+  return availableControlEngines.value.find((e) => e === 'firewalld' || e === 'ufw') || ''
+})
+
+const canToggleFirewall = computed(() => Boolean(primaryToggleEngine.value))
+
+const presetPorts = [
+  { port: 80, label: 'HTTP' },
+  { port: 443, label: 'HTTPS' },
+  { port: 3306, label: 'MySQL' },
+  { port: 6379, label: 'Redis' },
+  { port: 8080, label: 'Web' },
+  { port: 9000, label: 'App' }
+]
+
+const ruleForm = reactive<{
+  engine: string
+  portSpec: string
+  protocol: 'tcp' | 'udp' | 'both'
+  direction: 'in' | 'out'
+  action: 'allow' | 'deny'
+  source: string
+  enableFirewall: boolean
+}>({
+  engine: 'firewalld',
+  portSpec: '',
+  protocol: 'tcp',
+  direction: 'in',
+  action: 'allow',
+  source: '',
+  enableFirewall: false
+})
+
+const confirmModal = reactive<{
+  visible: boolean
+  title: string
+  actionType: string
+  targetName: string
+  isDangerous: boolean
+  requireDoubleConfirm: boolean
+  confirmKeyword: string
+  message: string
+  extraWarning: string
+}>({
+  visible: false,
+  title: '',
+  actionType: 'enable_firewall',
+  targetName: '',
+  isDangerous: false,
+  requireDoubleConfirm: false,
+  confirmKeyword: '',
+  message: '',
+  extraWarning: ''
+})
+
+let pendingConfirmRunner: (() => Promise<void>) | null = null
 
 const subTab = ref<'listening' | 'inbound' | 'outbound' | 'firewall'>('listening')
 const listenFilter = ref<'all' | 'public' | 'loopback' | 'docker' | 'connected'>('all')
@@ -958,6 +1277,271 @@ const fetchReport = async (force = false) => {
   } finally {
     loading.value = false
   }
+}
+
+const portSpecCoversPort = (spec: string, target: number): boolean => {
+  const s = (spec || '').trim().replace(':', '-')
+  if (!s) return false
+  if (s.includes('-')) {
+    const [a, b] = s.split('-', 2).map((x) => parseInt(x.trim(), 10))
+    return !isNaN(a) && !isNaN(b) && target >= a && target <= b
+  }
+  return parseInt(s, 10) === target
+}
+
+const ruleFormTouchesSSH = computed(() => portSpecCoversPort(ruleForm.portSpec, sshPort.value))
+
+const runFirewallMutation = async (fn: () => Promise<any>) => {
+  if (fwActionLoading.value) return
+  fwActionLoading.value = true
+  try {
+    const res: any = await fn()
+    if (res?.data) {
+      report.value = res.data
+      emit('loaded', res.data.summary)
+    } else {
+      await fetchReport(true)
+    }
+    ElMessage.success(res?.message || '防火墙规则已更新')
+  } catch (err: any) {
+    const msg = err?.response?.data?.error || err?.message || '操作失败'
+    ElMessage.error(msg)
+  } finally {
+    fwActionLoading.value = false
+  }
+}
+
+const executePendingConfirmAction = async () => {
+  if (!pendingConfirmRunner) return
+  const runner = pendingConfirmRunner
+  await runner()
+  confirmModal.visible = false
+  pendingConfirmRunner = null
+}
+
+const handleToggleFirewallClick = (enable: boolean) => {
+  const eng = primaryToggleEngine.value
+  if (!eng) return
+  if (enable) {
+    confirmModal.title = `开启系统防火墙 (${eng})`
+    confirmModal.actionType = 'enable_firewall'
+    confirmModal.targetName = `${eng} · 自动放行 SSH :${sshPort.value}`
+    confirmModal.isDangerous = false
+    confirmModal.requireDoubleConfirm = false
+    confirmModal.confirmKeyword = ''
+    confirmModal.message = `即将启用主机的 ${eng} 防火墙服务，系统会自动确保当前 SSH 管理端口 (${sshPort.value}/tcp) 保持放行。`
+    confirmModal.extraWarning = `请确认其它需要对外提供访问的业务端口（如 80、443 等）已在放行列表中，否则开启后外部将无法访问未放行端口。`
+  } else {
+    confirmModal.title = `关闭系统防火墙 (${eng})`
+    confirmModal.actionType = 'disable_firewall'
+    confirmModal.targetName = `${eng} 防火墙服务`
+    confirmModal.isDangerous = true
+    confirmModal.requireDoubleConfirm = true
+    confirmModal.confirmKeyword = '关闭防火墙'
+    confirmModal.message = `关闭 ${eng} 防火墙后，本机所有监听在 0.0.0.0 或 :: 的端口将不再受系统防火墙拦截。`
+    confirmModal.extraWarning = '关闭后主机外部防护仅依赖上游云安全组，请在确认安全风险后继续。'
+  }
+  pendingConfirmRunner = async () => {
+    await runFirewallMutation(() =>
+      toggleServerFirewall(props.serverId, { engine: eng, enabled: enable })
+    )
+  }
+  confirmModal.visible = true
+}
+
+const openAddRuleModal = (preset?: Partial<FirewallPortRuleRequest>) => {
+  ruleForm.engine = preset?.engine || availableControlEngines.value[0] || 'firewalld'
+  ruleForm.portSpec = preset?.portSpec || ''
+  ruleForm.protocol = (preset?.protocol as 'tcp' | 'udp' | 'both') || 'tcp'
+  ruleForm.direction = preset?.direction || 'in'
+  ruleForm.action = preset?.action || 'allow'
+  ruleForm.source = preset?.source || ''
+  ruleForm.enableFirewall = false
+  showRuleDialog.value = true
+}
+
+const submitAddRule = async () => {
+  const portSpec = ruleForm.portSpec.trim()
+  if (!portSpec) {
+    ElMessage.warning('请输入要放行或拦截的端口号/范围')
+    return
+  }
+  const payload: FirewallPortRuleRequest = {
+    operation: 'add',
+    engine: ruleForm.engine,
+    portSpec,
+    protocol: ruleForm.protocol,
+    direction: ruleForm.direction,
+    action: ruleForm.action,
+    source: ruleForm.source.trim(),
+    zoneOrChain: report.value?.firewall?.activeZone || undefined,
+    enableFirewall: ruleForm.enableFirewall
+  }
+
+  if (ruleFormTouchesSSH.value && ruleForm.direction === 'in' && ruleForm.action === 'deny') {
+    showRuleDialog.value = false
+    confirmModal.title = '危险操作：拦截当前 SSH 端口'
+    confirmModal.actionType = 'block_ssh_port'
+    confirmModal.targetName = `${portSpec}/${ruleForm.protocol}`
+    confirmModal.isDangerous = true
+    confirmModal.requireDoubleConfirm = true
+    confirmModal.confirmKeyword = '确认拦截'
+    confirmModal.message = `您正在添加对当前 SSH 管理端口 (:${sshPort.value}) 的入站拦截规则！`
+    confirmModal.extraWarning = '应用后当前 SSH 通道与远程控制将立即中断，极易导致服务器失联。'
+    pendingConfirmRunner = async () => {
+      await runFirewallMutation(() =>
+        applyFirewallPortRule(props.serverId, { ...payload, confirmSshLock: true })
+      )
+    }
+    confirmModal.visible = true
+    return
+  }
+
+  await runFirewallMutation(async () => {
+    const res = await applyFirewallPortRule(props.serverId, payload)
+    showRuleDialog.value = false
+    return res
+  })
+}
+
+const quickAllowListeningPort = async (row: ListeningPortItem) => {
+  const engine = availableControlEngines.value[0] || ''
+  try {
+    await ElMessageBox.confirm(
+      `确定使用 ${engine || '系统防火墙'} 放行入站端口 :${row.port}/${row.protoFamily.toUpperCase()} 吗？`,
+      '放行端口确认',
+      {
+        confirmButtonText: '确认放行',
+        cancelButtonText: '取消',
+        type: 'info'
+      }
+    )
+  } catch {
+    return
+  }
+  await runFirewallMutation(() =>
+    applyFirewallPortRule(props.serverId, {
+      operation: 'add',
+      engine: engine || undefined,
+      portSpec: String(row.port),
+      protocol: row.protoFamily,
+      direction: 'in',
+      action: 'allow',
+      zoneOrChain: report.value?.firewall?.activeZone || undefined
+    })
+  )
+}
+
+const quickCloseListeningPort = async (row: ListeningPortItem) => {
+  const fw = report.value?.firewall
+  const engine = availableControlEngines.value[0] || ''
+  const matchedAllow = (fw?.allowedPorts || []).find(
+    (r) =>
+      r.action === 'allow' &&
+      r.direction === 'in' &&
+      (r.protocol === 'any' || !r.protocol || r.protocol === row.protoFamily) &&
+      portSpecCoversPort(r.portSpec, row.port)
+  )
+
+  const shouldRemoveAllow = Boolean(matchedAllow) && fw?.engine !== 'iptables'
+  const tip = shouldRemoveAllow
+    ? `将从 ${fw?.engine} 放行规则中移除端口 :${row.port}（移除后外部将无法连接该端口）`
+    : `将在 ${engine || '系统防火墙'} 中添加入站拦截 (DENY) 规则，阻断外部访问 :${row.port}/${row.protoFamily.toUpperCase()}`
+
+  try {
+    await ElMessageBox.confirm(tip, '关闭 / 拦截端口确认', {
+      confirmButtonText: '确认执行',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+
+  if (shouldRemoveAllow && matchedAllow) {
+    const isSvc = (matchedAllow.source || '').startsWith('service:')
+    await runFirewallMutation(() =>
+      applyFirewallPortRule(props.serverId, {
+        operation: 'remove',
+        engine: engine || undefined,
+        portSpec: matchedAllow.portSpec,
+        protocol: (matchedAllow.protocol as 'tcp' | 'udp' | 'any') || row.protoFamily,
+        direction: 'in',
+        action: 'allow',
+        source: isSvc ? '' : matchedAllow.source,
+        serviceName: isSvc ? matchedAllow.source?.replace(/^service:/, '') : undefined,
+        zoneOrChain: matchedAllow.zoneOrChain || fw?.activeZone || undefined
+      })
+    )
+    return
+  }
+
+  await runFirewallMutation(() =>
+    applyFirewallPortRule(props.serverId, {
+      operation: 'add',
+      engine: engine || undefined,
+      portSpec: String(row.port),
+      protocol: row.protoFamily,
+      direction: 'in',
+      action: 'deny',
+      zoneOrChain: fw?.activeZone || undefined
+    })
+  )
+}
+
+const handleRemoveRule = async (rule: FirewallRuleItem) => {
+  const fw = report.value?.firewall
+  const isSvc = (rule.source || '').startsWith('service:')
+  const svcName = isSvc ? rule.source?.replace(/^service:/, '') : undefined
+  const isSSH =
+    (rule.direction === 'in' && portSpecCoversPort(rule.portSpec, sshPort.value)) ||
+    svcName === 'ssh'
+
+  const payload: FirewallPortRuleRequest = {
+    operation: 'remove',
+    engine: availableControlEngines.value[0] || undefined,
+    portSpec: rule.portSpec,
+    protocol: (rule.protocol as 'tcp' | 'udp' | 'both' | 'any') || 'any',
+    direction: rule.direction,
+    action: rule.action,
+    source: isSvc ? '' : rule.source,
+    serviceName: svcName,
+    zoneOrChain: rule.zoneOrChain || fw?.activeZone || undefined
+  }
+
+  if (isSSH) {
+    confirmModal.title = '危险操作：移除 SSH 放行规则'
+    confirmModal.actionType = 'block_ssh_port'
+    confirmModal.targetName = svcName ? `service:${svcName}` : `${rule.portSpec}/${rule.protocol}`
+    confirmModal.isDangerous = true
+    confirmModal.requireDoubleConfirm = true
+    confirmModal.confirmKeyword = '确认移除'
+    confirmModal.message = `该规则涉及当前 SSH 管理端口 (:${sshPort.value})，移除后若没有其他放行规则，将在重载后无法新建 SSH 连接！`
+    confirmModal.extraWarning = '请确保您还有其他控制台或备用端口放行，否则请勿移除。'
+    pendingConfirmRunner = async () => {
+      await runFirewallMutation(() =>
+        applyFirewallPortRule(props.serverId, { ...payload, confirmSshLock: true })
+      )
+    }
+    confirmModal.visible = true
+    return
+  }
+
+  try {
+    await ElMessageBox.confirm(
+      `确定移除${rule.direction === 'out' ? '出站' : '入站'}规则「${svcName ? `服务 ${svcName}` : `${rule.portSpec}/${rule.protocol}`}」吗？`,
+      '移除防火墙规则',
+      {
+        confirmButtonText: '确认移除',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+
+  await runFirewallMutation(() => applyFirewallPortRule(props.serverId, payload))
 }
 
 watch(
@@ -1631,6 +2215,84 @@ defineExpose({
   max-height: 240px;
   overflow: auto;
   white-space: pre-wrap;
+}
+
+.fw-ov-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fw-ov-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ssh-protect-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--status-ok);
+  background: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.port-action-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.form-inline-pair {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.quick-ports-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.quick-ports-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.quick-port-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.quick-port-chip:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.ssh-warn-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .mono-val {

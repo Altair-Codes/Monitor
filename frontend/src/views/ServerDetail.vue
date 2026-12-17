@@ -230,6 +230,20 @@
         >
           <AppIcon name="terminal" :size="16" />
           <span class="nav-label">Web SSH 终端</span>
+          <span
+            v-if="activeTab !== 'terminal' && terminalSessionState.connected && terminalSessionState.bgRemainingSeconds > 0"
+            class="nav-badge nav-badge-terminal-live tabular-nums"
+            :title="`SSH 会话后台保留中，${formatCountdown(terminalSessionState.bgRemainingSeconds)} 后将自动断开`"
+          >
+            {{ formatCountdown(terminalSessionState.bgRemainingSeconds) }}
+          </span>
+          <span
+            v-else-if="activeTab !== 'terminal' && terminalSessionState.bgTimeoutClosed"
+            class="nav-badge nav-badge-terminal-timeout"
+            :title="`离开终端超过 ${terminalSessionState.bgTimeoutMinutes} 分钟，会话已自动关闭`"
+          >
+            已超时
+          </span>
         </button>
       </aside>
 
@@ -1500,6 +1514,7 @@
           ref="portsPanelRef"
           v-show="activeTab === 'ports'"
           :server-id="currentServer.id"
+          :ssh-port="currentServer.port || 22"
           @loaded="portsListeningCount = $event.listeningTotal"
         />
 
@@ -1531,11 +1546,14 @@
           </div>
 
           <SshTerminal
-            v-if="activeTab === 'terminal' && currentServer"
+            v-if="terminalTabActivated && currentServer"
+            :key="currentServer.id"
             ref="sshTerminalRef"
             :server-id="currentServer.id"
             :server-name="currentServer.name"
             :server-host="currentServer.host"
+            :active="activeTab === 'terminal'"
+            @session-state-change="handleTerminalSessionStateChange"
           />
         </section>
       </main>
@@ -1862,7 +1880,7 @@ import {
   BackupReport
 } from '../api'
 import MetricCard from '../components/MetricCard.vue'
-import SshTerminal from '../components/SshTerminal.vue'
+import SshTerminal, { type TerminalSessionState } from '../components/SshTerminal.vue'
 import ContainerLogs from '../components/ContainerLogs.vue'
 import ContainerInspectDrawer from '../components/ContainerInspectDrawer.vue'
 import ContainerExecModal from '../components/ContainerExecModal.vue'
@@ -1916,10 +1934,26 @@ const activeTab = ref(resolveQueryTab(route.query.tab))
 const portsTabActivated = ref(activeTab.value === 'ports')
 const attachmentsTabActivated = ref(activeTab.value === 'attachments')
 const filesTabActivated = ref(activeTab.value === 'files')
+const terminalTabActivated = ref(activeTab.value === 'terminal')
 const portsPanelRef = ref<InstanceType<typeof ServerPortsPanel> | null>(null)
 const portsListeningCount = ref(0)
 const fileManagerRef = ref<InstanceType<typeof ServerFileManagerPanel> | null>(null)
 const sshTerminalRef = ref<InstanceType<typeof SshTerminal> | null>(null)
+const terminalSessionState = ref<TerminalSessionState>({
+  connected: false,
+  bgRemainingSeconds: 0,
+  bgTimeoutClosed: false,
+  bgTimeoutMinutes: 5
+})
+const handleTerminalSessionStateChange = (state: TerminalSessionState) => {
+  terminalSessionState.value = state
+}
+const formatCountdown = (seconds: number): string => {
+  const safe = Math.max(0, Math.floor(seconds))
+  const m = Math.floor(safe / 60)
+  const s = safe % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
 const workspaceMainRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
 const hasTransferDock = computed(() => Boolean(transferState.supported && transferState.tasks.length > 0))
@@ -1951,6 +1985,9 @@ watch(
     if (tab === 'files') {
       filesTabActivated.value = true
     }
+    if (tab === 'terminal') {
+      terminalTabActivated.value = true
+    }
     nextTick(() => {
       updateBackToTopState()
       if (tab === 'terminal') {
@@ -1960,6 +1997,15 @@ watch(
   },
   { immediate: true }
 )
+watch(serverId, () => {
+  terminalTabActivated.value = activeTab.value === 'terminal'
+  terminalSessionState.value = {
+    connected: false,
+    bgRemainingSeconds: 0,
+    bgTimeoutClosed: false,
+    bgTimeoutMinutes: 5
+  }
+})
 watch(
   () => route.query.tab,
   (q) => {
@@ -3757,6 +3803,27 @@ onBeforeUnmount(() => {
 .nav-item.active .nav-badge {
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
+}
+
+.nav-badge-terminal-live {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.nav-badge-terminal-timeout {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+:global(html.dark) .nav-badge-terminal-live {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+:global(html.dark) .nav-badge-terminal-timeout {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
 }
 
 .workspace-main {

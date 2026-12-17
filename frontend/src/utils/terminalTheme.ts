@@ -115,6 +115,10 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
 const STORAGE_THEME_KEY = 'monitor_terminal_theme_v1'
 const STORAGE_FONT_KEY = 'monitor_terminal_fontsize_v1'
 const STORAGE_AUTO_COLOR_KEY = 'monitor_terminal_auto_color_v1'
+const STORAGE_BG_KEEP_MINUTES_KEY = 'monitor_terminal_bg_keep_minutes_v1'
+
+export const TERMINAL_BG_KEEP_OPTIONS = [3, 5, 10, 15, 30] as const
+export const DEFAULT_TERMINAL_BG_KEEP_MINUTES = 5
 
 export function loadSavedTerminalTheme(): TerminalThemeId {
   try {
@@ -166,6 +170,26 @@ export function loadSavedTerminalAutoColor(): boolean {
 export function saveTerminalAutoColor(enabled: boolean): void {
   try {
     localStorage.setItem(STORAGE_AUTO_COLOR_KEY, enabled ? 'true' : 'false')
+  } catch {
+    // 忽略存储写入异常
+  }
+}
+
+export function loadSavedTerminalBgKeepMinutes(): number {
+  try {
+    const num = Number(localStorage.getItem(STORAGE_BG_KEEP_MINUTES_KEY))
+    if ((TERMINAL_BG_KEEP_OPTIONS as readonly number[]).includes(num)) {
+      return num
+    }
+  } catch {
+    // 忽略存储读取异常
+  }
+  return DEFAULT_TERMINAL_BG_KEEP_MINUTES
+}
+
+export function saveTerminalBgKeepMinutes(minutes: number): void {
+  try {
+    localStorage.setItem(STORAGE_BG_KEEP_MINUTES_KEY, String(minutes))
   } catch {
     // 忽略存储写入异常
   }

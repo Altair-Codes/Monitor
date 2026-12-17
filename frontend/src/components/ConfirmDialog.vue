@@ -157,6 +157,9 @@ const actionLabel = computed(() => {
     case 'delete_dir': return '删除目录'
     case 'batch_delete_files': return '批量删除文件/目录'
     case 'backup': return '执行备份任务'
+    case 'enable_firewall': return '开启系统防火墙'
+    case 'disable_firewall': return '关闭系统防火墙'
+    case 'block_ssh_port': return '变更 SSH 端口规则'
     default: return '操作'
   }
 })

@@ -587,6 +587,9 @@ export interface FirewallRuleItem {
 export interface FirewallSnapshot {
   engine: string
   active: boolean
+  manageable: boolean
+  availableEngines?: string[]
+  activeZone?: string
   permissionDenied: boolean
   defaultInbound?: string
   defaultOutbound?: string
@@ -608,8 +611,33 @@ export interface PortOverviewReport {
   firewall: FirewallSnapshot
 }
 
+export interface FirewallToggleRequest {
+  engine?: string
+  enabled: boolean
+}
+
+export interface FirewallPortRuleRequest {
+  operation: 'add' | 'remove'
+  engine?: string
+  portSpec: string
+  protocol: 'tcp' | 'udp' | 'both' | 'any'
+  direction: 'in' | 'out'
+  action: 'allow' | 'deny'
+  source?: string
+  zoneOrChain?: string
+  serviceName?: string
+  confirmSshLock?: boolean
+  enableFirewall?: boolean
+}
+
 export const getServerPorts = (id: string, force = false) =>
   apiClient.get(`/api/servers/${id}/ports${force ? '?force=1' : ''}`)
+
+export const toggleServerFirewall = (id: string, data: FirewallToggleRequest) =>
+  apiClient.post(`/api/servers/${id}/ports/firewall/toggle`, data)
+
+export const applyFirewallPortRule = (id: string, data: FirewallPortRuleRequest) =>
+  apiClient.post(`/api/servers/${id}/ports/firewall/rule`, data)
 
 export interface RuntimeSshPoolStats {
   activeConnections: number

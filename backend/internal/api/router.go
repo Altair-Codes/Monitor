@@ -384,6 +384,91 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			c.JSON(http.StatusOK, gin.H{"data": report})
 		})
 
+		// 开启或关闭远端主机的系统防火墙服务（启用前自动确保放行当前 SSH 端口）
+		api.POST("/servers/:id/ports/firewall/toggle", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+
+			var req detector.FirewallToggleRequest
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式非法: " + err.Error()})
+				return
+			}
+			if eng := strings.ToLower(strings.TrimSpace(req.Engine)); eng != "" && eng != "firewalld" && eng != "ufw" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "总开关仅支持 firewalld 或 ufw 引擎"})
+				return
+			}
+
+			start := time.Now()
+			msg, opErr := app.Detector.ToggleFirewall(cfg, req)
+			actionName := "disable_firewall"
+			if req.Enabled {
+				actionName = "enable_firewall"
+			}
+			status := "success"
+			if opErr != nil {
+				status = "failed"
+			}
+			app.Audit.Record(cfg.ID, cfg.Name, actionName, req.Engine, "Web-User", status, time.Since(start), msg, errString(opErr))
+			if opErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": opErr.Error()})
+				return
+			}
+
+			report, _ := app.Detector.InspectPorts(cfg, true)
+			c.JSON(http.StatusOK, gin.H{
+				"message": msg,
+				"data":    report,
+			})
+		})
+
+		// 新增或移除防火墙出入站端口放行/拦截规则
+		api.POST("/servers/:id/ports/firewall/rule", func(c *gin.Context) {
+			id := c.Param("id")
+			cfg, err := app.resolveServer(c, id)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+
+			var req detector.FirewallPortRuleRequest
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式非法: " + err.Error()})
+				return
+			}
+			sshPort := cfg.Port
+			if sshPort <= 0 {
+				sshPort = 22
+			}
+			if valErr := detector.ValidateFirewallPortRuleRequest(req, sshPort); valErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
+				return
+			}
+
+			start := time.Now()
+			msg, opErr := app.Detector.ApplyFirewallPortRule(cfg, req)
+			status := "success"
+			if opErr != nil {
+				status = "failed"
+			}
+			targetDesc := fmt.Sprintf("%s %s %s/%s (%s)", req.Operation, req.Direction, req.PortSpec, req.Protocol, req.Action)
+			app.Audit.Record(cfg.ID, cfg.Name, "firewall_port_rule", targetDesc, "Web-User", status, time.Since(start), msg, errString(opErr))
+			if opErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": opErr.Error()})
+				return
+			}
+
+			report, _ := app.Detector.InspectPorts(cfg, true)
+			c.JSON(http.StatusOK, gin.H{
+				"message": msg,
+				"data":    report,
+			})
+		})
+
 		// Nginx 配置拓扑与文件树
 		api.GET("/servers/:id/nginx/configs", func(c *gin.Context) {
 			id := c.Param("id")
