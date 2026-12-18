@@ -8,6 +8,7 @@
     class="logs-dialog"
     :style="isFullscreen ? {} : { height: `${dialogHeight}px` }"
     destroy-on-close
+    @close="handleDialogClose"
   >
     <!-- 自定义可拖拽头部与全屏按钮 -->
     <template #header>
@@ -729,20 +730,27 @@ const getParentDir = (fullPath: string) => {
   return clean.slice(0, idx)
 }
 
+let dialogSessionSeq = 0
+
 const fetchDockerHostLogs = async () => {
   if (!props.serverId || !props.containerId || props.logMode !== 'docker') return
+  const seq = dialogSessionSeq
   hostLogsLoading.value = true
   try {
     const res = await getContainerHostLogs(props.serverId, props.containerId)
+    if (!props.modelValue || seq !== dialogSessionSeq) return
     hostReport.value = res.data || null
     selectedHostFiles.value = []
     if (hostReport.value?.diagnosis?.level === 'warn' && hostReport.value.files.length > 0) {
       showHostFilesPanel.value = true
     }
   } catch (err: any) {
+    if (!props.modelValue || seq !== dialogSessionSeq) return
     ElMessage.warning(`探测宿主机关联日志失败: ${err.message}`)
   } finally {
-    hostLogsLoading.value = false
+    if (seq === dialogSessionSeq) {
+      hostLogsLoading.value = false
+    }
   }
 }
 
@@ -927,8 +935,10 @@ const currentHostLogName = computed(() => {
 
 const fetchHostLogFiles = async () => {
   if (!props.serverId) return
+  const seq = dialogSessionSeq
   try {
     const res: any = await getServiceLogsList(props.serverId, props.serviceType || 'nginx')
+    if (!props.modelValue || seq !== dialogSessionSeq) return
     hostLogFiles.value = res.data || []
     if (hostLogFiles.value.length > 0) {
       if (!currentHostLogPath.value || !hostLogFiles.value.some(f => f.path === currentHostLogPath.value)) {
@@ -937,8 +947,10 @@ const fetchHostLogFiles = async () => {
     } else if (props.hostLogPath) {
       currentHostLogPath.value = props.hostLogPath
     }
+    if (!props.modelValue || seq !== dialogSessionSeq) return
     connectWebSocket()
   } catch (err: any) {
+    if (!props.modelValue || seq !== dialogSessionSeq) return
     ElMessage.error(`探测宿主机服务日志失败: ${err.message}`)
   }
 }
@@ -1526,7 +1538,7 @@ const copyLogs = () => {
 
 // 建立 WebSocket 实时流式长连接
 const connectWebSocket = () => {
-  if (!props.serverId) return
+  if (!props.modelValue || !props.serverId) return
   if (props.logMode === 'docker' && !props.containerId) return
   if (props.logMode === 'host' && !currentHostLogPath.value) return
   closeWebSocket()
@@ -1565,7 +1577,17 @@ const connectWebSocket = () => {
   }
 
   currentWs.onopen = () => {
-    if (ws !== currentWs) return
+    if (ws !== currentWs || !props.modelValue) {
+      if (ws === currentWs) {
+        ws = null
+      }
+      currentWs.onopen = null
+      currentWs.onmessage = null
+      currentWs.onclose = null
+      currentWs.onerror = null
+      currentWs.close(1000, 'closed')
+      return
+    }
     connecting.value = false
     connectionStatus.value = 'connected'
     lastLogTime = Date.now()
@@ -1621,14 +1643,41 @@ const connectWebSocket = () => {
 const closeWebSocket = () => {
   clearPendingLogs()
   if (ws) {
-    ws.onopen = null
-    ws.onmessage = null
-    ws.onclose = null
-    ws.onerror = null
-    ws.close()
+    const target = ws
     ws = null
+    target.onopen = null
+    target.onmessage = null
+    target.onclose = null
+    target.onerror = null
+    if (target.readyState === WebSocket.OPEN || target.readyState === WebSocket.CONNECTING) {
+      target.close(1000, 'closed')
+    }
   }
   stopIdleCheck()
+}
+
+const cleanupDialogSession = () => {
+  dialogSessionSeq++
+  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('mouseup', handleLogMouseUp)
+  window.removeEventListener('pagehide', closeWebSocket)
+  window.removeEventListener('beforeunload', closeWebSocket)
+  if (pendingScrollRaf !== null) {
+    cancelAnimationFrame(pendingScrollRaf)
+    pendingScrollRaf = null
+  }
+  isPointerSelecting = false
+  clearPausedBuffer()
+  isPaused.value = false
+  pauseReason.value = null
+  closeWebSocket()
+  connecting.value = false
+  hostLogsLoading.value = false
+  connectionStatus.value = 'disconnected'
+}
+
+const handleDialogClose = () => {
+  cleanupDialogSession()
 }
 
 const disconnectManually = () => {
@@ -1683,6 +1732,7 @@ const handleTailChange = () => {
 
 watch(() => props.modelValue, (isOpen) => {
   if (isOpen) {
+    dialogSessionSeq++
     clearPausedBuffer()
     isPaused.value = false
     pauseReason.value = null
@@ -1696,6 +1746,8 @@ watch(() => props.modelValue, (isOpen) => {
     selectedHostFiles.value = []
     showHostFilesPanel.value = false
     window.addEventListener('keydown', handleKeydown)
+    window.addEventListener('pagehide', closeWebSocket)
+    window.addEventListener('beforeunload', closeWebSocket)
     if (props.logMode === 'host') {
       fetchHostLogFiles()
     } else {
@@ -1704,31 +1756,12 @@ watch(() => props.modelValue, (isOpen) => {
     }
   } else {
     // 关键：弹窗一旦关闭，立即 100% 斩断 WebSocket 连接，后端杀死远端追踪进程
-    window.removeEventListener('keydown', handleKeydown)
-    window.removeEventListener('mouseup', handleLogMouseUp)
-    if (pendingScrollRaf !== null) {
-      cancelAnimationFrame(pendingScrollRaf)
-      pendingScrollRaf = null
-    }
-    isPointerSelecting = false
-    clearPausedBuffer()
-    isPaused.value = false
-    pauseReason.value = null
-    closeWebSocket()
-    connecting.value = false
-    hostLogsLoading.value = false
-    connectionStatus.value = 'disconnected'
+    cleanupDialogSession()
   }
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleKeydown)
-  window.removeEventListener('mouseup', handleLogMouseUp)
-  if (pendingScrollRaf !== null) {
-    cancelAnimationFrame(pendingScrollRaf)
-    pendingScrollRaf = null
-  }
-  closeWebSocket()
+  cleanupDialogSession()
 })
 </script>
 

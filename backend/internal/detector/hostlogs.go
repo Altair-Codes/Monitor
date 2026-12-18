@@ -2,8 +2,11 @@ package detector
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path"
@@ -12,10 +15,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"monitor-server/internal/config"
+	"monitor-server/internal/sshpool"
 )
 
 type ServiceLogFile struct {
@@ -180,8 +185,13 @@ func ValidateHostLogPath(raw string) (string, error) {
 	return clean, nil
 }
 
+const (
+	wsHostLogPingInterval = 25 * time.Second
+	wsHostLogPongWait     = 60 * time.Second
+)
+
 // StreamHostLogs 通过 WebSocket 实时流式读取宿主机日志 (tail -n <tail> -f <path>)
-// 当客户端断开、关闭弹窗或超时休眠时，立即触发 session.Close()，远端 sshd 自动以 SIGHUP 杀死 tail 进程，0 资源残留
+// 结合 stdin-EOF 看门狗与心跳超时机制，关闭弹窗或断网后立即彻底终止远端 tail 进程。
 func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, logPath string, tail int) {
 	ws, err := hostLogUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -198,9 +208,51 @@ func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, logPa
 		return ws.WriteMessage(msgType, data)
 	}
 
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+
+	wsReadDone := make(chan struct{})
+	_ = ws.SetReadDeadline(time.Now().Add(wsHostLogPongWait))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(wsHostLogPongWait))
+	})
+
+	go func() {
+		defer close(wsReadDone)
+		defer cancel()
+		for {
+			if _, _, rerr := ws.ReadMessage(); rerr != nil {
+				return
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(wsHostLogPongWait))
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(wsHostLogPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-wsReadDone:
+				return
+			case <-ticker.C:
+				if werr := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); werr != nil {
+					cancel()
+					_ = ws.Close()
+					return
+				}
+			}
+		}
+	}()
+
 	cleanPath, err := ValidateHostLogPath(logPath)
 	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[安全拦截] %v\r\n", err)))
+		if ctx.Err() == nil {
+			_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[安全拦截] %v\r\n", err)))
+		}
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 
@@ -211,103 +263,101 @@ func (d *Detector) StreamHostLogs(c *gin.Context, cfg config.ServerConfig, logPa
 		tail = 2000
 	}
 
-	client, err := d.pool.GetClient(cfg)
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 连接 SSH 目标主机失败: %v\r\n", err)))
-		return
-	}
-
-	session, err := client.NewSession()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 SSH 会话失败: %v\r\n", err)))
-		return
-	}
-	defer session.Close()
-
-	stdoutPipe, err := session.StdoutPipe()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 Stdout 管道失败: %v\r\n", err)))
-		return
-	}
-
-	stderrPipe, err := session.StderrPipe()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 Stderr 管道失败: %v\r\n", err)))
-		return
-	}
-
 	// 执行远程 readlink -f 校验后再追踪 tail -f，防止符号链接越权读出系统敏感文件
-	cmd := fmt.Sprintf(`REAL=$(readlink -f -- %s 2>/dev/null) || { echo "[错误] 日志文件不存在"; exit 1; }
+	setupScript := fmt.Sprintf(`REAL=$(readlink -f -- %s 2>/dev/null) || { echo "[错误] 日志文件不存在"; exit 1; }
 case "$REAL" in
   /var/log/*|/usr/local/nginx/logs/*|/usr/local/openresty/nginx/logs/*|/etc/nginx/logs/*|/var/lib/mysql/*|/data/*|/www/wwwlogs/*|/www/server/data/*|/www/server/nginx/logs/*|/www/server/mysql/*|/www/server/redis/*|/www/server/pgsql/*|/www/server/mongodb/log/*) ;;
   *) echo "[安全拦截] 符号链接指向非标准日志目录，已拒绝"; exit 1 ;;
 esac
-[ -f "$REAL" ] && [ -r "$REAL" ] || { echo "[错误] 目标不可读或非普通文件"; exit 1; }
-exec tail -n %d -f -- "$REAL"`, safeArg(cleanPath), tail)
-	if err := session.Start(cmd); err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动 tail 追踪失败: %v\r\n", err)))
+[ -f "$REAL" ] && [ -r "$REAL" ] || { echo "[错误] 目标不可读或非普通文件"; exit 1; }`, safeArg(cleanPath))
+
+	cmd := sshpool.WrapStreamCommand(setupScript, fmt.Sprintf("tail -n %d -f -- \"$REAL\"", tail))
+	stream, err := d.pool.StartManagedStream(ctx, cfg, cmd)
+	if err != nil {
+		if ctx.Err() == nil {
+			_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动 tail 追踪失败: %v\r\n", err)))
+		}
 		return
 	}
+	defer stream.Close()
 
-	var once sync.Once
-	closeAll := func() {
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(2)
+
+	forward := func(label string, r io.Reader) {
+		defer pipeWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("宿主机日志 %s 协程异常恢复: %v", label, rec)
+			}
+		}()
+		if perr := streamHostPipeUTF8ToWS(r, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		}); perr != nil {
+			cancel()
+			_ = ws.Close()
+		}
+	}
+
+	go forward("Stdout", stream.Stdout())
+	go forward("Stderr", stream.Stderr())
+
+	go func() {
+		pipeWG.Wait()
+		cancel()
 		_ = ws.Close()
-		_ = session.Close() // 关闭 SSH 会话，远端 sshd 自动发送 SIGHUP 杀死 tail -f，杜绝孤儿进程
+	}()
+
+	select {
+	case <-wsReadDone:
+	case <-ctx.Done():
 	}
 
-	// 协程 1: 读取 Stdout 并推送到 WebSocket
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("宿主机日志 Stdout 协程异常恢复: %v", r)
-			}
-			once.Do(closeAll)
-		}()
-		buf := make([]byte, 4096)
-		for {
-			n, err := stdoutPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-	}()
+	cancel()
+	_ = ws.Close()
+	_ = stream.Close()
+	pipeWG.Wait()
+}
 
-	// 协程 2: 读取 Stderr 并推送到 WebSocket (如权限提示)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("宿主机日志 Stderr 协程异常恢复: %v", r)
-			}
-			once.Do(closeAll)
-		}()
-		buf := make([]byte, 2048)
-		for {
-			n, err := stderrPipe.Read(buf)
-			if n > 0 {
-				if writeErr := safeWrite(websocket.TextMessage, buf[:n]); writeErr != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-	}()
-
-	// 协程 3: 监听客户端消息 (如 Pong 或关闭心跳)
+func streamHostPipeUTF8ToWS(pipe io.Reader, writeFn func([]byte) error) error {
+	buf := make([]byte, 4096)
+	var pending []byte
 	for {
-		_, _, err := ws.ReadMessage()
-		if err != nil {
-			break
+		n, rerr := pipe.Read(buf)
+		if n > 0 {
+			combined := buf[:n]
+			if len(pending) > 0 {
+				combined = append(pending, buf[:n]...)
+			}
+			cut := len(combined)
+			for i := len(combined) - 1; i >= 0 && i >= len(combined)-utf8.UTFMax; i-- {
+				if utf8.RuneStart(combined[i]) {
+					if !utf8.FullRune(combined[i:]) {
+						cut = i
+					}
+					break
+				}
+			}
+			var rem []byte
+			if cut < len(combined) {
+				rem = append([]byte(nil), combined[cut:]...)
+			}
+			pending = rem
+			if cut > 0 {
+				valid := bytes.ToValidUTF8(combined[:cut], []byte("\uFFFD"))
+				if werr := writeFn(valid); werr != nil {
+					return werr
+				}
+			}
+		}
+		if rerr != nil {
+			if len(pending) > 0 {
+				_ = writeFn(bytes.ToValidUTF8(pending, []byte("\uFFFD")))
+			}
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
 		}
 	}
-	once.Do(closeAll)
-	go func() {
-		_ = session.Wait()
-	}()
 }

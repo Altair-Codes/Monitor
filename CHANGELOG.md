@@ -1,5 +1,10 @@
 # Multi-Server Monitor 更新日志
 
+## v2.1.4 (2026-12-18)
+
+### 问题修复
+- **彻底修复关闭 Docker / 宿主机日志窗口后远端追踪进程残留导致 CPU 偏高**：为所有实时日志流（`docker logs -f`、宿主机 `tail -f`、容器内 `docker exec -i ... tail -f`）及日志流式下载引入统一 SSH 流生命周期管理与零轮询 POSIX `stdin-EOF` 看门狗，解决 CentOS 7 / OpenSSH 7.4 等无 PTY 会话关闭不发送 `SIGHUP`、不支持 `signal` 导致的孤儿进程与后端协程泄漏；同步补齐 WebSocket `Ping/Pong` 心跳超时、启动期断连取消与前端关窗同步回收及异步竞态防护。
+
 ## v2.1.3 (2026-12-18)
 
 ### 新增功能

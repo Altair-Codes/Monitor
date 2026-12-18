@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 	"monitor-server/internal/config"
 	"monitor-server/internal/localfs"
+	"monitor-server/internal/sshpool"
 )
 
 const (
@@ -1103,9 +1105,18 @@ func (dm *DockerManager) StreamContainerHostLogWS(c *gin.Context, cfg config.Ser
 		return ws.WriteMessage(msgType, data)
 	}
 
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	wsReadDone := startWSReadAndHeartbeat(ws, cancel)
+
 	realPath, _, err := dm.AuthorizeContainerLogTarget(cfg, cid, sourceType, rawPath)
 	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[安全拦截] %v\r\n", err)))
+		if ctx.Err() == nil {
+			_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[安全拦截] %v\r\n", err)))
+		}
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 
@@ -1116,80 +1127,34 @@ func (dm *DockerManager) StreamContainerHostLogWS(c *gin.Context, cfg config.Ser
 		tail = 2000
 	}
 
-	client, err := dm.pool.GetClient(cfg)
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 连接 SSH 目标主机失败: %v\r\n", err)))
-		return
-	}
-	session, err := client.NewSession()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 SSH 会话失败: %v\r\n", err)))
-		return
-	}
-	defer session.Close()
-
-	stdoutPipe, err := session.StdoutPipe()
-	if err != nil {
-		return
-	}
-	stderrPipe, err := session.StderrPipe()
-	if err != nil {
-		return
-	}
-
-	var cmd string
+	var wrappedCmd string
 	lower := strings.ToLower(realPath)
 	switch sourceType {
 	case LogSourceContainerInternal:
-		inner := fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo '[错误] 容器内日志文件不存在或不可读'; exit 1; }; exec tail -n %d -f -- %s",
-			shellQuote(realPath), shellQuote(realPath), tail, shellQuote(realPath))
-		cmd = fmt.Sprintf("docker exec %s sh -c %s", safeArg(cid), shellQuote(inner))
+		innerSetup := fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo '[错误] 容器内日志文件不存在或不可读'; exit 1; }",
+			shellQuote(realPath), shellQuote(realPath))
+		innerWrapped := sshpool.WrapStreamCommand(innerSetup, fmt.Sprintf("tail -n %d -f -- %s", tail, shellQuote(realPath)))
+		// 使用 -i 保持 stdin 通道透传至容器内 sh，使关闭时容器内 tail -f 同步立即终止
+		wrappedCmd = fmt.Sprintf("exec docker exec -i %s sh -c %s", safeArg(cid), shellQuote(innerWrapped))
 	default:
+		setup := fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo '[错误] 日志文件不存在或不可读'; exit 1; }",
+			shellQuote(realPath), shellQuote(realPath))
 		if strings.HasSuffix(lower, ".gz") {
-			cmd = fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo '[错误] 归档文件不可读'; exit 1; }; gzip -dc -- %s | tail -n %d",
-				shellQuote(realPath), shellQuote(realPath), shellQuote(realPath), tail)
+			wrappedCmd = sshpool.WrapStreamCommand(setup, fmt.Sprintf("sh -c %s", shellQuote(fmt.Sprintf("gzip -dc -- %s | tail -n %d", shellQuote(realPath), tail))))
 		} else {
-			cmd = fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo '[错误] 宿主机文件不可读'; exit 1; }; exec tail -n %d -f -- %s",
-				shellQuote(realPath), shellQuote(realPath), tail, shellQuote(realPath))
+			wrappedCmd = sshpool.WrapStreamCommand(setup, fmt.Sprintf("tail -n %d -f -- %s", tail, shellQuote(realPath)))
 		}
 	}
 
-	if err := session.Start(cmd); err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动日志追踪失败: %v\r\n", err)))
+	stream, err := dm.pool.StartManagedStream(ctx, cfg, wrappedCmd)
+	if err != nil {
+		if ctx.Err() == nil {
+			_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动日志追踪失败: %v\r\n", err)))
+		}
 		return
 	}
 
-	var once sync.Once
-	closeAll := func() {
-		_ = ws.Close()
-		_ = session.Close()
-	}
-
-	go func() {
-		defer once.Do(closeAll)
-		if err := streamPipeUTF8ToWS(stdoutPipe, func(chunk []byte) error {
-			return safeWrite(websocket.TextMessage, chunk)
-		}); err != nil {
-			log.Printf("容器关联日志 Stdout 流推送结束: %v", err)
-		}
-	}()
-
-	go func() {
-		defer once.Do(closeAll)
-		_ = streamPipeUTF8ToWS(stderrPipe, func(chunk []byte) error {
-			return safeWrite(websocket.TextMessage, chunk)
-		})
-	}()
-
-	for {
-		if _, _, rerr := ws.ReadMessage(); rerr != nil {
-			break
-		}
-	}
-	once.Do(closeAll)
-	go func() {
-		_ = session.Wait()
-	}()
+	bridgeManagedStreamToWS(ctx, cancel, ws, wsReadDone, stream, safeWrite, "容器关联日志")
 }
 
 // BuildDockerLogsDownloadCommand 构造安全可控的 docker logs 导出命令
@@ -1237,17 +1202,18 @@ func DefaultContainerLogFileName(containerOrID, baseName string, isGzip bool) st
 	return localfs.SanitizeFileName(raw)
 }
 
-// StreamDockerLogsToWriter 将 docker logs 输出流式写入指定 io.Writer（可选 gzip 压缩）
-func (dm *DockerManager) StreamDockerLogsToWriter(cfg config.ServerConfig, cid string, tail int, since string, useGzip bool, dst io.Writer, onStart func()) (int64, error) {
+// StreamDockerLogsToWriter 将 docker logs 输出流式写入指定 io.Writer（可选 gzip 压缩），支持 ctx 取消立即中止远端命令
+func (dm *DockerManager) StreamDockerLogsToWriter(ctx context.Context, cfg config.ServerConfig, cid string, tail int, since string, useGzip bool, dst io.Writer, onStart func()) (int64, error) {
 	cmd, err := BuildDockerLogsDownloadCommand(cid, tail, since)
 	if err != nil {
 		return 0, err
 	}
-	return dm.streamRemoteCommandToWriter(cfg, cmd, useGzip, dst, onStart)
+	wrapped := sshpool.WrapStreamCommand("", fmt.Sprintf("sh -c %s", shellQuote(cmd)))
+	return dm.streamRemoteCommandToWriter(ctx, cfg, wrapped, useGzip, dst, onStart)
 }
 
 // StreamContainerHostLogToWriter 流式导出宿主机关联文件或容器内部文件（支持按末尾行数截取与 gzip 压缩）
-func (dm *DockerManager) StreamContainerHostLogToWriter(cfg config.ServerConfig, cid, sourceType, rawPath string, tail int, useGzip bool, dst io.Writer, onStart func()) (int64, string, bool, error) {
+func (dm *DockerManager) StreamContainerHostLogToWriter(ctx context.Context, cfg config.ServerConfig, cid, sourceType, rawPath string, tail int, useGzip bool, dst io.Writer, onStart func()) (int64, string, bool, error) {
 	realPath, detail, err := dm.AuthorizeContainerLogTarget(cfg, cid, sourceType, rawPath)
 	if err != nil {
 		return 0, "", false, err
@@ -1260,70 +1226,77 @@ func (dm *DockerManager) StreamContainerHostLogToWriter(cfg config.ServerConfig,
 	lower := strings.ToLower(realPath)
 	switch sourceType {
 	case LogSourceContainerInternal:
-		var inner string
+		innerSetup := fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo 'file not readable' >&2; exit 1; }",
+			shellQuote(realPath), shellQuote(realPath))
+		var innerTarget string
 		if tail > 0 {
-			inner = fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo 'file not readable' >&2; exit 1; }; tail -n %d -- %s",
-				shellQuote(realPath), shellQuote(realPath), tail, shellQuote(realPath))
+			innerTarget = fmt.Sprintf("tail -n %d -- %s", tail, shellQuote(realPath))
 		} else {
-			inner = fmt.Sprintf("[ -f %s ] && [ -r %s ] || { echo 'file not readable' >&2; exit 1; }; cat -- %s",
-				shellQuote(realPath), shellQuote(realPath), shellQuote(realPath))
+			innerTarget = fmt.Sprintf("cat -- %s", shellQuote(realPath))
 		}
-		cmd = fmt.Sprintf("docker exec %s sh -c %s", safeArg(cid), shellQuote(inner))
+		innerWrapped := sshpool.WrapStreamCommand(innerSetup, innerTarget)
+		cmd = fmt.Sprintf("exec docker exec -i %s sh -c %s", safeArg(cid), shellQuote(innerWrapped))
 	default:
+		var target string
 		if tail > 0 && !strings.HasSuffix(lower, ".gz") && !strings.HasSuffix(lower, ".zip") {
-			cmd = fmt.Sprintf("tail -n %d -- %s", tail, shellQuote(realPath))
+			target = fmt.Sprintf("tail -n %d -- %s", tail, shellQuote(realPath))
 		} else {
-			cmd = fmt.Sprintf("cat -- %s", shellQuote(realPath))
+			target = fmt.Sprintf("cat -- %s", shellQuote(realPath))
 		}
+		cmd = sshpool.WrapStreamCommand("", target)
 	}
 
 	// 若原文件已是 .gz/.zip，不再二次 gzip
 	effectiveGzip := useGzip && !strings.HasSuffix(lower, ".gz") && !strings.HasSuffix(lower, ".zip")
-	written, err := dm.streamRemoteCommandToWriter(cfg, cmd, effectiveGzip, dst, onStart)
+	written, err := dm.streamRemoteCommandToWriter(ctx, cfg, cmd, effectiveGzip, dst, onStart)
 	return written, detail.Name, effectiveGzip, err
 }
 
-func (dm *DockerManager) streamRemoteCommandToWriter(cfg config.ServerConfig, cmd string, useGzip bool, dst io.Writer, onStart func()) (int64, error) {
-	client, err := dm.pool.GetClient(cfg)
-	if err != nil {
-		return 0, err
+func (dm *DockerManager) streamRemoteCommandToWriter(ctx context.Context, cfg config.ServerConfig, wrappedCmd string, useGzip bool, dst io.Writer, onStart func()) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	session, err := client.NewSession()
+	stream, err := dm.pool.StartManagedStream(ctx, cfg, wrappedCmd)
 	if err != nil {
-		return 0, fmt.Errorf("创建 SSH 日志导出会话失败: %w", err)
-	}
-	defer session.Close()
-
-	stdoutPipe, err := session.StdoutPipe()
-	if err != nil {
-		return 0, fmt.Errorf("创建 SSH 输出管道失败: %w", err)
-	}
-	var errBuf bytes.Buffer
-	session.Stderr = &errBuf
-
-	if err := session.Start(cmd); err != nil {
 		return 0, fmt.Errorf("启动日志读取命令失败: %w", err)
 	}
+	defer stream.Close()
+
 	if onStart != nil {
 		onStart()
 	}
+
+	var errBuf bytes.Buffer
+	var stderrWG sync.WaitGroup
+	stderrWG.Add(1)
+	go func() {
+		defer stderrWG.Done()
+		_, _ = io.Copy(&errBuf, io.LimitReader(stream.Stderr(), 64*1024))
+	}()
 
 	cw := &countingWriter{w: dst}
 	var copyErr error
 	if useGzip {
 		gw, _ := gzip.NewWriterLevel(cw, gzip.BestSpeed)
-		_, copyErr = io.Copy(gw, stdoutPipe)
+		_, copyErr = io.Copy(gw, stream.Stdout())
 		if closeErr := gw.Close(); copyErr == nil && closeErr != nil {
 			copyErr = closeErr
 		}
 	} else {
-		_, copyErr = io.Copy(cw, stdoutPipe)
+		_, copyErr = io.Copy(cw, stream.Stdout())
 	}
 
-	waitErr := session.Wait()
-	if copyErr != nil {
-		return cw.n, copyErr
+	if copyErr != nil || ctx.Err() != nil {
+		_ = stream.Close()
+		stderrWG.Wait()
+		if copyErr != nil {
+			return cw.n, copyErr
+		}
+		return cw.n, ctx.Err()
 	}
+
+	waitErr := stream.Wait()
+	stderrWG.Wait()
 	if waitErr != nil {
 		errMsg := strings.TrimSpace(errBuf.String())
 		if errMsg != "" {

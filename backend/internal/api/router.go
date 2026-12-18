@@ -721,7 +721,7 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				}
 
 				start := time.Now()
-				written, err := app.Docker.StreamDockerLogsToWriter(cfg, cid, tail, since, useGzip, c.Writer, func() {
+				written, err := app.Docker.StreamDockerLogsToWriter(c.Request.Context(), cfg, cid, tail, since, useGzip, c.Writer, func() {
 					docker.WriteDownloadHeaders(c, fileName, useGzip)
 				})
 				if err != nil {
@@ -769,7 +769,7 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					SaveDir:  req.SaveDir,
 					FileName: fileName,
 				}, func(w io.Writer) (int64, error) {
-					return app.Docker.StreamDockerLogsToWriter(cfg, cid, req.Tail, req.Since, req.Gzip, w, nil)
+					return app.Docker.StreamDockerLogsToWriter(c.Request.Context(), cfg, cid, req.Tail, req.Since, req.Gzip, w, nil)
 				})
 				if saveErr != nil {
 					app.Audit.Record(cfg.ID, cfg.Name, "download_container_logs", cid, "Local-User", "failed", time.Since(start), "", saveErr.Error())
@@ -805,7 +805,7 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				}
 
 				start := time.Now()
-				written, _, _, err := app.Docker.StreamContainerHostLogToWriter(cfg, cid, sourceType, targetPath, tail, useGzip, c.Writer, func() {
+				written, _, _, err := app.Docker.StreamContainerHostLogToWriter(c.Request.Context(), cfg, cid, sourceType, targetPath, tail, useGzip, c.Writer, func() {
 					docker.WriteDownloadHeaders(c, fileName, useGzip)
 				})
 				if err != nil {
@@ -861,7 +861,7 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					SaveDir:  req.SaveDir,
 					FileName: fileName,
 				}, func(w io.Writer) (int64, error) {
-					written, _, _, streamErr := app.Docker.StreamContainerHostLogToWriter(cfg, cid, req.SourceType, req.Path, req.Tail, req.Gzip, w, nil)
+					written, _, _, streamErr := app.Docker.StreamContainerHostLogToWriter(c.Request.Context(), cfg, cid, req.SourceType, req.Path, req.Tail, req.Gzip, w, nil)
 					return written, streamErr
 				})
 				if saveErr != nil {

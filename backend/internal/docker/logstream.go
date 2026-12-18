@@ -1,7 +1,9 @@
 package docker
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sync"
@@ -10,6 +12,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"monitor-server/internal/config"
+	"monitor-server/internal/sshpool"
+)
+
+const (
+	wsLogPingInterval = 25 * time.Second
+	wsLogPongWait     = 60 * time.Second
 )
 
 var logUpgrader = websocket.Upgrader{
@@ -20,8 +28,103 @@ var logUpgrader = websocket.Upgrader{
 	},
 }
 
+// startWSReadAndHeartbeat 在升级 WebSocket 后立即接管客户端读与 Ping/Pong 心跳保活，
+// 确保即使客户端在 SSH 建连阶段快速关窗、休眠或断网，也能第一时间触发 cancel 并终止远端流程。
+func startWSReadAndHeartbeat(ws *websocket.Conn, cancel context.CancelFunc) <-chan struct{} {
+	wsReadDone := make(chan struct{})
+	_ = ws.SetReadDeadline(time.Now().Add(wsLogPongWait))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(wsLogPongWait))
+	})
+
+	go func() {
+		defer close(wsReadDone)
+		defer cancel()
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(wsLogPongWait))
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(wsLogPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-wsReadDone:
+				return
+			case <-ticker.C:
+				if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					cancel()
+					_ = ws.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	return wsReadDone
+}
+
+// bridgeManagedStreamToWS 将托管 SSH 流的标准输出/错误转发到 WebSocket，并在任一端结束时安全回收所有协程与远端进程
+func bridgeManagedStreamToWS(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	ws *websocket.Conn,
+	wsReadDone <-chan struct{},
+	stream *sshpool.RemoteStream,
+	safeWrite func(int, []byte) error,
+	logPrefix string,
+) {
+	defer func() {
+		cancel()
+		_ = ws.Close()
+		_ = stream.Close()
+	}()
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(2)
+
+	forwardPipe := func(label string, r io.Reader) {
+		defer pipeWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("%s %s 协程异常恢复: %v", logPrefix, label, rec)
+			}
+		}()
+		if err := streamPipeUTF8ToWS(r, func(chunk []byte) error {
+			return safeWrite(websocket.TextMessage, chunk)
+		}); err != nil {
+			cancel()
+			_ = ws.Close()
+		}
+	}
+
+	go forwardPipe("Stdout", stream.Stdout())
+	go forwardPipe("Stderr", stream.Stderr())
+
+	// 若远端进程先自然退出（如容器停止或读取归档文件完毕），等待两端管道完整刷出后再关闭 WS 唤醒 ReadMessage
+	go func() {
+		pipeWG.Wait()
+		cancel()
+		_ = ws.Close()
+	}()
+
+	select {
+	case <-wsReadDone:
+	case <-ctx.Done():
+	}
+
+	cancel()
+	_ = ws.Close()
+	_ = stream.Close()
+	pipeWG.Wait()
+}
+
 // StreamLogs 通过 WebSocket 实时全双工流式传输 docker logs -f 输出
-// 当客户端断开、关闭弹窗或静默超时休眠时，立即触发 session.Close()，远端 sshd 会发送 SIGHUP 关闭 docker 追踪，0 资源残留
+// 结合 stdin-EOF 看门狗与心跳超时机制，关闭弹窗或断网后立即彻底终止远端 docker logs 进程。
 func (dm *DockerManager) StreamLogs(c *gin.Context, cfg config.ServerConfig, cid string, tail int) {
 	ws, err := logUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -45,81 +148,20 @@ func (dm *DockerManager) StreamLogs(c *gin.Context, cfg config.ServerConfig, cid
 		tail = 2000
 	}
 
-	client, err := dm.pool.GetClient(cfg)
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	wsReadDone := startWSReadAndHeartbeat(ws, cancel)
+
+	rawCmd := fmt.Sprintf("docker logs -f --tail %d --timestamps %s", tail, safeArg(cid))
+	cmd := sshpool.WrapStreamCommand("", rawCmd)
+
+	stream, err := dm.pool.StartManagedStream(ctx, cfg, cmd)
 	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 连接 SSH 目标主机失败: %v\r\n", err)))
-		return
-	}
-
-	session, err := client.NewSession()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 SSH 会话失败: %v\r\n", err)))
-		return
-	}
-	defer session.Close()
-
-	stdoutPipe, err := session.StdoutPipe()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 Stdout 管道失败: %v\r\n", err)))
-		return
-	}
-
-	stderrPipe, err := session.StderrPipe()
-	if err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 创建 Stderr 管道失败: %v\r\n", err)))
-		return
-	}
-
-	// 启动远程持续追踪命令 docker logs -f
-	cmd := fmt.Sprintf("docker logs -f --tail %d --timestamps %s", tail, safeArg(cid))
-	if err := session.Start(cmd); err != nil {
-		_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动 docker logs 追踪失败: %v\r\n", err)))
-		return
-	}
-
-	var once sync.Once
-	closeAll := func() {
-		_ = ws.Close()
-		_ = session.Close() // 关键：关闭 SSH 会话，远端 sshd 自动发送 SIGHUP 杀死 docker logs 进程，0 资源残留
-	}
-
-	// 协程 1: 读取 Stdout 并按完整 UTF-8 字符边界推送到 WebSocket
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("Docker 日志 Stdout 协程异常恢复: %v", r)
-			}
-			once.Do(closeAll)
-		}()
-		_ = streamPipeUTF8ToWS(stdoutPipe, func(chunk []byte) error {
-			return safeWrite(websocket.TextMessage, chunk)
-		})
-	}()
-
-	// 协程 2: 读取 Stderr 并按完整 UTF-8 字符边界推送到 WebSocket
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("Docker 日志 Stderr 协程异常恢复: %v", r)
-			}
-			once.Do(closeAll)
-		}()
-		_ = streamPipeUTF8ToWS(stderrPipe, func(chunk []byte) error {
-			return safeWrite(websocket.TextMessage, chunk)
-		})
-	}()
-
-	// 主循环：监听客户端的心跳 (ping/pong) 或关闭消息
-	for {
-		_, _, err := ws.ReadMessage()
-		if err != nil {
-			// 客户端主动断开（关闭弹窗、页面切走、或超时休眠断开）
-			break
+		if ctx.Err() == nil {
+			_ = safeWrite(websocket.TextMessage, []byte(fmt.Sprintf("\r\n[系统错误] 启动 docker logs 追踪失败: %v\r\n", err)))
 		}
+		return
 	}
 
-	once.Do(closeAll)
-	go func() {
-		_ = session.Wait()
-	}()
+	bridgeManagedStreamToWS(ctx, cancel, ws, wsReadDone, stream, safeWrite, "Docker 日志")
 }
