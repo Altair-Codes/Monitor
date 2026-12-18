@@ -725,6 +725,9 @@
               <el-button size="small" type="primary" class="apple-btn primary-btn" @click="openPullImageModal">
                 拉取镜像
               </el-button>
+              <el-button size="small" type="warning" plain @click="openSmartPruneModal">
+                一键清理旧镜像
+              </el-button>
               <el-button size="small" type="danger" plain @click="triggerPruneImages">
                 清理悬空镜像
               </el-button>
@@ -1596,6 +1599,13 @@
       @confirm="executeConfirmedAction"
     />
 
+    <!-- 一键智能清理一周前未使用镜像弹窗 -->
+    <ImageSmartPruneModal
+      v-model="showSmartPruneDialog"
+      :server-id="serverId"
+      @pruned="handleSmartPruneDone"
+    />
+
     <!-- 容器版本安全回滚弹窗 -->
     <el-dialog
       v-model="showRollbackDialog"
@@ -1886,6 +1896,7 @@ import ContainerInspectDrawer from '../components/ContainerInspectDrawer.vue'
 import ContainerExecModal from '../components/ContainerExecModal.vue'
 import ContainerCreateModal from '../components/ContainerCreateModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ImageSmartPruneModal from '../components/ImageSmartPruneModal.vue'
 import NginxConfigDrawer from '../components/NginxConfigDrawer.vue'
 import AppIcon from '../components/AppIcon.vue'
 import UpdateModal from '../components/UpdateModal.vue'
@@ -2085,6 +2096,7 @@ const showPullImageDialog = ref(false)
 const pullImageRef = ref('')
 const pullImageLoading = ref(false)
 const pullImageOutput = ref('')
+const showSmartPruneDialog = ref(false)
 
 // 容器多选批量运维 + Exec 终端 + Inspect 详情 + 新建容器
 const selectedContainerIds = ref<string[]>([])
@@ -3311,6 +3323,14 @@ const triggerPruneImages = () => {
     await fetchImages()
   }
   showConfirmModal.value = true
+}
+
+const openSmartPruneModal = () => {
+  showSmartPruneDialog.value = true
+}
+
+const handleSmartPruneDone = async () => {
+  await Promise.all([fetchImages(true), fetchContainers(true)])
 }
 
 const loadRollbackPreview = async () => {

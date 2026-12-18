@@ -107,6 +107,7 @@ const getActionLabel = (act: string) => {
     case 'delete_file': return '删除文件'
     case 'batch_delete_files': return '批量删除文件'
     case 'prune_images': return '清理无用镜像'
+    case 'smart_prune_images': return '一键清理旧镜像'
     case 'save_image': return '导出镜像备份'
     case 'backup_task': return '触发备份脚本'
     default: return act

@@ -1025,6 +1025,96 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				c.JSON(http.StatusOK, gin.H{"message": "清理镜像成功", "output": out})
 			})
 
+			// 一键智能清理旧镜像预览（保留一周内及上一次构建可还原镜像）
+			dockerGroup.POST("/images/smart-prune-preview", func(c *gin.Context) {
+				var req docker.SmartPruneOptions
+				if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				plan, err := app.Docker.PreviewSmartPruneImages(cfg, req)
+				if err != nil {
+					if errors.Is(err, docker.ErrInvalidSmartPruneOption) {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+						return
+					}
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusBadRequest, gin.H{"error": "当前服务器未安装或未运行 Docker"})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": plan})
+			})
+
+			// 一键智能清理旧镜像执行（保留一周内及上一次构建可还原镜像）
+			dockerGroup.POST("/images/smart-prune", func(c *gin.Context) {
+				var req docker.SmartPruneOptions
+				if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+
+				start := time.Now()
+				res, err := app.Docker.ExecuteSmartPruneImages(cfg, req)
+				status := "success"
+				errStr := ""
+				auditOut := ""
+				targetSummary := "保留7天+可还原镜像"
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				} else if res != nil {
+					days := 7
+					if res.Plan != nil && res.Plan.RetentionDays > 0 {
+						days = res.Plan.RetentionDays
+					}
+					auditOut = res.Output
+					targetSummary = fmt.Sprintf("保留%d天+可还原镜像 (清理 %d/%d 个, 预计释放 %s)", days, res.DeletedCount, res.Attempted, res.EstimatedReclaimable)
+					if res.FailedCount > 0 && res.DeletedCount == 0 {
+						status = "failed"
+						errStr = fmt.Sprintf("%d 个镜像清理失败", res.FailedCount)
+					} else if res.FailedCount > 0 {
+						errStr = fmt.Sprintf("部分失败: %d 个镜像未能清理", res.FailedCount)
+					}
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "smart_prune_images", targetSummary, "Web-User", status, time.Since(start), auditOut, errStr)
+
+				if err != nil {
+					if errors.Is(err, docker.ErrInvalidSmartPruneOption) {
+						c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+						return
+					}
+					if errors.Is(err, docker.ErrDockerNotInstalled) {
+						c.JSON(http.StatusBadRequest, gin.H{"error": "当前服务器未安装或未运行 Docker"})
+						return
+					}
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+
+				msg := "没有需要清理的历史未使用镜像"
+				if res.Attempted > 0 {
+					if res.FailedCount > 0 {
+						msg = fmt.Sprintf("已清理 %d 个旧镜像，%d 个未能删除（可能存在依赖或保护）", res.DeletedCount, res.FailedCount)
+					} else {
+						msg = fmt.Sprintf("成功清理 %d 个旧镜像，预计释放 %s", res.DeletedCount, res.EstimatedReclaimable)
+					}
+				}
+				c.JSON(http.StatusOK, gin.H{"message": msg, "data": res})
+			})
+
 			// 镜像导出备份
 			dockerGroup.POST("/images/save", func(c *gin.Context) {
 				var req struct {

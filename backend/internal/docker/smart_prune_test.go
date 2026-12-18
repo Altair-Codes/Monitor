@@ -1,0 +1,301 @@
+package docker
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+func TestParseDockerCreatedAt(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantOK   bool
+		wantYear int
+		wantMon  time.Month
+		wantDay  int
+	}{
+		{"2026-12-01 15:20:30 +0800 CST", true, 2026, time.December, 1},
+		{"2026-12-01 07:20:30 +0000 UTC", true, 2026, time.December, 1},
+		{"2026-12-01 15:20:30 +0800 +08", true, 2026, time.December, 1},
+		{"2026-12-01 15:20:30 +0800 +0800", true, 2026, time.December, 1},
+		{"2026-12-01T15:20:30+08:00", true, 2026, time.December, 1},
+		{"", false, 0, 0, 0},
+		{"not-a-date", false, 0, 0, 0},
+	}
+
+	for _, tc := range cases {
+		got, ok := parseDockerCreatedAt(tc.raw)
+		if ok != tc.wantOK {
+			t.Fatalf("parseDockerCreatedAt(%q) ok=%v, want %v", tc.raw, ok, tc.wantOK)
+		}
+		if ok {
+			if got.Year() != tc.wantYear || got.Month() != tc.wantMon || got.Day() != tc.wantDay {
+				t.Fatalf("parseDockerCreatedAt(%q) = %v, want %04d-%02d-%02d", tc.raw, got, tc.wantYear, tc.wantMon, tc.wantDay)
+			}
+		}
+	}
+}
+
+func TestParseDockerSizeBytesAndFormat(t *testing.T) {
+	if got := parseDockerSizeBytes("512B"); got != 512 {
+		t.Fatalf("512B = %d, want 512", got)
+	}
+	if got := parseDockerSizeBytes("125MB"); got != 125_000_000 {
+		t.Fatalf("125MB = %d, want 125000000", got)
+	}
+	if got := parseDockerSizeBytes("1.5GB"); got != 1_500_000_000 {
+		t.Fatalf("1.5GB = %d, want 1500000000", got)
+	}
+	if got := parseDockerSizeBytes("2MiB"); got != 2*1024*1024 {
+		t.Fatalf("2MiB = %d, want %d", got, 2*1024*1024)
+	}
+	if got := parseDockerSizeBytes("1GiB"); got != 1024*1024*1024 {
+		t.Fatalf("1GiB = %d, want %d", got, 1024*1024*1024)
+	}
+	if got := formatBytesHuman(1_500_000_000); got != "1.50 GB" {
+		t.Fatalf("formatBytesHuman(1.5e9) = %q, want 1.50 GB", got)
+	}
+}
+
+func TestParseSmartPruneSnapshot(t *testing.T) {
+	sample := `===IMAGES===
+{"ID":"sha256:aaa1111111111111","Repository":"registry.local/api","Tag":"v2","CreatedSince":"2 days ago","CreatedAt":"2026-12-16 10:00:00 +0800 CST","Size":"200MB"}
+{"ID":"sha256:bbb2222222222222","Repository":"<none>","Tag":"<none>","CreatedSince":"3 weeks ago","CreatedAt":"2026-11-20 09:00:00 +0800 CST","Size":"150MB"}
+===CONTAINERS===
+/api-prod|sha256:aaa1111111111111|running
+/api-old|sha256:bbb2222222222222|exited
+`
+	images, used := parseSmartPruneSnapshot(sample)
+	if len(images) != 2 {
+		t.Fatalf("expected 2 images, got %d", len(images))
+	}
+	if got := used["sha256:aaa1111111111111"]; len(got) != 1 || got[0] != "api-prod (running)" {
+		t.Fatalf("unexpected used map for aaa: %v", got)
+	}
+	if got := used["sha256:bbb2222222222222"]; len(got) != 1 || got[0] != "api-old (exited)" {
+		t.Fatalf("unexpected used map for bbb: %v", got)
+	}
+}
+
+func makeTestImage(hexID, repo, tag, createdAt, size string) ImageInfo {
+	return ImageInfo{
+		ID:        "sha256:" + hexID + strings.Repeat("0", 64-len(hexID)),
+		Repository: repo,
+		Tag:       tag,
+		CreatedAt: createdAt,
+		Size:      size,
+	}
+}
+
+func fullTestID(hexID string) string {
+	return "sha256:" + hexID + strings.Repeat("0", 64-len(hexID))
+}
+
+func TestBuildSmartPrunePlan_CutoffBoundary(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 18, 10, 20, 36, 0, loc)
+	// 当天 00:00 为 2026-12-18 00:00:00 +0800；往前 7 天为 2026-12-11 00:00:00 +0800
+	// 使用悬空镜像排除仓库最近构建保护，纯验证时间边界
+	images := []ImageInfo{
+		makeTestImage("1111", "<none>", "<none>", "2026-12-11 00:00:00 +0800 +08", "100MB"), // 边界整点，保留
+		makeTestImage("2222", "<none>", "<none>", "2026-12-10 23:59:59 +0800 +08", "100MB"), // 边界前1秒，清理
+		makeTestImage("3333", "<none>", "<none>", "2026-12-10 15:59:59 +0000 UTC", "100MB"), // 等价UTC边界前1秒，清理
+		makeTestImage("4444", "<none>", "<none>", "2026-12-10 16:00:00 +0000 UTC", "100MB"), // 等价CST 2026-12-11 00:00:00，保留
+	}
+
+	plan, err := buildSmartPrunePlan(images, map[string][]string{}, now, SmartPruneOptions{
+		RetentionDays:   7,
+		TZOffsetMinutes: intPtr(480),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.DeleteCount != 2 || plan.KeepCount != 2 {
+		t.Fatalf("got delete=%d keep=%d, want delete=2 keep=2", plan.DeleteCount, plan.KeepCount)
+	}
+	if plan.CutoffDisplay != "2026-12-11 00:00:00" {
+		t.Fatalf("cutoffDisplay = %q, want 2026-12-11 00:00:00", plan.CutoffDisplay)
+	}
+}
+
+func TestBuildSmartPrunePlan_ActiveRepoRollbackAndRetention(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 18, 10, 20, 36, 0, loc)
+
+	// 场景 A：上一版本在一周内 -> v10(使用中,2d)、v9(未使用,5d)、v8(未使用,10d)、v7(未使用,20d)
+	// 场景 B：上一版本早于一周 -> b2(使用中,2d)、b1(未使用,15d)、b0(未使用,30d) -> b1必须因可还原保护而保留！
+	// 场景 C：运行中镜像本身早于一周 -> c2(使用中,20d)、c1(未使用,35d)、c0(未使用,50d) -> c2+c1保留，c0清理
+	images := []ImageInfo{
+		makeTestImage("a10", "app/a", "v10", "2026-12-16 10:00:00 +0800 CST", "100MB"),
+		makeTestImage("a09", "app/a", "v9", "2026-12-13 10:00:00 +0800 CST", "100MB"),
+		makeTestImage("a08", "app/a", "v8", "2026-12-08 10:00:00 +0800 CST", "100MB"),
+		makeTestImage("a07", "app/a", "v7", "2026-11-28 10:00:00 +0800 CST", "100MB"),
+
+		makeTestImage("b02", "app/b", "v2", "2026-12-16 10:00:00 +0800 CST", "200MB"),
+		makeTestImage("b01", "app/b", "v1", "2026-12-03 10:00:00 +0800 CST", "200MB"),
+		makeTestImage("b00", "app/b", "v0", "2026-11-18 10:00:00 +0800 CST", "200MB"),
+
+		makeTestImage("c02", "app/c", "v2", "2026-11-28 10:00:00 +0800 CST", "300MB"),
+		makeTestImage("c01", "app/c", "v1", "2026-11-13 10:00:00 +0800 CST", "300MB"),
+		makeTestImage("c00", "app/c", "v0", "2026-10-29 10:00:00 +0800 CST", "300MB"),
+	}
+	used := map[string][]string{
+		fullTestID("a10"): {"svc-a (running)"},
+		fullTestID("b02"): {"svc-b (running)"},
+		fullTestID("c02"): {"svc-c (exited)"}, // 已停止容器同样受保护
+	}
+
+	plan, err := buildSmartPrunePlan(images, used, now, SmartPruneOptions{RetentionDays: 7})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	deletedRefs := make(map[string]bool)
+	for _, d := range plan.ToDelete {
+		deletedRefs[d.DeleteRef] = true
+	}
+	expectedDeleted := []string{"app/a:v8", "app/a:v7", "app/b:v0", "app/c:v0"}
+	if len(deletedRefs) != len(expectedDeleted) {
+		t.Fatalf("deleted = %v, want %v", deletedRefs, expectedDeleted)
+	}
+	for _, ref := range expectedDeleted {
+		if !deletedRefs[ref] {
+			t.Fatalf("expected %s to be deleted, got %v", ref, deletedRefs)
+		}
+	}
+
+	keptByRef := make(map[string]SmartPruneImageItem)
+	for _, k := range plan.ToKeep {
+		keptByRef[k.DeleteRef] = k
+	}
+	if keptByRef["app/b:v1"].Reason != KeepReasonRollback || !keptByRef["app/b:v1"].IsRollback {
+		t.Fatalf("expected app/b:v1 protected as rollback, got %+v", keptByRef["app/b:v1"])
+	}
+	if keptByRef["app/c:v1"].Reason != KeepReasonRollback {
+		t.Fatalf("expected app/c:v1 protected as rollback, got %+v", keptByRef["app/c:v1"])
+	}
+	if keptByRef["app/c:v2"].Reason != KeepReasonInUse {
+		t.Fatalf("expected app/c:v2 (exited container) protected as in_use, got %+v", keptByRef["app/c:v2"])
+	}
+}
+
+func TestBuildSmartPrunePlan_SharedImageIDMultiTag(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, loc)
+
+	// v10 与 latest 共用同一 FullID，latest 正被容器使用 -> 必须识别真正前一个不同 ID 的 v9 (15天前) 为可还原！
+	// 同时 v8-a 和 v8-b 共用同一旧 FullID -> 两个 tag 都应被清理，且预计可释放空间仅计 1 次 500MB
+	images := []ImageInfo{
+		makeTestImage("aa10", "app/x", "latest", "2026-12-16 10:00:00 +0800 CST", "400MB"),
+		makeTestImage("aa10", "app/x", "v10", "2026-12-16 10:00:00 +0800 CST", "400MB"),
+		makeTestImage("aa09", "app/x", "v9", "2026-12-03 10:00:00 +0800 CST", "400MB"),
+		makeTestImage("aa08", "app/x", "v8-a", "2026-11-25 10:00:00 +0800 CST", "500MB"),
+		makeTestImage("aa08", "app/x", "v8-b", "2026-11-25 10:00:00 +0800 CST", "500MB"),
+	}
+	used := map[string][]string{
+		fullTestID("aa10"): {"svc-x (running)"},
+	}
+
+	plan, err := buildSmartPrunePlan(images, used, now, SmartPruneOptions{RetentionDays: 7})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.DeleteCount != 2 {
+		t.Fatalf("expected 2 delete items (v8-a, v8-b), got %d (%+v)", plan.DeleteCount, plan.ToDelete)
+	}
+	if plan.EstimatedReclaimableBytes != 500_000_000 {
+		t.Fatalf("expected deduplicated reclaim bytes 500000000, got %d", plan.EstimatedReclaimableBytes)
+	}
+	foundV9 := false
+	for _, k := range plan.ToKeep {
+		if k.DeleteRef == "app/x:v9" && k.Reason == KeepReasonRollback {
+			foundV9 = true
+		}
+	}
+	if !foundV9 {
+		t.Fatalf("expected app/x:v9 protected as rollback when v10 shares ID with running latest")
+	}
+}
+
+func TestBuildSmartPrunePlan_UnusedRepoAndUnknownTime(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, loc)
+
+	images := []ImageInfo{
+		makeTestImage("d02", "app/idle", "v2", "2026-12-01 10:00:00 +0800 CST", "100MB"),
+		makeTestImage("d01", "app/idle", "v1", "2026-11-20 10:00:00 +0800 CST", "100MB"),
+		makeTestImage("e01", "<none>", "<none>", "2026-11-20 10:00:00 +0800 CST", "100MB"),
+		makeTestImage("f01", "app/badtime", "v1", "invalid-timestamp", "100MB"),
+	}
+
+	// 默认保留无容器仓库最近 1 次构建
+	planKeep, err := buildSmartPrunePlan(images, map[string][]string{}, now, SmartPruneOptions{
+		RetentionDays:        7,
+		KeepUnusedRepoLatest: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if planKeep.DeleteCount != 2 {
+		t.Fatalf("KeepUnusedRepoLatest=true: expected 2 deleted (app/idle:v1 + dangling), got %d", planKeep.DeleteCount)
+	}
+	// app/badtime 应被 fail-safe 保护
+	for _, d := range planKeep.ToDelete {
+		if d.Repository == "app/badtime" {
+			t.Fatalf("image with unknown time should never be deleted")
+		}
+	}
+
+	// 关闭 KeepUnusedRepoLatest 后，app/idle:v2 也应进入清理范围
+	planNoKeep, err := buildSmartPrunePlan(images, map[string][]string{}, now, SmartPruneOptions{
+		RetentionDays:        7,
+		KeepUnusedRepoLatest: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if planNoKeep.DeleteCount != 3 {
+		t.Fatalf("KeepUnusedRepoLatest=false: expected 3 deleted, got %d", planNoKeep.DeleteCount)
+	}
+}
+
+func TestSmartPruneExecTargetsAndParseOutput(t *testing.T) {
+	items := []SmartPruneImageItem{
+		{ID: "111", FullID: "sha256:111", Repository: "<none>", Tag: "<none>", DeleteRef: "sha256:111", Size: "50MB", SizeBytes: 50_000_000},
+		{ID: "222", FullID: "sha256:222", Repository: "app/a", Tag: "v1", DeleteRef: "app/a:v1", Size: "100MB", SizeBytes: 100_000_000},
+		{ID: "222", FullID: "sha256:222", Repository: "<none>", Tag: "<none>", DeleteRef: "sha256:222", Size: "100MB", SizeBytes: 100_000_000},
+	}
+
+	// 验证有效 Tag 排在 <none> 之前且 targets 交集生效
+	targets := buildSmartPruneExecTargets(items, []string{"app/a:v1", "sha256:222"})
+	if len(targets) != 2 || targets[0].DeleteRef != "app/a:v1" || targets[1].DeleteRef != "sha256:222" {
+		t.Fatalf("unexpected ordered targets: %+v", targets)
+	}
+
+	script := buildSmartPruneScript(targets)
+	if strings.Contains(script, "docker rmi -f") {
+		t.Fatalf("smart prune script must never use -f: %s", script)
+	}
+	if !strings.Contains(script, "docker rmi 'app/a:v1'") {
+		t.Fatalf("expected quoted target in script: %s", script)
+	}
+
+	rawOut := fmt.Sprintf(`===SMART_PRUNE_BEGIN|0===
+===SMART_PRUNE_STATUS|0|OK===
+Untagged: app/a:v1
+Deleted: sha256:222
+===SMART_PRUNE_END|0===
+===SMART_PRUNE_BEGIN|1===
+===SMART_PRUNE_STATUS|1|ERR===
+Error response from daemon: No such image: sha256:222
+===SMART_PRUNE_END|1===`)
+
+	parsed := parseSmartPruneExecOutput(targets, rawOut)
+	if len(parsed) != 2 || !parsed[0].Success || !parsed[1].Success {
+		t.Fatalf("expected both succeeded (second auto-cleaned by first tag removal), got %+v", parsed)
+	}
+}

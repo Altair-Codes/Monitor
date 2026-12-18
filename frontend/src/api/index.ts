@@ -225,6 +225,74 @@ export const getImages = (id: string, force = false) =>
   apiClient.get(`/api/servers/${id}/docker/images${force ? '?force=1' : ''}`)
 export const removeImage = (id: string, imageId: string, force = false) => apiClient.post(`/api/servers/${id}/docker/images/remove`, { imageId, force })
 export const pruneImages = (id: string) => apiClient.post(`/api/servers/${id}/docker/images/prune`)
+
+export interface SmartPruneOptions {
+  retentionDays?: number
+  keepUnusedRepoLatest?: boolean
+  tzOffsetMinutes?: number
+  targets?: string[]
+}
+
+export interface SmartPruneImageItem {
+  id: string
+  fullId: string
+  repository: string
+  tag: string
+  deleteRef: string
+  size: string
+  sizeBytes: number
+  createdAt: string
+  createdSince: string
+  usedBy?: string[]
+  reason?: string
+  reasonLabel?: string
+  withinRetention: boolean
+  isRollback: boolean
+}
+
+export interface SmartPrunePlan {
+  retentionDays: number
+  keepUnusedRepoLatest: boolean
+  cutoffAt: string
+  cutoffDisplay: string
+  totalImages: number
+  deleteCount: number
+  keepCount: number
+  inUseCount: number
+  withinRetentionCount: number
+  rollbackProtectedCount: number
+  estimatedReclaimableBytes: number
+  estimatedReclaimable: string
+  toDelete: SmartPruneImageItem[]
+  toKeep: SmartPruneImageItem[]
+}
+
+export interface SmartPruneExecItem {
+  deleteRef: string
+  shortId: string
+  repository: string
+  tag: string
+  size: string
+  success: boolean
+  output?: string
+  error?: string
+}
+
+export interface SmartPruneResult {
+  plan: SmartPrunePlan
+  attempted: number
+  deletedCount: number
+  failedCount: number
+  estimatedReclaimable: string
+  items: SmartPruneExecItem[]
+  output: string
+}
+
+export const previewSmartPruneImages = (id: string, data: SmartPruneOptions = {}) =>
+  apiClient.post(`/api/servers/${id}/docker/images/smart-prune-preview`, data, { timeout: 45000 })
+export const executeSmartPruneImages = (id: string, data: SmartPruneOptions = {}) =>
+  apiClient.post(`/api/servers/${id}/docker/images/smart-prune`, data, { timeout: 180000 })
+
 export const saveImage = (id: string, imageTag: string, targetPath: string) => apiClient.post(`/api/servers/${id}/docker/images/save`, { imageTag, targetPath })
 export const pullImage = (id: string, image: string) => apiClient.post(`/api/servers/${id}/docker/images/pull`, { image }, { timeout: 180000 })
 export const previewContainerRollback = (id: string, containerId: string, targetImage: string) => apiClient.post(`/api/servers/${id}/docker/containers/rollback-preview`, { containerId, targetImage })
