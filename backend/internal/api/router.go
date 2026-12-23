@@ -40,9 +40,10 @@ type ServerApp struct {
 	Audit     *audit.AuditManager
 	Terminal  *terminal.TerminalHandler
 	Detector  *detector.Detector
-	Updater   *updater.Manager
-	LocalFS   *localfs.PreferencesManager
-	Transfers *transfer.Manager
+	Updater     *updater.Manager
+	LocalFS     *localfs.PreferencesManager
+	PickedFiles *localfs.PickedFileStore
+	Transfers   *transfer.Manager
 }
 
 func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater.Manager, dataDir ...string) *ServerApp {
@@ -59,19 +60,20 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater
 	transferMgr := transfer.NewManager(resolvedDataDir, transfer.NewSSHFetcher(pool), localPrefs, auditMgr)
 
 	return &ServerApp{
-		Mode:      mode,
-		Config:    cfgMgr,
-		Pool:      pool,
-		Collector: collector.NewCollector(pool),
-		Docker:    docker.NewDockerManager(pool),
-		Backup:    backup.NewBackupManager(pool),
-		Storage:   storage.NewAttachmentManager(pool),
-		Audit:     auditMgr,
-		Terminal:  terminal.NewTerminalHandler(pool),
-		Detector:  detector.NewDetector(pool),
-		Updater:   updaterMgr,
-		LocalFS:   localPrefs,
-		Transfers: transferMgr,
+		Mode:        mode,
+		Config:      cfgMgr,
+		Pool:        pool,
+		Collector:   collector.NewCollector(pool),
+		Docker:      docker.NewDockerManager(pool),
+		Backup:      backup.NewBackupManager(pool),
+		Storage:     storage.NewAttachmentManager(pool),
+		Audit:       auditMgr,
+		Terminal:    terminal.NewTerminalHandler(pool),
+		Detector:    detector.NewDetector(pool),
+		Updater:     updaterMgr,
+		LocalFS:     localPrefs,
+		PickedFiles: localfs.NewPickedFileStore(),
+		Transfers:   transferMgr,
 	}
 }
 
@@ -1891,6 +1893,64 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				c.JSON(http.StatusOK, gin.H{"message": "文件上传成功", "path": finalPath, "size": written})
 			})
 
+			filesGroup.POST("/upload-picked", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持通过本机选择凭据上传文件"})
+					return
+				}
+				var req struct {
+					Token     string `json:"token"`
+					Dir       string `json:"dir"`
+					Overwrite bool   `json:"overwrite"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				localPath, fileName, ok := app.PickedFiles.Resolve(strings.TrimSpace(req.Token))
+				if !ok {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "文件选择凭据已失效，请重新选择本地文件"})
+					return
+				}
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				info, err := os.Stat(localPath)
+				if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+					app.PickedFiles.Release(req.Token)
+					c.JSON(http.StatusBadRequest, gin.H{"error": "本地文件已不存在或不是常规文件"})
+					return
+				}
+				f, err := os.Open(localPath)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("读取本地文件失败: %v", err)})
+					return
+				}
+				defer f.Close()
+
+				start := time.Now()
+				finalPath, written, err := app.Storage.UploadFile(cfg, req.Dir, fileName, req.Overwrite, f)
+				status := "success"
+				errStr := ""
+				target := fmt.Sprintf("%s/%s", req.Dir, fileName)
+				if finalPath != "" {
+					target = finalPath
+				}
+				if err != nil {
+					status = "failed"
+					errStr = err.Error()
+				}
+				app.Audit.Record(cfg.ID, cfg.Name, "upload_file", target, "Local-User", status, time.Since(start), fmt.Sprintf("%d bytes", written), errStr)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				app.PickedFiles.Release(req.Token)
+				c.JSON(http.StatusOK, gin.H{"message": "文件上传成功", "path": finalPath, "size": written})
+			})
+
 			filesGroup.POST("/mkdir", func(c *gin.Context) {
 				var req struct {
 					Dir  string `json:"dir"`
@@ -2211,6 +2271,49 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
+			localGroup.POST("/pick-files", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持调起本机文件选择弹窗"})
+					return
+				}
+				var req struct {
+					InitialDir string `json:"initialDir"`
+					Prompt     string `json:"prompt"`
+					Multiple   bool   `json:"multiple"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				paths, cancelled, err := localfs.PickFiles(req.InitialDir, req.Prompt, req.Multiple)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				if cancelled || len(paths) == 0 {
+					c.JSON(http.StatusOK, gin.H{"data": localfs.PickFilesResult{Cancelled: true, Files: []localfs.PickedFileMeta{}}})
+					return
+				}
+				files := app.PickedFiles.RegisterPaths(paths)
+				c.JSON(http.StatusOK, gin.H{"data": localfs.PickFilesResult{Cancelled: len(files) == 0, Files: files}})
+			})
+
+			localGroup.POST("/release-picked", func(c *gin.Context) {
+				if !app.isLocalFSAllowed(c) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "当前模式不支持释放本机文件凭据"})
+					return
+				}
+				var req struct {
+					Tokens []string `json:"tokens"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				app.PickedFiles.Release(req.Tokens...)
+				c.JSON(http.StatusOK, gin.H{"ok": true})
 			})
 
 			localGroup.POST("/reveal", func(c *gin.Context) {

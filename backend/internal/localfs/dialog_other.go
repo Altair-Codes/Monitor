@@ -117,6 +117,11 @@ func PickDirectory(initialDir, prompt string) (PickResult, error) {
 	return PickResult{}, ErrPickerUnsupported
 }
 
+// PickFiles 非 macOS 平台走浏览器/WebView 原生文件选择框，此处仅保持跨平台签名一致
+func PickFiles(initialDir, prompt string, multiple bool) ([]string, bool, error) {
+	return nil, false, ErrPickerUnsupported
+}
+
 // RevealPath 打开所在目录
 func RevealPath(targetPath string) error {
 	expanded, err := ExpandPath(targetPath)

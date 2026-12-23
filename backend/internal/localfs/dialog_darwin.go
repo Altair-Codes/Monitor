@@ -115,6 +115,107 @@ func PickSavePath(suggestedName, initialDir string) (PickResult, error) {
 	return runAppleScript(macSavePanelScript, safeName, resolvedDir)
 }
 
+const macPickFilesScript = `on run argv
+	set initialDir to item 1 of argv
+	set promptText to item 2 of argv
+	set allowMultiple to (item 3 of argv) is "1"
+	if promptText is "" then
+		set promptText to "选择要上传的本地文件"
+	end if
+	try
+		tell application "System Events" to activate
+	end try
+	set pickedItems to missing value
+	if initialDir is not "" then
+		try
+			if allowMultiple then
+				set pickedItems to choose file with prompt promptText default location (POSIX file initialDir) with multiple selections allowed
+			else
+				set pickedItems to {choose file with prompt promptText default location (POSIX file initialDir)}
+			end if
+		on error errMsg number errNum
+			if errNum is -128 then
+				return ""
+			end if
+		end try
+	end if
+	if pickedItems is missing value then
+		try
+			if allowMultiple then
+				set pickedItems to choose file with prompt promptText with multiple selections allowed
+			else
+				set pickedItems to {choose file with prompt promptText}
+			end if
+		on error errMsg number errNum
+			if errNum is -128 then
+				return ""
+			end if
+			error errMsg number errNum
+		end try
+	end if
+	set sep to (character id 30)
+	set outPaths to {}
+	repeat with anItem in pickedItems
+		set end of outPaths to POSIX path of anItem
+	end repeat
+	set oldTIDs to AppleScript's text item delimiters
+	set AppleScript's text item delimiters to sep
+	set joinedText to outPaths as text
+	set AppleScript's text item delimiters to oldTIDs
+	return joinedText
+end run
+`
+
+func parsePickedFilesOutput(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, "\x1e")
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		if _, exists := seen[clean]; exists {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+// PickFiles 调起 macOS 原生文件选择对话框（支持单选或多选），供旧版外壳兜底使用
+func PickFiles(initialDir, prompt string, multiple bool) ([]string, bool, error) {
+	resolvedDir := resolveInitialDir(initialDir)
+	multiFlag := "0"
+	if multiple {
+		multiFlag = "1"
+	}
+	cmdArgs := []string{"-", resolvedDir, strings.TrimSpace(prompt), multiFlag}
+	cmd := exec.Command("osascript", cmdArgs...)
+	cmd.Stdin = strings.NewReader(macPickFilesScript)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		errText := stderr.String()
+		if strings.Contains(errText, "-128") || strings.Contains(strings.ToLower(errText), "cancel") {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("调起 macOS 文件选择对话框失败: %v (%s)", err, strings.TrimSpace(errText))
+	}
+	paths := parsePickedFilesOutput(stdout.String())
+	if len(paths) == 0 {
+		return nil, true, nil
+	}
+	return paths, false, nil
+}
+
 // PickDirectory 调起 macOS 原生选择文件夹对话框
 func PickDirectory(initialDir, prompt string) (PickResult, error) {
 	resolvedDir := resolveInitialDir(initialDir)

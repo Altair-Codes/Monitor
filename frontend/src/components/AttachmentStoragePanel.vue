@@ -292,6 +292,17 @@
               {{ seg }}
             </button>
           </template>
+          <button
+            v-if="currentBrowseFullDir"
+            type="button"
+            class="crumb-copy-btn"
+            :class="{ copied: copiedCurrentDir }"
+            :title="`复制当前目录路径：${settingsStore.maskPath(currentBrowseFullDir)}`"
+            @click="copyCurrentDirPath"
+          >
+            <AppIcon :name="copiedCurrentDir ? 'check' : 'copy'" :size="12" />
+            <span>{{ copiedCurrentDir ? '已复制' : '复制当前目录' }}</span>
+          </button>
           <span v-if="activeQueryText" class="query-badge">
             检索条件: {{ activeQueryText }}
           </span>
@@ -466,32 +477,76 @@
     />
 
     <!-- 上传附件到当前浏览目录 -->
-    <el-dialog v-model="showUploadDialog" title="上传文件到当前附件目录" width="520px" destroy-on-close>
-      <div style="margin-bottom: 12px; font-size: 12.5px; color: var(--ink-secondary);">
-        目标目录：<span class="mono-val" style="font-weight: 600; color: var(--ink-primary);">{{ settingsStore.maskPath(currentBrowseFullDir) }}</span>
-      </div>
-      <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-        <input ref="attachFileInputRef" type="file" multiple style="display: none;" @change="handleAttachFilesChosen" />
-        <el-button size="small" type="primary" plain @click="attachFileInputRef?.click()">选择本地文件...</el-button>
-        <el-checkbox v-model="attachOverwrite">允许覆盖同名文件</el-checkbox>
-      </div>
-      <div v-if="attachUploadFiles.length > 0" style="display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;">
-        <div v-for="(f, idx) in attachUploadFiles" :key="f.name + idx" style="display: flex; justify-content: space-between; font-size: 12px; background: var(--bg-subtle); padding: 6px 10px; border-radius: 6px;">
-          <span class="mono-val">{{ f.name }}</span>
-          <el-button link type="danger" size="small" :disabled="attachUploading" @click="attachUploadFiles.splice(idx, 1)">移除</el-button>
+    <el-dialog v-model="showUploadDialog" title="上传文件到当前附件目录" width="560px" destroy-on-close>
+      <div
+        class="upload-dialog-body"
+        @dragenter.prevent.stop="handleAttachDragEnter"
+        @dragover.prevent.stop="handleAttachDragOver"
+        @dragleave.prevent.stop="handleAttachDragLeave"
+        @drop.prevent.stop="handleAttachDrop"
+      >
+        <div class="upload-target-row">
+          <span class="lbl">目标目录：</span>
+          <span class="mono-val val">{{ settingsStore.maskPath(currentBrowseFullDir) }}</span>
+        </div>
+
+        <div
+          class="upload-dropzone"
+          :class="{ over: attachDragOver }"
+          @click="triggerAttachFilePicker"
+        >
+          <input
+            ref="attachFileInputRef"
+            type="file"
+            multiple
+            class="hidden-file-input"
+            @change="handleAttachFilesChosen"
+          />
+          <AppIcon name="upload" :size="28" class="drop-icon" />
+          <div class="drop-title">点击选择文件，或将本地文件拖拽到此处</div>
+          <div class="drop-sub">支持同时上传多个文件（通过 SSH 通道直接写入当前附件目录）</div>
+        </div>
+
+        <div v-if="attachUploadQueue.length > 0" class="upload-queue-list">
+          <div v-for="(item, idx) in attachUploadQueue" :key="item.id" class="queue-item">
+            <div class="q-left min-w-0-safe">
+              <span class="mono-val q-name" :title="item.name">{{ item.name }}</span>
+              <span class="q-size tabular-nums">{{ formatLocalBytes(item.size) }}</span>
+            </div>
+            <div class="q-right">
+              <span v-if="item.status === 'pending'" class="pill-gray">待上传</span>
+              <span v-else-if="item.status === 'uploading'" class="pill-warn">上传中...</span>
+              <span v-else-if="item.status === 'done'" class="pill-ok">已完成</span>
+              <span v-else class="pill-danger" :title="item.error">失败: {{ item.error }}</span>
+              <el-button
+                v-if="item.status !== 'uploading' && !attachUploading"
+                link
+                type="danger"
+                size="small"
+                @click="removeAttachUploadItem(idx)"
+              >
+                移除
+              </el-button>
+            </div>
+          </div>
+        </div>
+
+        <div class="upload-options-row">
+          <el-checkbox v-model="attachOverwrite">允许覆盖同名文件</el-checkbox>
         </div>
       </div>
+
       <template #footer>
         <span class="dialog-footer">
-          <el-button class="apple-btn" :disabled="attachUploading" @click="showUploadDialog = false">取消</el-button>
+          <el-button class="apple-btn" :disabled="attachUploading" @click="showUploadDialog = false">关闭</el-button>
           <el-button
             type="primary"
             class="apple-btn primary-btn"
             :loading="attachUploading"
-            :disabled="attachUploadFiles.length === 0"
+            :disabled="pendingAttachUploadCount === 0"
             @click="executeAttachUpload"
           >
-            确认上传 ({{ attachUploadFiles.length }})
+            确认上传 ({{ pendingAttachUploadCount }})
           </el-button>
         </span>
       </template>
@@ -525,6 +580,19 @@ import FilePreviewDialog from './FilePreviewDialog.vue'
 import { useSettingsStore } from '../store/settings'
 import { downloadAttachmentDirectory, downloadAttachmentFile } from '../utils/localDownload'
 import { isPreviewableExtension, loadPreviewPayload } from '../utils/previewFormatter'
+import {
+  UploadQueueEntry,
+  copyTextToClipboard,
+  createFileQueueEntries,
+  extractDroppedFiles,
+  formatLocalBytes,
+  hasFileDragPayload,
+  openLocalFilePicker,
+  releaseUploadQueueResources,
+  splitNativeDroppedItems,
+  subscribeNativeFileDrop,
+  uploadQueueEntry
+} from '../utils/localUpload'
 import type { OfficePreviewResult } from '../api'
 import {
   AttachmentPath,
@@ -536,7 +604,6 @@ import {
   getAttachmentsOverview,
   browseAttachments,
   fetchAttachmentBlob,
-  uploadServerFile,
   deleteServerPath
 } from '../api'
 
@@ -575,9 +642,17 @@ const editingPaths = ref<AttachmentPath[]>([])
 // 浏览区上传 & 双重确认删除
 const showUploadDialog = ref(false)
 const attachFileInputRef = ref<HTMLInputElement | null>(null)
-const attachUploadFiles = ref<File[]>([])
+const attachUploadQueue = ref<UploadQueueEntry[]>([])
+const attachDragOver = ref(false)
 const attachOverwrite = ref(false)
 const attachUploading = ref(false)
+const attachPickingFiles = ref(false)
+const pendingAttachUploadCount = computed(() => attachUploadQueue.value.filter(i => i.status !== 'done').length)
+let attachDragDepth = 0
+let unsubscribeAttachNativeDrop: (() => void) | null = null
+
+const copiedCurrentDir = ref(false)
+let copiedCurrentDirTimer: number | null = null
 
 const showDeleteConfirm = ref(false)
 const deleteTarget = ref<AttachmentFileItem | null>(null)
@@ -792,8 +867,31 @@ const handlePreviewFile = async (item: AttachmentFileItem) => {
 const copyRelPath = async (item: AttachmentFileItem) => {
   const val = settingsStore.hideSensitive ? item.name : (item.relPath || item.path)
   try {
-    await navigator.clipboard.writeText(val)
+    await copyTextToClipboard(val)
     ElMessage.success('已复制路径信息')
+  } catch {
+    ElMessage.warning('复制失败，请手动复制')
+  }
+}
+
+const copyCurrentDirPath = async () => {
+  const dir = currentBrowseFullDir.value
+  if (!dir) return
+  if (settingsStore.hideSensitive) {
+    ElMessage.warning('请先关闭「隐藏敏感信息」后再复制完整目录路径')
+    return
+  }
+  try {
+    await copyTextToClipboard(dir)
+    copiedCurrentDir.value = true
+    if (copiedCurrentDirTimer !== null) {
+      window.clearTimeout(copiedCurrentDirTimer)
+    }
+    copiedCurrentDirTimer = window.setTimeout(() => {
+      copiedCurrentDir.value = false
+      copiedCurrentDirTimer = null
+    }, 1800)
+    ElMessage.success(`已复制当前目录：${dir}`)
   } catch {
     ElMessage.warning('复制失败，请手动复制')
   }
@@ -847,37 +945,151 @@ const isDeletablePath = (p: string) => {
   return (p || '').replace(/^\/+/, '').split('/').filter(Boolean).length >= 2
 }
 
+const warnAttachSkippedDirs = (skippedDirs: string[]) => {
+  if (skippedDirs.length === 0) return
+  const preview = skippedDirs.slice(0, 3).join('、')
+  const suffix = skippedDirs.length > 3 ? ` 等 ${skippedDirs.length} 项` : ''
+  ElMessage.warning(`暂不支持直接拖拽文件夹，已跳过：${preview}${suffix}（请拖拽文件或打包后上传）`)
+}
+
+const cleanupAttachDropState = () => {
+  attachDragDepth = 0
+  attachDragOver.value = false
+  if (unsubscribeAttachNativeDrop) {
+    unsubscribeAttachNativeDrop()
+    unsubscribeAttachNativeDrop = null
+  }
+}
+
+const resetAttachUploadQueue = () => {
+  if (attachUploadQueue.value.length > 0) {
+    releaseUploadQueueResources(attachUploadQueue.value)
+    attachUploadQueue.value = []
+  }
+}
+
 const openUploadModal = () => {
-  attachUploadFiles.value = []
+  resetAttachUploadQueue()
   attachOverwrite.value = false
+  attachDragDepth = 0
+  attachDragOver.value = false
   showUploadDialog.value = true
+}
+
+const removeAttachUploadItem = (idx: number) => {
+  const [removed] = attachUploadQueue.value.splice(idx, 1)
+  if (removed) {
+    releaseUploadQueueResources([removed])
+  }
+}
+
+const triggerAttachFilePicker = async () => {
+  if (attachUploading.value || attachPickingFiles.value) return
+  attachPickingFiles.value = true
+  try {
+    const res = await openLocalFilePicker(attachFileInputRef.value, {
+      multiple: true,
+      prompt: '选择要上传到当前附件目录的本地文件'
+    })
+    if (res.usedNativePicker && !res.cancelled && res.entries.length > 0) {
+      attachUploadQueue.value.push(...res.entries)
+    }
+  } finally {
+    attachPickingFiles.value = false
+  }
 }
 
 const handleAttachFilesChosen = (e: Event) => {
   const input = e.target as HTMLInputElement
-  if (input.files) {
-    attachUploadFiles.value.push(...Array.from(input.files))
+  if (input.files && input.files.length > 0) {
+    attachUploadQueue.value.push(...createFileQueueEntries(Array.from(input.files)))
   }
   input.value = ''
 }
 
+const handleAttachDragEnter = (e: DragEvent) => {
+  if (!hasFileDragPayload(e.dataTransfer)) return
+  attachDragDepth++
+  attachDragOver.value = true
+}
+
+const handleAttachDragOver = (e: DragEvent) => {
+  if (!hasFileDragPayload(e.dataTransfer)) return
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'copy'
+  }
+  attachDragOver.value = true
+}
+
+const handleAttachDragLeave = () => {
+  attachDragDepth = Math.max(0, attachDragDepth - 1)
+  if (attachDragDepth === 0) {
+    attachDragOver.value = false
+  }
+}
+
+const handleAttachDrop = (e: DragEvent) => {
+  attachDragDepth = 0
+  attachDragOver.value = false
+  if (attachUploading.value) return
+  const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer)
+  warnAttachSkippedDirs(skippedDirs)
+  if (files.length > 0) {
+    attachUploadQueue.value.push(...createFileQueueEntries(files))
+  }
+}
+
+watch(showUploadDialog, (visible) => {
+  if (visible) {
+    cleanupAttachDropState()
+    unsubscribeAttachNativeDrop = subscribeNativeFileDrop({
+      onDragState: (state) => {
+        if (state === 'enter') {
+          attachDragOver.value = true
+        } else {
+          attachDragDepth = 0
+          attachDragOver.value = false
+        }
+      },
+      onDrop: (items) => {
+        attachDragDepth = 0
+        attachDragOver.value = false
+        if (attachUploading.value) return
+        const { entries, skippedDirs } = splitNativeDroppedItems(items)
+        warnAttachSkippedDirs(skippedDirs)
+        if (entries.length > 0) {
+          attachUploadQueue.value.push(...entries)
+        }
+      }
+    })
+  } else {
+    cleanupAttachDropState()
+    resetAttachUploadQueue()
+  }
+})
+
 const executeAttachUpload = async () => {
   const destDir = currentBrowseFullDir.value
-  if (!destDir || attachUploadFiles.value.length === 0) return
+  if (!destDir || attachUploading.value || pendingAttachUploadCount.value === 0) return
   attachUploading.value = true
   let okCount = 0
-  try {
-    for (const file of attachUploadFiles.value) {
-      await uploadServerFile(props.serverId, destDir, file, attachOverwrite.value)
+  for (const item of attachUploadQueue.value) {
+    if (item.status === 'done') continue
+    item.status = 'uploading'
+    item.error = ''
+    try {
+      await uploadQueueEntry(props.serverId, destDir, item, attachOverwrite.value)
+      item.status = 'done'
       okCount++
+    } catch (err: any) {
+      item.status = 'error'
+      item.error = err.message
     }
+  }
+  attachUploading.value = false
+  if (okCount > 0) {
     ElMessage.success(`成功上传 ${okCount} 个文件`)
-    showUploadDialog.value = false
     await fetchBrowse()
-  } catch (err: any) {
-    ElMessage.error(`上传失败: ${err.message}`)
-  } finally {
-    attachUploading.value = false
   }
 }
 
@@ -929,6 +1141,12 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  if (copiedCurrentDirTimer !== null) {
+    window.clearTimeout(copiedCurrentDirTimer)
+    copiedCurrentDirTimer = null
+  }
+  cleanupAttachDropState()
+  resetAttachUploadQueue()
   cleanupPreview()
 })
 
@@ -1210,6 +1428,180 @@ defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
 .crumb-sep {
   color: var(--ink-muted);
   font-size: 12px;
+}
+
+.crumb-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.crumb-copy-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.crumb-copy-btn.copied {
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+  background: var(--status-ok-bg);
+}
+
+.upload-target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+}
+
+.upload-target-row .lbl {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.upload-target-row .val {
+  color: var(--ink-primary);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.upload-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 28px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  background: var(--bg-subtle);
+  transition: all 0.15s ease;
+}
+
+.upload-dropzone:hover,
+.upload-dropzone.over {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft, rgba(0, 113, 227, 0.08));
+}
+
+.hidden-file-input {
+  display: none;
+}
+
+.upload-dropzone .drop-icon,
+.upload-dropzone .drop-title,
+.upload-dropzone .drop-sub {
+  pointer-events: none;
+}
+
+.drop-icon {
+  color: var(--accent-primary);
+}
+
+.drop-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.drop-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.upload-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.q-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+
+.q-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-size {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.q-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.upload-options-row {
+  margin-top: 12px;
+}
+
+.pill-ok,
+.pill-warn,
+.pill-gray,
+.pill-danger {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pill-ok {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+}
+
+.pill-warn {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+}
+
+.pill-gray {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.pill-danger {
+  background: var(--status-danger-bg, rgba(217, 56, 41, 0.1));
+  color: var(--status-danger, #d93829);
 }
 
 .query-badge {

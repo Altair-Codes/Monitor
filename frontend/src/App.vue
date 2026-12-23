@@ -9,10 +9,12 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, onBeforeUnmount } from 'vue'
 import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import DownloadTransferPanel from './components/DownloadTransferPanel.vue'
 import OverlayScrollbar from './components/OverlayScrollbar.vue'
+import { hasFileDragPayload } from './utils/localUpload'
 
 // 识别桌面容器平台：macOS WKWebView 注入 windowDragHandler，Windows WebView2 注入 __MONITOR_DESKTOP__
 const detectDesktopPlatform = (): 'macos' | 'windows' | 'web' => {
@@ -31,6 +33,22 @@ if (typeof document !== 'undefined') {
     document.documentElement.dataset.customTitlebar = 'true'
   }
 }
+
+const preventExternalFileNavigation = (e: DragEvent) => {
+  if (hasFileDragPayload(e.dataTransfer)) {
+    e.preventDefault()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('dragover', preventExternalFileNavigation)
+  window.addEventListener('drop', preventExternalFileNavigation)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('dragover', preventExternalFileNavigation)
+  window.removeEventListener('drop', preventExternalFileNavigation)
+})
 </script>
 
 <style>

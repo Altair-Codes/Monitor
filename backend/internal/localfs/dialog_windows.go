@@ -258,6 +258,11 @@ func PickDirectory(initialDir, prompt string) (PickResult, error) {
 	return PickDirectoryWithOwner(0, initialDir, prompt)
 }
 
+// PickFiles Windows 端走 WebView2 原生文件选择框，此处仅保持跨平台签名一致
+func PickFiles(initialDir, prompt string, multiple bool) ([]string, bool, error) {
+	return nil, false, ErrPickerUnsupported
+}
+
 // RevealPath 在 Windows 资源管理器中定位文件或打开目录
 func RevealPath(targetPath string) error {
 	expanded, err := ExpandPath(targetPath)

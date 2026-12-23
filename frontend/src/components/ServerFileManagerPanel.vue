@@ -320,51 +320,56 @@
 
     <!-- 上传文件弹窗 -->
     <el-dialog v-model="showUploadDialog" title="上传文件到服务器当前目录" width="560px" destroy-on-close>
-      <div class="upload-target-row">
-        <span class="lbl">目标目录：</span>
-        <span class="mono-val val">{{ settingsStore.maskPath(currentPath) }}</span>
-      </div>
-
       <div
-        class="upload-dropzone"
-        :class="{ over: isDragOver }"
-        @dragover.prevent="isDragOver = true"
-        @dragleave.prevent="isDragOver = false"
-        @drop.prevent="handleFileDrop"
-        @click="triggerFilePicker"
+        class="upload-dialog-body"
+        @dragenter.prevent.stop="handleUploadDragEnter"
+        @dragover.prevent.stop="handleUploadDragOver"
+        @dragleave.prevent.stop="handleUploadDragLeave"
+        @drop.prevent.stop="handleFileDrop"
       >
-        <input ref="fileInputRef" type="file" multiple class="hidden-file-input" @change="handleFileChosen" />
-        <AppIcon name="upload" :size="28" class="drop-icon" />
-        <div class="drop-title">点击选择文件，或将本地文件拖拽到此处</div>
-        <div class="drop-sub">支持同时上传多个文件（通过 SSH 通道直接写入远端）</div>
-      </div>
+        <div class="upload-target-row">
+          <span class="lbl">目标目录：</span>
+          <span class="mono-val val">{{ settingsStore.maskPath(currentPath) }}</span>
+        </div>
 
-      <div v-if="uploadQueue.length > 0" class="upload-queue-list">
-        <div v-for="(item, idx) in uploadQueue" :key="item.file.name + idx" class="queue-item">
-          <div class="q-left min-w-0-safe">
-            <span class="mono-val q-name">{{ item.file.name }}</span>
-            <span class="q-size tabular-nums">{{ formatLocalBytes(item.file.size) }}</span>
-          </div>
-          <div class="q-right">
-            <span v-if="item.status === 'pending'" class="pill-gray">待上传</span>
-            <span v-else-if="item.status === 'uploading'" class="pill-warn">上传中...</span>
-            <span v-else-if="item.status === 'done'" class="pill-ok">已完成</span>
-            <span v-else class="pill-danger" :title="item.error">失败: {{ item.error }}</span>
-            <el-button
-              v-if="item.status !== 'uploading' && !uploading"
-              link
-              type="danger"
-              size="small"
-              @click="uploadQueue.splice(idx, 1)"
-            >
-              移除
-            </el-button>
+        <div
+          class="upload-dropzone"
+          :class="{ over: isDragOver }"
+          @click="triggerFilePicker"
+        >
+          <input ref="fileInputRef" type="file" multiple class="hidden-file-input" @change="handleFileChosen" />
+          <AppIcon name="upload" :size="28" class="drop-icon" />
+          <div class="drop-title">点击选择文件，或将本地文件拖拽到此处</div>
+          <div class="drop-sub">支持同时上传多个文件（通过 SSH 通道直接写入远端）</div>
+        </div>
+
+        <div v-if="uploadQueue.length > 0" class="upload-queue-list">
+          <div v-for="(item, idx) in uploadQueue" :key="item.id" class="queue-item">
+            <div class="q-left min-w-0-safe">
+              <span class="mono-val q-name" :title="item.name">{{ item.name }}</span>
+              <span class="q-size tabular-nums">{{ formatLocalBytes(item.size) }}</span>
+            </div>
+            <div class="q-right">
+              <span v-if="item.status === 'pending'" class="pill-gray">待上传</span>
+              <span v-else-if="item.status === 'uploading'" class="pill-warn">上传中...</span>
+              <span v-else-if="item.status === 'done'" class="pill-ok">已完成</span>
+              <span v-else class="pill-danger" :title="item.error">失败: {{ item.error }}</span>
+              <el-button
+                v-if="item.status !== 'uploading' && !uploading"
+                link
+                type="danger"
+                size="small"
+                @click="removeUploadItem(idx)"
+              >
+                移除
+              </el-button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="upload-options-row">
-        <el-checkbox v-model="uploadOverwrite">若远端存在同名文件则直接覆盖</el-checkbox>
+        <div class="upload-options-row">
+          <el-checkbox v-model="uploadOverwrite">若远端存在同名文件则直接覆盖</el-checkbox>
+        </div>
       </div>
 
       <template #footer>
@@ -374,10 +379,10 @@
             type="primary"
             class="apple-btn primary-btn"
             :loading="uploading"
-            :disabled="uploadQueue.filter(i => i.status !== 'done').length === 0"
+            :disabled="pendingUploadCount === 0"
             @click="executeUploadQueue"
           >
-            开始上传 ({{ uploadQueue.filter(i => i.status !== 'done').length }})
+            开始上传 ({{ pendingUploadCount }})
           </el-button>
         </span>
       </template>
@@ -580,6 +585,18 @@ import { useSettingsStore } from '../store/settings'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { downloadServerFile, downloadBatchServerFiles } from '../utils/localDownload'
 import { isPreviewableExtension, loadPreviewPayload } from '../utils/previewFormatter'
+import {
+  UploadQueueEntry,
+  createFileQueueEntries,
+  extractDroppedFiles,
+  formatLocalBytes,
+  hasFileDragPayload,
+  openLocalFilePicker,
+  releaseUploadQueueResources,
+  splitNativeDroppedItems,
+  subscribeNativeFileDrop,
+  uploadQueueEntry
+} from '../utils/localUpload'
 import type { OfficePreviewResult } from '../api'
 import {
   AttachmentPath,
@@ -587,7 +604,6 @@ import {
   ServerFileListResult,
   listServerFiles,
   fetchServerFileBlob,
-  uploadServerFile,
   createServerDir,
   renameServerPath,
   chmodServerPath,
@@ -693,7 +709,11 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragOver = ref(false)
 const uploadOverwrite = ref(false)
 const uploading = ref(false)
-const uploadQueue = ref<Array<{ file: File; status: 'pending' | 'uploading' | 'done' | 'error'; error?: string }>>([])
+const pickingFiles = ref(false)
+const uploadQueue = ref<UploadQueueEntry[]>([])
+const pendingUploadCount = computed(() => uploadQueue.value.filter(i => i.status !== 'done').length)
+let uploadDragDepth = 0
+let unsubscribeUploadNativeDrop: (() => void) | null = null
 
 // 新建文件夹
 const showMkdirDialog = ref(false)
@@ -1111,33 +1131,131 @@ const handlePreviewFile = async (row: ServerFileEntry) => {
 }
 
 // 上传交互
+const warnSkippedDirs = (skippedDirs: string[]) => {
+  if (skippedDirs.length === 0) return
+  const preview = skippedDirs.slice(0, 3).join('、')
+  const suffix = skippedDirs.length > 3 ? ` 等 ${skippedDirs.length} 项` : ''
+  ElMessage.warning(`暂不支持直接拖拽文件夹，已跳过：${preview}${suffix}（请拖拽文件或打包后上传）`)
+}
+
+const cleanupUploadDropState = () => {
+  uploadDragDepth = 0
+  isDragOver.value = false
+  if (unsubscribeUploadNativeDrop) {
+    unsubscribeUploadNativeDrop()
+    unsubscribeUploadNativeDrop = null
+  }
+}
+
+const resetUploadQueue = () => {
+  if (uploadQueue.value.length > 0) {
+    releaseUploadQueueResources(uploadQueue.value)
+    uploadQueue.value = []
+  }
+}
+
 const openUploadModal = () => {
-  uploadQueue.value = []
+  resetUploadQueue()
   uploadOverwrite.value = false
+  uploadDragDepth = 0
+  isDragOver.value = false
   showUploadDialog.value = true
 }
 
-const triggerFilePicker = () => {
-  fileInputRef.value?.click()
+const removeUploadItem = (idx: number) => {
+  const [removed] = uploadQueue.value.splice(idx, 1)
+  if (removed) {
+    releaseUploadQueueResources([removed])
+  }
 }
 
-const enqueueFiles = (files: FileList | null) => {
-  if (!files) return
-  for (const f of Array.from(files)) {
-    uploadQueue.value.push({ file: f, status: 'pending' })
+const triggerFilePicker = async () => {
+  if (uploading.value || pickingFiles.value) return
+  pickingFiles.value = true
+  try {
+    const res = await openLocalFilePicker(fileInputRef.value, {
+      multiple: true,
+      prompt: '选择要上传到服务器的本地文件'
+    })
+    if (res.usedNativePicker && !res.cancelled && res.entries.length > 0) {
+      uploadQueue.value.push(...res.entries)
+    }
+  } finally {
+    pickingFiles.value = false
   }
+}
+
+const enqueueFiles = (files: File[]) => {
+  if (!files || files.length === 0) return
+  uploadQueue.value.push(...createFileQueueEntries(files))
 }
 
 const handleFileChosen = (e: Event) => {
   const input = e.target as HTMLInputElement
-  enqueueFiles(input.files)
+  if (input.files && input.files.length > 0) {
+    enqueueFiles(Array.from(input.files))
+  }
   input.value = ''
 }
 
-const handleFileDrop = (e: DragEvent) => {
-  isDragOver.value = false
-  enqueueFiles(e.dataTransfer?.files || null)
+const handleUploadDragEnter = (e: DragEvent) => {
+  if (!hasFileDragPayload(e.dataTransfer)) return
+  uploadDragDepth++
+  isDragOver.value = true
 }
+
+const handleUploadDragOver = (e: DragEvent) => {
+  if (!hasFileDragPayload(e.dataTransfer)) return
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'copy'
+  }
+  isDragOver.value = true
+}
+
+const handleUploadDragLeave = () => {
+  uploadDragDepth = Math.max(0, uploadDragDepth - 1)
+  if (uploadDragDepth === 0) {
+    isDragOver.value = false
+  }
+}
+
+const handleFileDrop = (e: DragEvent) => {
+  uploadDragDepth = 0
+  isDragOver.value = false
+  if (uploading.value) return
+  const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer)
+  warnSkippedDirs(skippedDirs)
+  enqueueFiles(files)
+}
+
+watch(showUploadDialog, (visible) => {
+  if (visible) {
+    cleanupUploadDropState()
+    unsubscribeUploadNativeDrop = subscribeNativeFileDrop({
+      onDragState: (state) => {
+        if (state === 'enter') {
+          isDragOver.value = true
+        } else {
+          uploadDragDepth = 0
+          isDragOver.value = false
+        }
+      },
+      onDrop: (items) => {
+        uploadDragDepth = 0
+        isDragOver.value = false
+        if (uploading.value) return
+        const { entries, skippedDirs } = splitNativeDroppedItems(items)
+        warnSkippedDirs(skippedDirs)
+        if (entries.length > 0) {
+          uploadQueue.value.push(...entries)
+        }
+      }
+    })
+  } else {
+    cleanupUploadDropState()
+    resetUploadQueue()
+  }
+})
 
 const executeUploadQueue = async () => {
   if (uploading.value) return
@@ -1148,7 +1266,7 @@ const executeUploadQueue = async () => {
     item.status = 'uploading'
     item.error = ''
     try {
-      await uploadServerFile(props.serverId, currentPath.value, item.file, uploadOverwrite.value)
+      await uploadQueueEntry(props.serverId, currentPath.value, item, uploadOverwrite.value)
       item.status = 'done'
       successCount++
     } catch (err: any) {
@@ -1436,13 +1554,6 @@ const executeConfirmedBatchDelete = async () => {
   }
 }
 
-const formatLocalBytes = (bytes: number) => {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} MB`
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
-}
-
 watch(
   () => props.serverId,
   (newId) => {
@@ -1459,6 +1570,8 @@ onBeforeUnmount(() => {
     window.clearTimeout(highlightScrollTimer)
     highlightScrollTimer = null
   }
+  cleanupUploadDropState()
+  resetUploadQueue()
   cleanupPreview()
 })
 
@@ -2001,6 +2114,12 @@ defineExpose({ refresh: fetchDir, openDirectory })
 
 .hidden-file-input {
   display: none;
+}
+
+.upload-dropzone .drop-icon,
+.upload-dropzone .drop-title,
+.upload-dropzone .drop-sub {
+  pointer-events: none;
 }
 
 .drop-icon {

@@ -1154,6 +1154,17 @@ export interface LocalPickResult {
   path?: string
 }
 
+export interface LocalPickedFileMeta {
+  token: string
+  name: string
+  size: number
+}
+
+export interface LocalPickFilesResult {
+  cancelled: boolean
+  files: LocalPickedFileMeta[]
+}
+
 export interface LocalSaveResult {
   savedPath: string
   dir: string
@@ -1173,6 +1184,26 @@ export const pickLocalSavePath = (payload: { suggestedName: string; initialDir?:
 
 export const pickLocalDirectory = (payload: { initialDir?: string; prompt?: string }): Promise<{ data: LocalPickResult }> =>
   apiClient.post('/api/local/pick-directory', payload, { timeout: 0 }) as unknown as Promise<{ data: LocalPickResult }>
+
+export const pickLocalFiles = (payload: {
+  initialDir?: string
+  prompt?: string
+  multiple?: boolean
+}): Promise<{ data: LocalPickFilesResult }> =>
+  apiClient.post('/api/local/pick-files', payload, { timeout: 0 }) as unknown as Promise<{ data: LocalPickFilesResult }>
+
+export const releasePickedLocalFiles = (tokens: string[]) =>
+  apiClient.post('/api/local/release-picked', { tokens }, { timeout: 5000 })
+
+export const uploadPickedServerFile = (
+  id: string,
+  payload: { token: string; dir: string; overwrite?: boolean }
+): Promise<{ message: string; path: string; size: number }> =>
+  apiClient.post(`/api/servers/${id}/files/upload-picked`, payload, { timeout: 0 }) as unknown as Promise<{
+    message: string
+    path: string
+    size: number
+  }>
 
 export const revealLocalPath = (path: string) =>
   apiClient.post('/api/local/reveal', { path }, { timeout: 5000 })

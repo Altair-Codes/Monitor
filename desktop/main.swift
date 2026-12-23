@@ -4,6 +4,112 @@ import Darwin
 import WebKit
 
 class DraggableWKWebView: WKWebView {
+    var isNativeFileDropActive = false
+    var onNativeFileDragState: ((String) -> Void)?
+    var onNativeFileDrop: (([URL]) -> Void)?
+    private var isInterceptingExternalFileDrag = false
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        ensureFileURLDragTypeRegistered()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        ensureFileURLDragTypeRegistered()
+    }
+
+    private func ensureFileURLDragTypeRegistered() {
+        var types = self.registeredDraggedTypes
+        if !types.contains(.fileURL) {
+            types.append(.fileURL)
+            self.registerForDraggedTypes(types)
+        }
+    }
+
+    private func extractFileURLs(from sender: NSDraggingInfo) -> [URL] {
+        // 仅拦截来自外部（如 Finder）的文件拖放，应用内部 HTML5 拖拽完全交由 WebKit 处理
+        guard sender.draggingSource == nil else { return [] }
+        let pasteboard = sender.draggingPasteboard
+        var rawURLs: [URL] = []
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            rawURLs = urls
+        } else if let paths = pasteboard.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String],
+                  !paths.isEmpty {
+            rawURLs = paths.map { URL(fileURLWithPath: $0) }
+        }
+        var seen = Set<String>()
+        var result: [URL] = []
+        for url in rawURLs where url.isFileURL {
+            let key = url.standardizedFileURL.path
+            if !seen.contains(key) {
+                seen.insert(key)
+                result.append(url)
+            }
+        }
+        return result
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = extractFileURLs(from: sender)
+        guard !urls.isEmpty else {
+            isInterceptingExternalFileDrag = false
+            return super.draggingEntered(sender)
+        }
+        isInterceptingExternalFileDrag = true
+        if isNativeFileDropActive {
+            onNativeFileDragState?("enter")
+            return .copy
+        }
+        return []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if isInterceptingExternalFileDrag {
+            return isNativeFileDropActive ? .copy : []
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if isInterceptingExternalFileDrag {
+            isInterceptingExternalFileDrag = false
+            onNativeFileDragState?("leave")
+            return
+        }
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        if isInterceptingExternalFileDrag {
+            isInterceptingExternalFileDrag = false
+            onNativeFileDragState?("leave")
+            return
+        }
+        super.draggingEnded(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if isInterceptingExternalFileDrag {
+            return isNativeFileDropActive
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if isInterceptingExternalFileDrag {
+            let urls = extractFileURLs(from: sender)
+            let active = isNativeFileDropActive
+            isInterceptingExternalFileDrag = false
+            onNativeFileDragState?("leave")
+            guard active, !urls.isEmpty else { return false }
+            onNativeFileDrop?(urls)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
     override func mouseDown(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
         // 顶部 54pt 为工具栏拖拽区，避开左侧红黄绿交通灯 (x: 0..80) 和右侧按钮区 (x > bounds.width - 480)
@@ -15,17 +121,27 @@ class DraggableWKWebView: WKWebView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     private let windowFrameSaveName = "MonitorMainWindow"
     private let windowZoomedDefaultsKey = "MonitorMainWindowZoomed"
+    private let maxDroppedFiles = 200
     var window: NSWindow!
-    var webView: WKWebView!
+    var webView: DraggableWKWebView!
     var backendProcess: Process?
     let targetPort = 28800
     private var isTerminating = false
     private var backendLogHandle: FileHandle?
     private var restartTimestamps: [Date] = []
     private var loadGeneration: UInt64 = 0
+    private var droppedFiles: [String: URL] = [:]
+    private var droppedFileOrder: [String] = []
+    private lazy var localUploadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 300
+        cfg.timeoutIntervalForResource = 3600
+        return URLSession(configuration: cfg)
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 严控本地共享缓存上限，降低 WebKit 与底座物理内存占用
@@ -95,6 +211,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             case "retryBackend":
                 self.retryBackendConnection()
                 replyHandler(["ok": true], nil)
+            case "setFileDropActive":
+                let active = (payload["active"] as? Bool) ?? false
+                self.webView?.isNativeFileDropActive = active
+                replyHandler(["ok": true], nil)
+            case "releaseDroppedFiles":
+                if (payload["all"] as? Bool) == true {
+                    self.droppedFiles.removeAll()
+                    self.droppedFileOrder.removeAll()
+                } else if let ids = payload["ids"] as? [String] {
+                    self.removeDroppedFiles(ids: ids)
+                }
+                replyHandler(["ok": true], nil)
+            case "readDroppedTextFile":
+                self.handleReadDroppedTextFile(payload: payload, replyHandler: replyHandler)
+            case "uploadDroppedFile":
+                self.handleUploadDroppedFile(payload: payload, replyHandler: replyHandler)
             case "openBackendLog":
                 let logURL = URL(fileURLWithPath: self.backendLogPath())
                 if FileManager.default.fileExists(atPath: logURL.path) {
@@ -192,6 +324,269 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 replyHandler(["cancelled": true], nil)
             }
         }
+    }
+
+    private func registerDroppedFile(url: URL) -> String {
+        let id = UUID().uuidString
+        droppedFiles[id] = url
+        droppedFileOrder.append(id)
+        while droppedFileOrder.count > maxDroppedFiles {
+            let evicted = droppedFileOrder.removeFirst()
+            droppedFiles.removeValue(forKey: evicted)
+        }
+        return id
+    }
+
+    private func removeDroppedFiles(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let removeSet = Set(ids)
+        for id in removeSet {
+            droppedFiles.removeValue(forKey: id)
+        }
+        droppedFileOrder.removeAll { removeSet.contains($0) }
+    }
+
+    private func handleReadDroppedTextFile(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let id = (payload["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty,
+              let fileURL = droppedFiles[id] else {
+            replyHandler(nil, "拖入的文件已失效，请重新拖入")
+            return
+        }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            removeDroppedFiles(ids: [id])
+            replyHandler(nil, "拖入的目标不是有效文件")
+            return
+        }
+        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard size <= 10 * 1024 * 1024 else {
+            removeDroppedFiles(ids: [id])
+            replyHandler(nil, "文件超过 10MB，无法作为配置文本读取")
+            return
+        }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            guard let content = String(data: data, encoding: .utf8) else {
+                removeDroppedFiles(ids: [id])
+                replyHandler(nil, "文件不是有效的 UTF-8 文本")
+                return
+            }
+            removeDroppedFiles(ids: [id])
+            replyHandler(["name": fileURL.lastPathComponent, "content": content], nil)
+        } catch {
+            removeDroppedFiles(ids: [id])
+            replyHandler(nil, "读取拖入文件失败: \(error.localizedDescription)")
+        }
+    }
+
+    private func sanitizeMultipartFileName(_ raw: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\"", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "upload.bin" : cleaned
+    }
+
+    private func handleUploadDroppedFile(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let id = (payload["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty,
+              let fileURL = droppedFiles[id] else {
+            replyHandler(nil, "拖入的文件已失效，请重新拖入")
+            return
+        }
+        let serverId = ((payload["serverId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let dir = ((payload["dir"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let overwrite = (payload["overwrite"] as? Bool) ?? false
+        guard !serverId.isEmpty, !dir.isEmpty else {
+            replyHandler(nil, "缺少目标服务器或上传目录参数")
+            return
+        }
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        guard let encodedServerId = serverId.addingPercentEncoding(withAllowedCharacters: allowed),
+              let uploadURL = URL(string: "http://127.0.0.1:\(targetPort)/api/servers/\(encodedServerId)/files/upload") else {
+            replyHandler(nil, "构造本地上传接口地址失败")
+            return
+        }
+
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            removeDroppedFiles(ids: [id])
+            replyHandler(nil, "本地文件不存在或为目录")
+            return
+        }
+        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+        let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        guard fileSize >= 0 else {
+            replyHandler(nil, "无法读取本地文件大小")
+            return
+        }
+        guard let fileHandle = try? FileHandle(forReadingFrom: fileURL) else {
+            replyHandler(nil, "无法打开本地文件进行读取")
+            return
+        }
+
+        let boundary = "----MonitorUpload\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let safeFileName = sanitizeMultipartFileName(fileURL.lastPathComponent)
+        let overwriteVal = overwrite ? "1" : "0"
+        var prefixStr = ""
+        prefixStr += "--\(boundary)\r\n"
+        prefixStr += "Content-Disposition: form-data; name=\"dir\"\r\n\r\n"
+        prefixStr += "\(dir)\r\n"
+        prefixStr += "--\(boundary)\r\n"
+        prefixStr += "Content-Disposition: form-data; name=\"overwrite\"\r\n\r\n"
+        prefixStr += "\(overwriteVal)\r\n"
+        prefixStr += "--\(boundary)\r\n"
+        prefixStr += "Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFileName)\"\r\n"
+        prefixStr += "Content-Type: application/octet-stream\r\n\r\n"
+        let suffixStr = "\r\n--\(boundary)--\r\n"
+
+        guard let prefixData = prefixStr.data(using: .utf8),
+              let suffixData = suffixStr.data(using: .utf8) else {
+            try? fileHandle.close()
+            replyHandler(nil, "编码上传表单数据失败")
+            return
+        }
+
+        let totalLength = Int64(prefixData.count) + fileSize + Int64(suffixData.count)
+        var inStream: InputStream?
+        var outStream: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 65536, inputStream: &inStream, outputStream: &outStream)
+        guard let requestBodyStream = inStream, let writerStream = outStream else {
+            try? fileHandle.close()
+            replyHandler(nil, "创建本地上传数据流失败")
+            return
+        }
+
+        var request = URLRequest(url: uploadURL)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(totalLength), forHTTPHeaderField: "Content-Length")
+        request.httpBodyStream = requestBodyStream
+
+        final class UploadStreamContext: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cancelled = false
+            let writerStream: OutputStream
+            let fileHandle: FileHandle
+            let prefixData: Data
+            let suffixData: Data
+
+            init(writerStream: OutputStream, fileHandle: FileHandle, prefixData: Data, suffixData: Data) {
+                self.writerStream = writerStream
+                self.fileHandle = fileHandle
+                self.prefixData = prefixData
+                self.suffixData = suffixData
+            }
+
+            func cancel() {
+                lock.lock()
+                cancelled = true
+                lock.unlock()
+            }
+
+            var isCancelled: Bool {
+                lock.lock()
+                let value = cancelled
+                lock.unlock()
+                return value
+            }
+
+            func writeAll(_ data: Data) -> Bool {
+                return data.withUnsafeBytes { rawBuf -> Bool in
+                    guard let basePtr = rawBuf.bindMemory(to: UInt8.self).baseAddress else {
+                        return true
+                    }
+                    var offset = 0
+                    let count = data.count
+                    while offset < count {
+                        if isCancelled {
+                            return false
+                        }
+                        let status = writerStream.streamStatus
+                        if status == .closed || status == .error || status == .atEnd {
+                            return false
+                        }
+                        if !writerStream.hasSpaceAvailable {
+                            Thread.sleep(forTimeInterval: 0.002)
+                            continue
+                        }
+                        let written = writerStream.write(basePtr.advanced(by: offset), maxLength: count - offset)
+                        if written > 0 {
+                            offset += written
+                        } else if written == 0 {
+                            Thread.sleep(forTimeInterval: 0.002)
+                        } else {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+
+            func pump() {
+                writerStream.open()
+                defer {
+                    try? fileHandle.close()
+                    writerStream.close()
+                }
+                guard writeAll(prefixData) else { return }
+                while !isCancelled {
+                    var reachedEOF = false
+                    let ok = autoreleasepool { () -> Bool in
+                        let chunk = fileHandle.readData(ofLength: 65536)
+                        if chunk.isEmpty {
+                            reachedEOF = true
+                            return true
+                        }
+                        return writeAll(chunk)
+                    }
+                    if !ok || reachedEOF {
+                        if !ok { return }
+                        break
+                    }
+                }
+                if !isCancelled {
+                    _ = writeAll(suffixData)
+                }
+            }
+        }
+        let streamCtx = UploadStreamContext(
+            writerStream: writerStream,
+            fileHandle: fileHandle,
+            prefixData: prefixData,
+            suffixData: suffixData
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            streamCtx.pump()
+        }
+
+        let task = localUploadSession.dataTask(with: request) { [weak self] data, response, error in
+            streamCtx.cancel()
+            DispatchQueue.main.async {
+                if let error = error {
+                    replyHandler(nil, "上传失败: \(error.localizedDescription)")
+                    return
+                }
+                let httpResp = response as? HTTPURLResponse
+                let statusCode = httpResp?.statusCode ?? 0
+                let jsonObj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+                guard (200...299).contains(statusCode) else {
+                    let errMsg = (jsonObj["error"] as? String) ?? "上传失败 (HTTP \(statusCode))"
+                    replyHandler(nil, errMsg)
+                    return
+                }
+                self?.removeDroppedFiles(ids: [id])
+                replyHandler(jsonObj, nil)
+            }
+        }
+        task.resume()
     }
 
     private func handleRevealInFinder(payload: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
@@ -598,6 +993,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.__MONITOR_DESKTOP__ = {
           platform: 'macos',
           hasNativeDialog: true,
+          hasNativeFileOpen: true,
+          hasNativeFileDrop: true,
           pickSavePath: function(opts) {
             return window.webkit.messageHandlers.nativeBridge.postMessage({
               action: 'pickSavePath',
@@ -633,7 +1030,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
               action: 'trimMemory',
               payload: {}
             });
+          },
+          setFileDropActive: function(active) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'setFileDropActive',
+              payload: { active: Boolean(active) }
+            });
+          },
+          uploadDroppedFile: function(opts) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'uploadDroppedFile',
+              payload: opts || {}
+            });
+          },
+          readDroppedTextFile: function(id) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'readDroppedTextFile',
+              payload: { id: id || '' }
+            });
+          },
+          releaseDroppedFiles: function(ids, all) {
+            return window.webkit.messageHandlers.nativeBridge.postMessage({
+              action: 'releaseDroppedFiles',
+              payload: { ids: Array.isArray(ids) ? ids : [], all: Boolean(all) }
+            });
           }
+        };
+        window.__monitorEmitNativeFileDrag = function(state) {
+          try {
+            window.dispatchEvent(new CustomEvent('monitor-native-file-drag', { detail: { state: state } }));
+          } catch (e) {}
+        };
+        window.__monitorEmitNativeFileDrop = function(items) {
+          try {
+            window.dispatchEvent(new CustomEvent('monitor-native-file-drop', { detail: { items: Array.isArray(items) ? items : [] } }));
+          } catch (e) {}
         };
         if (document.documentElement) {
           document.documentElement.dataset.platform = 'macos';
@@ -649,7 +1080,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView = DraggableWKWebView(frame: window.contentView!.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.setValue(false, forKey: "drawsBackground") // 允许与原生毛玻璃/窗口色无缝融合
+        webView.onNativeFileDragState = { [weak self] state in
+            let safeState = state == "enter" ? "enter" : "leave"
+            self?.webView?.evaluateJavaScript(
+                "window.__monitorEmitNativeFileDrag && window.__monitorEmitNativeFileDrag('\(safeState)');",
+                completionHandler: nil
+            )
+        }
+        webView.onNativeFileDrop = { [weak self] urls in
+            guard let self = self else { return }
+            let fm = FileManager.default
+            var payloadItems: [[String: Any]] = []
+            for url in urls {
+                let resolvedPath = url.standardizedFileURL.path
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: resolvedPath, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    payloadItems.append([
+                        "id": "",
+                        "name": url.lastPathComponent,
+                        "size": 0,
+                        "isDir": true
+                    ])
+                } else {
+                    let attrs = try? fm.attributesOfItem(atPath: resolvedPath)
+                    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                    let id = self.registerDroppedFile(url: url)
+                    payloadItems.append([
+                        "id": id,
+                        "name": url.lastPathComponent,
+                        "size": size,
+                        "isDir": false
+                    ])
+                }
+            }
+            guard !payloadItems.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: payloadItems),
+                  let json = String(data: data, encoding: .utf8) else {
+                return
+            }
+            self.webView?.evaluateJavaScript(
+                "window.__monitorEmitNativeFileDrop && window.__monitorEmitNativeFileDrop(\(json));",
+                completionHandler: nil
+            )
+        }
 
         window.contentView?.addSubview(webView)
         window.makeKeyAndOrderFront(nil)
@@ -699,6 +1175,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 }
             }
         }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = !parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.resolvesAliases = true
+        panel.canCreateDirectories = false
+        panel.prompt = "选择"
+
+        var completed = false
+        let finish: ([URL]?) -> Void = { urls in
+            guard !completed else { return }
+            completed = true
+            completionHandler(urls)
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        if let win = self.window, win.attachedSheet == nil {
+            win.makeKeyAndOrderFront(nil)
+            panel.beginSheetModal(for: win) { response in
+                finish(response == .OK ? panel.urls : nil)
+            }
+        } else {
+            panel.begin { response in
+                finish(response == .OK ? panel.urls : nil)
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.request.url?.isFileURL == true {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        self.webView?.isNativeFileDropActive = false
+        droppedFiles.removeAll()
+        droppedFileOrder.removeAll()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

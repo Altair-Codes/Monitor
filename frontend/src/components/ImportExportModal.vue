@@ -189,9 +189,10 @@
         v-if="importInputSource === 'file'"
         class="upload-dropzone"
         @click="triggerFilePicker"
-        @dragover.prevent="isDragOver = true"
-        @dragleave.prevent="isDragOver = false"
-        @drop.prevent="handleFileDrop"
+        @dragenter.prevent.stop="handleDragEnter"
+        @dragover.prevent.stop="handleDragOver"
+        @dragleave.prevent.stop="handleDragLeave"
+        @drop.prevent.stop="handleFileDrop"
         :class="{ dragover: isDragOver }"
       >
         <input
@@ -344,7 +345,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   exportServersConfig,
@@ -356,6 +357,11 @@ import {
 import { useServerStore } from '../store/server'
 import { useSettingsStore, GlobalSettingsState } from '../store/settings'
 import { downloadTextContent } from '../utils/localDownload'
+import {
+  hasFileDragPayload,
+  readNativeDroppedTextFile,
+  subscribeNativeFileDrop
+} from '../utils/localUpload'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -397,6 +403,8 @@ const importStrategy = ref<'merge' | 'replace'>('merge')
 const rawImportText = ref('')
 const uploadedFileName = ref('')
 const isDragOver = ref(false)
+let importDragDepth = 0
+let unsubscribeImportNativeDrop: (() => void) | null = null
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const applySettingsOnImport = ref(true)
 const importing = ref(false)
@@ -641,11 +649,81 @@ const handleFileSelected = (e: Event) => {
   input.value = ''
 }
 
+const handleDragEnter = (e: DragEvent) => {
+  if (!hasFileDragPayload(e.dataTransfer)) return
+  importDragDepth++
+  isDragOver.value = true
+}
+
+const handleDragOver = (e: DragEvent) => {
+  if (!hasFileDragPayload(e.dataTransfer)) return
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'copy'
+  }
+  isDragOver.value = true
+}
+
+const handleDragLeave = () => {
+  importDragDepth = Math.max(0, importDragDepth - 1)
+  if (importDragDepth === 0) {
+    isDragOver.value = false
+  }
+}
+
 const handleFileDrop = (e: DragEvent) => {
+  importDragDepth = 0
   isDragOver.value = false
   const file = e.dataTransfer?.files?.[0]
   if (file) readFileContent(file)
 }
+
+const cleanupImportNativeDrop = () => {
+  importDragDepth = 0
+  isDragOver.value = false
+  if (unsubscribeImportNativeDrop) {
+    unsubscribeImportNativeDrop()
+    unsubscribeImportNativeDrop = null
+  }
+}
+
+watch(
+  () => props.modelValue && activeTab.value === 'import' && importInputSource.value === 'file',
+  (active) => {
+    cleanupImportNativeDrop()
+    if (!active) return
+    unsubscribeImportNativeDrop = subscribeNativeFileDrop({
+      onDragState: (state) => {
+        if (state === 'enter') {
+          isDragOver.value = true
+        } else {
+          importDragDepth = 0
+          isDragOver.value = false
+        }
+      },
+      onDrop: async (items) => {
+        importDragDepth = 0
+        isDragOver.value = false
+        const target = items.find(i => !i.isDir && i.id)
+        if (!target) {
+          ElMessage.warning('请拖入 .json 配置文件，不支持直接拖入文件夹')
+          return
+        }
+        try {
+          const data = await readNativeDroppedTextFile(target.id)
+          uploadedFileName.value = data.name
+          rawImportText.value = data.content
+        } catch (err: any) {
+          ElMessage.error(err?.message || '读取拖入文件失败')
+        }
+      }
+    })
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  cleanupImportNativeDrop()
+})
 
 const importEnvelopeMeta = computed<{
   status: 'empty' | 'syntax_error' | 'encrypted' | 'plain' | 'invalid_structure'
@@ -890,6 +968,12 @@ const handleExecuteImport = async () => {
 .upload-dropzone.dragover {
   border-color: var(--accent-primary);
   background: var(--accent-primary-soft);
+}
+
+.upload-dropzone .drop-icon,
+.upload-dropzone .drop-title,
+.upload-dropzone .drop-desc {
+  pointer-events: none;
 }
 
 .drop-icon {
