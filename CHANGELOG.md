@@ -1,5 +1,13 @@
 # Multi-Server Monitor 更新日志
 
+## v2.1.6 (2026-12-23)
+
+### 新增功能
+- **内置 40 套日夜精选主题与顶栏主题画廊**：新增夜晚深色 20 套 + 白日浅色 20 套（涵盖 GitPulse、GitHub、IDEA、Dracula、Monokai、Tokyo Night、One Dark/Light、Catppuccin、Nord、Gruvbox、Solarized、Rosé Pine、Kanagawa、Everforest、Night Owl、Ayu、Material、Vesper、SynthWave '84、Flexoki、Sakura、Iceberg 等），顶栏外观按钮升级为带双色预览圆点的 40 套主题画廊面板，支持白日/夜晚/跟随系统三态切换、明暗筛选、关键词搜索、迷你窗口色板预览、一键切换配对主题及恢复默认。
+
+### 体验增强
+- **全组件与 Element Plus 自适应配色及高对比度优化**：统一建立 22 个标准 sRGB 令牌与 Element Plus 组件动态桥接（兼容 macOS 11+ WKWebView 与 Windows WebView2），为深色高亮主色按钮适配高对比度前景色，支持同极性主题 480ms 快速椭圆扫过过渡（跨昼夜保留 1200ms 双向椭圆侵蚀/退潮动画），并同步支持跨设备配置导入导出携带已选主题偏好。
+
 ## v2.1.5 (2026-12-23)
 
 ### 问题修复

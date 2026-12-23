@@ -553,7 +553,11 @@ const buildExportRequestPayload = () => {
     payload.settings = {
       hideSensitive: settingsStore.hideSensitive,
       groupByCategory: settingsStore.groupByCategory,
-      dashboardViewMode: settingsStore.dashboardViewMode
+      dashboardViewMode: settingsStore.dashboardViewMode,
+      themeMode: settingsStore.themeMode,
+      themePreset: settingsStore.themePreset,
+      darkPresetId: settingsStore.darkPresetId,
+      lightPresetId: settingsStore.lightPresetId
     }
   }
   if (exportSecurityMode.value === 'full') {

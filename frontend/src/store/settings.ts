@@ -1,5 +1,12 @@
 import { defineStore } from 'pinia'
-import { runThemeTransition } from '../utils/themeTransition'
+import { runThemeTransition, type ThemeTransitionDirection } from '../utils/themeTransition'
+import {
+  type ThemePresetMeta,
+  findThemePreset,
+  getDefaultPresetId,
+  isValidThemePresetId,
+  resolvePresetForAppearance
+} from '../utils/themePresets'
 
 export type DashboardViewMode = 'cards' | 'list' | 'cockpit'
 export type ThemeMode = 'light' | 'dark' | 'system'
@@ -11,6 +18,9 @@ export interface GlobalSettingsState {
   dashboardViewMode: DashboardViewMode
   themeMode: ThemeMode
   resolvedTheme: ResolvedTheme
+  themePreset: string
+  darkPresetId: string | null
+  lightPresetId: string | null
 }
 
 const SETTINGS_STORAGE_KEY = 'MONITOR_GLOBAL_SETTINGS'
@@ -31,12 +41,22 @@ export function resolveThemeMode(mode: ThemeMode): ResolvedTheme {
   return detectSystemTheme()
 }
 
-export function applyThemeToDOM(mode: ThemeMode): ResolvedTheme {
+export function applyThemeToDOM(
+  mode: ThemeMode,
+  presetId?: string | null
+): { resolved: ResolvedTheme; preset: ThemePresetMeta } {
   const resolved = resolveThemeMode(mode)
+  const candidate = isValidThemePresetId(presetId) ? findThemePreset(presetId, resolved) : null
+  const preset =
+    candidate && candidate.appearance === resolved
+      ? candidate
+      : findThemePreset(getDefaultPresetId(resolved), resolved)
+
   if (typeof document !== 'undefined') {
     const root = document.documentElement
     root.classList.toggle('dark', resolved === 'dark')
     root.dataset.theme = resolved
+    root.dataset.themePreset = preset.id
     root.dataset.themeMode = mode
     root.style.colorScheme = resolved
   }
@@ -50,7 +70,13 @@ export function applyThemeToDOM(mode: ThemeMode): ResolvedTheme {
       }
     }
   }
-  return resolved
+  return { resolved, preset }
+}
+
+function normalizeRememberedPreset(id: unknown, appearance: ResolvedTheme): string | null {
+  if (typeof id !== 'string' || !isValidThemePresetId(id)) return null
+  const meta = findThemePreset(id, appearance)
+  return meta.appearance === appearance ? meta.id : null
 }
 
 function loadInitialSettings(): GlobalSettingsState {
@@ -60,12 +86,16 @@ function loadInitialSettings(): GlobalSettingsState {
     dashboardViewMode = legacyMode
   }
 
+  const initialResolved = resolveThemeMode('system')
   const defaults: GlobalSettingsState = {
     hideSensitive: false,
     groupByCategory: true,
     dashboardViewMode,
     themeMode: 'system',
-    resolvedTheme: resolveThemeMode('system')
+    resolvedTheme: initialResolved,
+    themePreset: getDefaultPresetId(initialResolved),
+    darkPresetId: null,
+    lightPresetId: null
   }
 
   try {
@@ -76,6 +106,16 @@ function loadInitialSettings(): GlobalSettingsState {
       parsed.themeMode === 'light' || parsed.themeMode === 'dark' || parsed.themeMode === 'system'
         ? parsed.themeMode
         : 'system'
+    const resolvedTheme = resolveThemeMode(themeMode)
+    const darkPresetId = normalizeRememberedPreset(parsed.darkPresetId, 'dark')
+    const lightPresetId = normalizeRememberedPreset(parsed.lightPresetId, 'light')
+    const savedPreset = typeof parsed.themePreset === 'string' ? parsed.themePreset : null
+    const resolvedPreset = resolvePresetForAppearance(
+      resolvedTheme,
+      savedPreset,
+      darkPresetId,
+      lightPresetId
+    )
     return {
       hideSensitive: Boolean(parsed.hideSensitive),
       groupByCategory: parsed.groupByCategory === undefined ? true : Boolean(parsed.groupByCategory),
@@ -86,7 +126,10 @@ function loadInitialSettings(): GlobalSettingsState {
           ? parsed.dashboardViewMode
           : defaults.dashboardViewMode,
       themeMode,
-      resolvedTheme: resolveThemeMode(themeMode)
+      resolvedTheme,
+      themePreset: resolvedPreset.id,
+      darkPresetId,
+      lightPresetId
     }
   } catch {
     return defaults
@@ -96,6 +139,17 @@ function loadInitialSettings(): GlobalSettingsState {
 export const useSettingsStore = defineStore('settings', {
   state: (): GlobalSettingsState => loadInitialSettings(),
 
+  getters: {
+    currentThemePresetMeta(state): ThemePresetMeta {
+      return findThemePreset(state.themePreset, state.resolvedTheme)
+    },
+    pairedThemePresetMeta(state): ThemePresetMeta {
+      const current = findThemePreset(state.themePreset, state.resolvedTheme)
+      const oppositeAppearance: ResolvedTheme = current.appearance === 'dark' ? 'light' : 'dark'
+      return findThemePreset(current.pairedId, oppositeAppearance)
+    }
+  },
+
   actions: {
     persist() {
       localStorage.setItem(
@@ -104,14 +158,25 @@ export const useSettingsStore = defineStore('settings', {
           hideSensitive: this.hideSensitive,
           groupByCategory: this.groupByCategory,
           dashboardViewMode: this.dashboardViewMode,
-          themeMode: this.themeMode
+          themeMode: this.themeMode,
+          themePreset: this.themePreset,
+          darkPresetId: this.darkPresetId,
+          lightPresetId: this.lightPresetId
         })
       )
       localStorage.setItem(LEGACY_VIEW_MODE_KEY, this.dashboardViewMode)
     },
 
     initThemeSync() {
-      this.resolvedTheme = applyThemeToDOM(this.themeMode)
+      const initial = resolvePresetForAppearance(
+        resolveThemeMode(this.themeMode),
+        this.themePreset,
+        this.darkPresetId,
+        this.lightPresetId
+      )
+      const applied = applyThemeToDOM(this.themeMode, initial.id)
+      this.resolvedTheme = applied.resolved
+      this.themePreset = applied.preset.id
       if (themeWatcherBound || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
         return
       }
@@ -121,9 +186,17 @@ export const useSettingsStore = defineStore('settings', {
         if (this.themeMode === 'system') {
           const prevResolved = this.resolvedTheme
           const nextResolved = resolveThemeMode('system')
+          const nextPreset = resolvePresetForAppearance(
+            nextResolved,
+            this.themePreset,
+            this.darkPresetId,
+            this.lightPresetId
+          )
           runThemeTransition(
             () => {
-              this.resolvedTheme = applyThemeToDOM('system')
+              const res = applyThemeToDOM('system', nextPreset.id)
+              this.resolvedTheme = res.resolved
+              this.themePreset = res.preset.id
             },
             {
               animate: prevResolved !== nextResolved,
@@ -141,15 +214,93 @@ export const useSettingsStore = defineStore('settings', {
 
     setThemeMode(mode: ThemeMode) {
       const prevResolved = this.resolvedTheme
+      const prevPreset = this.themePreset
       const nextResolved = resolveThemeMode(mode)
+      const nextPreset = resolvePresetForAppearance(
+        nextResolved,
+        this.themePreset,
+        this.darkPresetId,
+        this.lightPresetId
+      )
       this.themeMode = mode
+
+      const polarityChanged = prevResolved !== nextResolved
+      const presetChanged = prevPreset !== nextPreset.id
+      const direction: ThemeTransitionDirection = polarityChanged
+        ? nextResolved === 'dark'
+          ? 'to-dark'
+          : 'to-light'
+        : 'preset-swap'
+
       runThemeTransition(
         () => {
-          this.resolvedTheme = applyThemeToDOM(mode)
+          const res = applyThemeToDOM(mode, nextPreset.id)
+          this.resolvedTheme = res.resolved
+          this.themePreset = res.preset.id
         },
         {
-          animate: prevResolved !== nextResolved,
-          direction: nextResolved === 'dark' ? 'to-dark' : 'to-light'
+          animate: polarityChanged || presetChanged,
+          direction
+        }
+      )
+      this.persist()
+    },
+
+    setThemePreset(presetId: string) {
+      const meta = findThemePreset(presetId, this.resolvedTheme)
+      const prevResolved = this.resolvedTheme
+      const prevPreset = this.themePreset
+      const nextMode: ThemeMode = meta.appearance
+
+      this.themeMode = nextMode
+      if (meta.appearance === 'dark') {
+        this.darkPresetId = meta.id
+      } else {
+        this.lightPresetId = meta.id
+      }
+
+      const polarityChanged = prevResolved !== meta.appearance
+      const presetChanged = prevPreset !== meta.id
+      const direction: ThemeTransitionDirection = polarityChanged
+        ? meta.appearance === 'dark'
+          ? 'to-dark'
+          : 'to-light'
+        : 'preset-swap'
+
+      runThemeTransition(
+        () => {
+          const res = applyThemeToDOM(nextMode, meta.id)
+          this.resolvedTheme = res.resolved
+          this.themePreset = res.preset.id
+        },
+        {
+          animate: polarityChanged || presetChanged,
+          direction
+        }
+      )
+      this.persist()
+    },
+
+    switchToPairedPreset() {
+      const current = findThemePreset(this.themePreset, this.resolvedTheme)
+      this.setThemePreset(current.pairedId)
+    },
+
+    resetThemeToDefault() {
+      const prevPreset = this.themePreset
+      const defaultId = getDefaultPresetId(this.resolvedTheme)
+      this.darkPresetId = null
+      this.lightPresetId = null
+
+      runThemeTransition(
+        () => {
+          const res = applyThemeToDOM(this.themeMode, defaultId)
+          this.resolvedTheme = res.resolved
+          this.themePreset = res.preset.id
+        },
+        {
+          animate: prevPreset !== defaultId,
+          direction: 'preset-swap'
         }
       )
       this.persist()
@@ -195,13 +346,50 @@ export const useSettingsStore = defineStore('settings', {
       ) {
         this.dashboardViewMode = partial.dashboardViewMode
       }
+      let shouldApplyTheme = false
       if (
         partial.themeMode === 'light' ||
         partial.themeMode === 'dark' ||
         partial.themeMode === 'system'
       ) {
         this.themeMode = partial.themeMode
-        this.resolvedTheme = applyThemeToDOM(this.themeMode)
+        shouldApplyTheme = true
+      }
+      if ('darkPresetId' in partial) {
+        const nextDark = normalizeRememberedPreset(partial.darkPresetId, 'dark')
+        if (nextDark || partial.darkPresetId === null) {
+          this.darkPresetId = nextDark
+          shouldApplyTheme = true
+        }
+      }
+      if ('lightPresetId' in partial) {
+        const nextLight = normalizeRememberedPreset(partial.lightPresetId, 'light')
+        if (nextLight || partial.lightPresetId === null) {
+          this.lightPresetId = nextLight
+          shouldApplyTheme = true
+        }
+      }
+      if (typeof partial.themePreset === 'string' && isValidThemePresetId(partial.themePreset)) {
+        const meta = findThemePreset(partial.themePreset)
+        if (meta.appearance === 'dark' && !('darkPresetId' in partial)) {
+          this.darkPresetId = meta.id
+        } else if (meta.appearance === 'light' && !('lightPresetId' in partial)) {
+          this.lightPresetId = meta.id
+        }
+        this.themePreset = meta.id
+        shouldApplyTheme = true
+      }
+      if (shouldApplyTheme) {
+        const resolved = resolveThemeMode(this.themeMode)
+        const targetPreset = resolvePresetForAppearance(
+          resolved,
+          this.themePreset,
+          this.darkPresetId,
+          this.lightPresetId
+        )
+        const res = applyThemeToDOM(this.themeMode, targetPreset.id)
+        this.resolvedTheme = res.resolved
+        this.themePreset = res.preset.id
       }
       this.persist()
     },

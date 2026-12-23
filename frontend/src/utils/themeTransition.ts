@@ -1,8 +1,8 @@
-export type ThemeTransitionDirection = 'to-dark' | 'to-light'
+export type ThemeTransitionDirection = 'to-dark' | 'to-light' | 'preset-swap'
 
 export interface ThemeTransitionOptions {
   /**
-   * 仅当实际解析主题（light <-> dark）发生变化时才播放动画；
+   * 仅当实际解析主题（light <-> dark 或预设主题）发生变化时才播放动画；
    * 设为 false 可在初始化或显式跳过动效时直接同步应用。
    */
   animate?: boolean
@@ -10,6 +10,7 @@ export interface ThemeTransitionOptions {
    * 过渡方向：
    * - to-dark（默认）：从左上角椭圆慢速侵蚀扩散至右下角
    * - to-light：暗夜椭圆从右下角反向退潮收回至左上角
+   * - preset-swap：同极性主题切换时的快速 480ms 椭圆扫过
    */
   direction?: ThemeTransitionDirection
 }
@@ -22,6 +23,8 @@ type ViewTransitionLike = {
 
 const SWEEP_DURATION_MS = 1200
 const FALLBACK_DURATION_MS = 1050
+const PRESET_SWAP_DURATION_MS = 480
+const PRESET_SWAP_FALLBACK_DURATION_MS = 460
 
 let activeTransition: ViewTransitionLike | null = null
 let activeFallbackEl: HTMLElement | null = null
@@ -77,13 +80,14 @@ function runFallbackBlurSweep(applyFn: () => void, direction: ThemeTransitionDir
   sweep.classList.add('is-running')
   applyFn()
 
+  const fallbackDuration = direction === 'preset-swap' ? PRESET_SWAP_FALLBACK_DURATION_MS : FALLBACK_DURATION_MS
   fallbackTimer = window.setTimeout(() => {
     fallbackTimer = null
     if (activeFallbackEl === sweep) {
       sweep.remove()
       activeFallbackEl = null
     }
-  }, FALLBACK_DURATION_MS + 60)
+  }, fallbackDuration + 60)
 }
 
 /**
@@ -153,12 +157,14 @@ export function runThemeTransition(applyFn: () => void, options: ThemeTransition
   activeTransition = transition
 
   // 兜底定时器：防止极端情况下动画钩子未触发导致类名或方向属性残留
+  const isPresetSwap = direction === 'preset-swap'
+  const safetyDelay = isPresetSwap ? PRESET_SWAP_DURATION_MS + 120 : SWEEP_DURATION_MS + 180
   const safetyClearTimer = window.setTimeout(() => {
     clearFreezeClass()
     if (activeTransition === transition) {
       clearTransitionDirection()
     }
-  }, SWEEP_DURATION_MS + 180)
+  }, safetyDelay)
 
   transition.ready
     .then(() => {
