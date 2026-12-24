@@ -228,6 +228,25 @@
       <circle cx="9" cy="18" r="1.1" fill="currentColor" stroke="none" />
       <circle cx="15" cy="18" r="1.1" fill="currentColor" stroke="none" />
     </template>
+    <template v-else-if="name === 'store'">
+      <path d="M3 9 4.5 4h15L21 9" />
+      <path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" />
+      <path d="M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8" />
+      <path d="M10 21v-5h4v5" />
+    </template>
+    <template v-else-if="name === 'jenkins'">
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="6" r="2.5" />
+      <circle cx="12" cy="18" r="2.5" />
+      <path d="M6 8.5v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-2" />
+      <path d="M12 13.5v2" />
+    </template>
+    <template v-else-if="name === 'play'">
+      <polygon points="6 4 20 12 6 20 6 4" />
+    </template>
+    <template v-else-if="name === 'stop'">
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </template>
     <template v-else>
       <circle cx="12" cy="12" r="9" />
     </template>

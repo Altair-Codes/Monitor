@@ -260,3 +260,63 @@ nginx version: nginx/1.24.0
 		t.Fatalf("expected non-root host nginx to claim ports 80/443, got %q", found["nginx"].Ports)
 	}
 }
+
+func TestParseDetectOutputJenkinsModesAndNoFalsePositive(t *testing.T) {
+	// 1. Docker Jenkins 容器识别
+	dockerRaw := `===PORTS===
+tcp   LISTEN 0      128    0.0.0.0:8080   0.0.0.0:*   users:(("docker-proxy",pid=510,fd=4))
+===DOCKER===
+112233aabbcc	ci-jenkins	jenkins/jenkins:lts-jdk17	0.0.0.0:8080->8080/tcp, 0.0.0.0:50000->50000/tcp	Up 2 days
+===PROCS===
+===VERSIONS===
+===END===`
+	dockerList := ParseDetectOutput(dockerRaw)
+	if len(dockerList) != 1 || dockerList[0].Type != "jenkins" || dockerList[0].DeployMode != "docker" || dockerList[0].Port != 8080 {
+		t.Fatalf("expected docker jenkins card, got %+v", dockerList)
+	}
+	if dockerList[0].Version != "lts-jdk17" {
+		t.Fatalf("expected docker jenkins version lts-jdk17, got %q", dockerList[0].Version)
+	}
+
+	// 2. 宿主机 Jenkins java -jar jenkins.war 识别 + 版本与安装目录提取
+	hostRaw := `===PORTS===
+tcp   LISTEN 0      50     :::8080   :::*   users:(("java",pid=881,fd=12))
+===DOCKER===
+===PROCS===
+ 881 java   /usr/bin/java -DJENKINS_HOME=/var/lib/jenkins -jar /usr/share/java/jenkins.war --httpPort=8080
+===VERSIONS===
+jenkins version: 2.462.3
+===END===`
+	hostList := ParseDetectOutput(hostRaw)
+	if len(hostList) != 1 || hostList[0].Type != "jenkins" || hostList[0].DeployMode != "host" {
+		t.Fatalf("expected host jenkins card, got %+v", hostList)
+	}
+	if hostList[0].InstallDir != "/var/lib/jenkins" || hostList[0].Version != "2.462.3" || hostList[0].Port != 8080 {
+		t.Fatalf("unexpected host jenkins fields: %+v", hostList[0])
+	}
+
+	// 3. 普通 Java 应用占用 8080 不误判为 Jenkins
+	nonJenkinsRaw := `===PORTS===
+tcp   LISTEN 0      128    0.0.0.0:8080   0.0.0.0:*   users:(("java",pid=992,fd=12))
+===DOCKER===
+===PROCS===
+ 992 java   /usr/bin/java -jar /opt/app/demo.jar --server.port=8080
+===VERSIONS===
+===END===`
+	if list := ParseDetectOutput(nonJenkinsRaw); len(list) != 0 {
+		t.Fatalf("expected no false positive for demo.jar on 8080, got %+v", list)
+	}
+
+	// 4. 非 root ss 无 PID 场景下兜底识别宿主机 jenkins.war 并提取 --httpPort
+	fallbackRaw := `===PORTS===
+tcp   LISTEN 0      50     0.0.0.0:8089   0.0.0.0:*
+===DOCKER===
+===PROCS===
+ 777 java   /usr/bin/java -jar /usr/share/java/jenkins.war --httpPort=8089
+===VERSIONS===
+===END===`
+	fallbackList := ParseDetectOutput(fallbackRaw)
+	if len(fallbackList) != 1 || fallbackList[0].Type != "jenkins" || fallbackList[0].Port != 8089 || fallbackList[0].InstallDir != "/usr/share/java" {
+		t.Fatalf("expected fallback host jenkins on 8089, got %+v", fallbackList)
+	}
+}

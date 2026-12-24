@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import Dashboard from '../views/Dashboard.vue'
 import ServerDetail from '../views/ServerDetail.vue'
+import JenkinsView from '../views/JenkinsView.vue'
 
 const routes = [
   {
@@ -12,6 +13,11 @@ const routes = [
     path: '/server/:id',
     name: 'ServerDetail',
     component: ServerDetail
+  },
+  {
+    path: '/jenkins',
+    name: 'Jenkins',
+    component: JenkinsView
   }
 ]
 

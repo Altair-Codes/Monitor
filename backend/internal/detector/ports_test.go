@@ -242,3 +242,34 @@ active=false
 		t.Fatalf("expected 1 outbound deny rule, got %+v", report.Firewall.OutboundRules)
 	}
 }
+
+func TestParsePortsInspectOutputJenkinsServiceHint(t *testing.T) {
+	sample := `===TOOL===
+ss
+===LISTENING===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+tcp   LISTEN 0      50     0.0.0.0:8080       0.0.0.0:*   users:(("java",pid=7001,fd=8))
+tcp   LISTEN 0      50     0.0.0.0:50000      0.0.0.0:*   users:(("java",pid=7001,fd=9))
+===CONN_STATES===
+LISTEN	2
+===CONNECTIONS===
+===DOCKER===
+===PROCS===
+ 7001 java   /usr/bin/java -DJENKINS_HOME=/var/lib/jenkins -jar /usr/share/java/jenkins.war --httpPort=8080
+===FW_META===
+engine=none
+active=false
+===END===`
+
+	report := ParsePortsInspectOutput(sample)
+	pm := make(map[int]ListeningPortItem)
+	for _, lp := range report.ListeningPorts {
+		pm[lp.Port] = lp
+	}
+	if pm[8080].ServiceHint != "Jenkins" {
+		t.Fatalf("expected port 8080 hint Jenkins, got %q", pm[8080].ServiceHint)
+	}
+	if pm[50000].ServiceHint != "Jenkins Agent" {
+		t.Fatalf("expected port 50000 hint Jenkins Agent, got %q", pm[50000].ServiceHint)
+	}
+}

@@ -258,6 +258,13 @@ func NewConfigManagerWithVault(filePath string, vault *Vault) (*ConfigManager, e
 	return cm, nil
 }
 
+// Vault 返回当前配置管理器使用的本地 AES-256-GCM 凭据加密库，供其他模块复用
+func (cm *ConfigManager) Vault() *Vault {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.vault
+}
+
 func (cm *ConfigManager) Load() error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()

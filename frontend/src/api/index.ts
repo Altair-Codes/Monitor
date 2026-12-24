@@ -1413,3 +1413,386 @@ export const parseOfficePreviewBlob = (
     headers: { 'Content-Type': 'application/octet-stream' },
     timeout: 30000
   }) as unknown as Promise<{ data: OfficePreviewResult }>
+
+// ---- Jenkins CI/CD 实例与构建管理 ----
+export interface JenkinsInstanceItem {
+  id: string
+  name: string
+  url: string
+  username: string
+  hasToken: boolean
+  insecureSkipVerify: boolean
+  serverId?: string
+  defaultView?: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface SaveJenkinsInstancePayload {
+  id?: string
+  name: string
+  url: string
+  username: string
+  apiToken?: string
+  insecureSkipVerify?: boolean
+  serverId?: string
+  defaultView?: string
+}
+
+export interface JenkinsTestResult {
+  ok: boolean
+  version: string
+  mode: string
+  nodeDescription: string
+  numExecutors: number
+  viewsCount: number
+  latencyMs: number
+}
+
+export interface JenkinsViewSummary {
+  name: string
+  url: string
+  active: boolean
+}
+
+export interface JenkinsBuildSummary {
+  number: number
+  url: string
+  result: string
+  building: boolean
+  timestamp: number
+  duration: number
+  estimatedDuration: number
+  displayName?: string
+}
+
+export interface JenkinsJobParameter {
+  name: string
+  type: 'string' | 'boolean' | 'choice' | 'password' | 'text'
+  description?: string
+  defaultValue?: string
+  choices?: string[]
+}
+
+export interface JenkinsJobItem {
+  name: string
+  fullName: string
+  url: string
+  color: string
+  status: 'success' | 'failed' | 'unstable' | 'building' | 'aborted' | 'disabled' | 'notbuilt'
+  building: boolean
+  inQueue: boolean
+  buildable: boolean
+  healthScore: number
+  healthDesc?: string
+  lastBuild?: JenkinsBuildSummary
+  lastSuccessfulBuild?: JenkinsBuildSummary
+  lastFailedBuild?: JenkinsBuildSummary
+  hasParameters: boolean
+  parameters?: JenkinsJobParameter[]
+}
+
+export interface JenkinsQueueItem {
+  id: number
+  taskName: string
+  taskUrl?: string
+  inQueueSince: number
+  why?: string
+  stuck: boolean
+  blocked: boolean
+}
+
+export interface JenkinsRunningExecutor {
+  computerName: string
+  executorNumber: number
+  jobName: string
+  fullDisplayName: string
+  buildNumber: number
+  progress: number
+  timestamp: number
+  estimatedDuration: number
+  url: string
+}
+
+export interface JenkinsOverview {
+  instanceId: string
+  instanceName: string
+  version: string
+  activeView: string
+  views: JenkinsViewSummary[]
+  jobs: JenkinsJobItem[]
+  queue: JenkinsQueueItem[]
+  executors: {
+    busyExecutors: number
+    totalExecutors: number
+    running: JenkinsRunningExecutor[]
+  }
+  collectedAt: string
+  warnings?: string[]
+}
+
+export interface JenkinsJobDetail {
+  name: string
+  fullName: string
+  url: string
+  description?: string
+  color: string
+  status: string
+  buildable: boolean
+  inQueue: boolean
+  parameters: JenkinsJobParameter[]
+  builds: JenkinsBuildSummary[]
+}
+
+export interface JenkinsConsoleChunk {
+  text: string
+  nextStart: number
+  hasMore: boolean
+  truncated?: boolean
+}
+
+export const getJenkinsInstances = (): Promise<{ data: JenkinsInstanceItem[] }> =>
+  apiClient.get('/api/jenkins/instances') as unknown as Promise<{ data: JenkinsInstanceItem[] }>
+
+export const saveJenkinsInstance = (
+  payload: SaveJenkinsInstancePayload
+): Promise<{ data: JenkinsInstanceItem; message: string }> =>
+  apiClient.post('/api/jenkins/instances', payload) as unknown as Promise<{
+    data: JenkinsInstanceItem
+    message: string
+  }>
+
+export const deleteJenkinsInstance = (id: string): Promise<{ message: string }> =>
+  apiClient.delete(`/api/jenkins/instances/${encodeURIComponent(id)}`) as unknown as Promise<{
+    message: string
+  }>
+
+export const testJenkinsInstance = (
+  payload: Partial<SaveJenkinsInstancePayload>
+): Promise<{ data: JenkinsTestResult }> =>
+  apiClient.post('/api/jenkins/instances/test', payload, {
+    timeout: 20000
+  }) as unknown as Promise<{ data: JenkinsTestResult }>
+
+export const getJenkinsOverview = (
+  id: string,
+  view?: string
+): Promise<{ data: JenkinsOverview }> => {
+  const q = view ? `?view=${encodeURIComponent(view)}` : ''
+  return apiClient.get(`/api/jenkins/instances/${encodeURIComponent(id)}/overview${q}`, {
+    timeout: 20000
+  }) as unknown as Promise<{ data: JenkinsOverview }>
+}
+
+export const getJenkinsJobDetail = (
+  id: string,
+  job: string
+): Promise<{ data: JenkinsJobDetail }> =>
+  apiClient.get(
+    `/api/jenkins/instances/${encodeURIComponent(id)}/jobs/detail?job=${encodeURIComponent(job)}`,
+    { timeout: 20000 }
+  ) as unknown as Promise<{ data: JenkinsJobDetail }>
+
+export const triggerJenkinsBuild = (
+  id: string,
+  job: string,
+  params?: Record<string, string>
+): Promise<{ message: string; location?: string }> =>
+  apiClient.post(`/api/jenkins/instances/${encodeURIComponent(id)}/jobs/build`, {
+    job,
+    params
+  }) as unknown as Promise<{ message: string; location?: string }>
+
+export const stopJenkinsBuild = (
+  id: string,
+  job: string,
+  build: number
+): Promise<{ message: string }> =>
+  apiClient.post(`/api/jenkins/instances/${encodeURIComponent(id)}/jobs/stop`, {
+    job,
+    build
+  }) as unknown as Promise<{ message: string }>
+
+export const cancelJenkinsQueueItem = (
+  id: string,
+  queueId: number,
+  taskName?: string
+): Promise<{ message: string }> =>
+  apiClient.post(`/api/jenkins/instances/${encodeURIComponent(id)}/queue/cancel`, {
+    queueId,
+    taskName
+  }) as unknown as Promise<{ message: string }>
+
+export const getJenkinsBuildConsole = (
+  id: string,
+  job: string,
+  build: number,
+  start = 0
+): Promise<{ data: JenkinsConsoleChunk }> =>
+  apiClient.get(
+    `/api/jenkins/instances/${encodeURIComponent(id)}/builds/console?job=${encodeURIComponent(
+      job
+    )}&build=${build}&start=${start}`,
+    { timeout: 20000 }
+  ) as unknown as Promise<{ data: JenkinsConsoleChunk }>
+
+// ---- 服务器应用商店与双重确认安装 ----
+export interface AppStoreParamField {
+  key: string
+  label: string
+  type: 'text' | 'password'
+  required: boolean
+  defaultValue?: string
+  placeholder?: string
+  helpText?: string
+}
+
+export interface AppStoreItem {
+  id: string
+  name: string
+  category: string
+  description: string
+  iconAbbr: string
+  version: string
+  defaultImage: string
+  deployModes: Array<'docker' | 'host'>
+  recommendedMode: 'docker' | 'host'
+  defaultPort: number
+  secondaryPort?: number
+  secondaryPortLabel?: string
+  defaultContainerName: string
+  defaultDataDir: string
+  defaultMemoryLimit?: string
+  minDiskMB: number
+  minMemMB: number
+  portsLabel: string
+  fields?: AppStoreParamField[]
+  postInstallHints?: string[]
+  installed: boolean
+  installedInstances?: MiddlewareItem[]
+}
+
+export interface AppStoreInstallRequest {
+  appId: string
+  deployMode: 'docker' | 'host'
+  containerName?: string
+  image?: string
+  port: number
+  secondaryPort?: number
+  dataDir?: string
+  memoryLimit?: string
+  params?: Record<string, string>
+}
+
+export interface AppStorePreflightCheck {
+  key: string
+  label: string
+  status: 'pass' | 'warn' | 'error'
+  detail: string
+}
+
+export interface AppStorePreflightResult {
+  appId: string
+  appName: string
+  deployMode: 'docker' | 'host'
+  containerName?: string
+  port: number
+  secondaryPort?: number
+  dataDir?: string
+  downloadSource: string
+  commandPreview: string
+  checks: AppStorePreflightCheck[]
+  canProceed: boolean
+  confirmToken?: string
+  expectedPhrase: string
+  expiresAt?: string
+  osName?: string
+  pkgManager?: string
+  dockerReady: boolean
+  diskAvailMB: number
+  memAvailMB: number
+}
+
+export interface AppStoreInstallTask {
+  id: string
+  serverId: string
+  serverName: string
+  appId: string
+  appName: string
+  deployMode: 'docker' | 'host'
+  containerName?: string
+  port: number
+  status: 'running' | 'success' | 'failed' | 'canceled'
+  error?: string
+  startedAt: string
+  finishedAt?: string
+  durationMs: number
+  logs: string
+  nextOffset: number
+  truncated?: boolean
+}
+
+export const getAppStoreCatalog = (
+  serverId: string,
+  force = false
+): Promise<{ data: AppStoreItem[] }> =>
+  apiClient.get(
+    `/api/servers/${encodeURIComponent(serverId)}/appstore/catalog${force ? '?force=1' : ''}`,
+    { timeout: 20000 }
+  ) as unknown as Promise<{ data: AppStoreItem[] }>
+
+export const preflightAppStoreInstall = (
+  serverId: string,
+  payload: AppStoreInstallRequest
+): Promise<{ data: AppStorePreflightResult }> =>
+  apiClient.post(`/api/servers/${encodeURIComponent(serverId)}/appstore/preflight`, payload, {
+    timeout: 25000
+  }) as unknown as Promise<{ data: AppStorePreflightResult }>
+
+export const executeAppStoreInstall = (
+  serverId: string,
+  payload: AppStoreInstallRequest & {
+    confirmToken: string
+    confirmPhrase: string
+    doubleConfirmed: boolean
+  }
+): Promise<{ data: AppStoreInstallTask; message: string }> =>
+  apiClient.post(`/api/servers/${encodeURIComponent(serverId)}/appstore/install`, payload, {
+    timeout: 30000
+  }) as unknown as Promise<{ data: AppStoreInstallTask; message: string }>
+
+export const getAppStoreTasks = (
+  serverId: string
+): Promise<{ data: AppStoreInstallTask[] }> =>
+  apiClient.get(
+    `/api/servers/${encodeURIComponent(serverId)}/appstore/tasks`
+  ) as unknown as Promise<{ data: AppStoreInstallTask[] }>
+
+export const getAppStoreTaskDetail = (
+  serverId: string,
+  taskId: string,
+  offset = 0
+): Promise<{ data: AppStoreInstallTask }> =>
+  apiClient.get(
+    `/api/servers/${encodeURIComponent(serverId)}/appstore/tasks/${encodeURIComponent(
+      taskId
+    )}?offset=${offset}`
+  ) as unknown as Promise<{ data: AppStoreInstallTask }>
+
+export const cancelAppStoreTask = (
+  serverId: string,
+  taskId: string
+): Promise<{ message: string }> =>
+  apiClient.post(
+    `/api/servers/${encodeURIComponent(serverId)}/appstore/tasks/${encodeURIComponent(taskId)}/cancel`
+  ) as unknown as Promise<{ message: string }>
+
+export const readJenkinsInitialPassword = (
+  serverId: string,
+  payload: { deployMode: 'docker' | 'host'; containerName?: string }
+): Promise<{ data: { password: string } }> =>
+  apiClient.post(
+    `/api/servers/${encodeURIComponent(serverId)}/appstore/jenkins-init-password`,
+    payload,
+    { timeout: 15000 }
+  ) as unknown as Promise<{ data: { password: string } }>

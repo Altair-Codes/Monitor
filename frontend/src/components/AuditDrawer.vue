@@ -110,13 +110,17 @@ const getActionLabel = (act: string) => {
     case 'smart_prune_images': return '一键清理旧镜像'
     case 'save_image': return '导出镜像备份'
     case 'backup_task': return '触发备份脚本'
+    case 'appstore_install': return '应用商店安装'
+    case 'jenkins_build': return '触发 Jenkins 构建'
+    case 'jenkins_stop_build': return '中止 Jenkins 构建'
+    case 'jenkins_cancel_queue': return '取消 Jenkins 排队'
     default: return act
   }
 }
 
 const getActionType = (act: string) => {
-  if (act.includes('remove') || act.includes('prune') || act.includes('delete')) return 'danger'
-  if (act.includes('stop') || act.includes('restart')) return 'warning'
+  if (act.includes('remove') || act.includes('prune') || act.includes('delete') || act.includes('stop') || act.includes('cancel')) return 'danger'
+  if (act.includes('restart') || act === 'appstore_install') return 'warning'
   return 'primary'
 }
 

@@ -357,7 +357,19 @@ func ParsePortsInspectOutput(out string) *PortOverviewReport {
 		if cmd == "" && lp.PID != "" {
 			cmd = procCmdMap[lp.PID]
 		}
-		hint := wellKnownPortHints[lp.Port]
+		containerImg := ""
+		containerName := ""
+		containerID := ""
+		if c, ok := matchDockerContainerForPort(dockerPortMap, family, lp.Port); ok {
+			containerID = c.ID
+			containerName = c.Name
+			containerImg = c.Image
+		}
+
+		hint := inferProcessServiceHint(lp.Port, lp.ProcessName, cmd, containerImg)
+		if hint == "" {
+			hint = wellKnownPortHints[lp.Port]
+		}
 		if hint == "" && lp.ProcessName != "" {
 			hint = strings.TrimSpace(lp.ProcessName)
 		}
@@ -378,12 +390,12 @@ func ParsePortsInspectOutput(out string) *PortOverviewReport {
 			FirewallNote:   fwNote,
 		}
 
-		if c, ok := matchDockerContainerForPort(dockerPortMap, family, lp.Port); ok {
-			item.ContainerID = c.ID
-			item.ContainerName = c.Name
-			item.Image = c.Image
-			if item.ProcessName == "" || item.ProcessName == "docker-proxy" {
-				item.ServiceHint = c.Name
+		if containerID != "" {
+			item.ContainerID = containerID
+			item.ContainerName = containerName
+			item.Image = containerImg
+			if (item.ProcessName == "" || item.ProcessName == "docker-proxy") && inferProcessServiceHint(lp.Port, lp.ProcessName, cmd, containerImg) == "" {
+				item.ServiceHint = containerName
 			}
 		}
 
@@ -1341,6 +1353,19 @@ func evaluateListeningFirewall(port int, protoFamily, exposure string, fw Firewa
 		return "allowed", fmt.Sprintf("%s 默认入站放行", fw.Engine)
 	}
 	return "blocked", fmt.Sprintf("未在 %s 入站放行列表中", fw.Engine)
+}
+
+func inferProcessServiceHint(port int, procName, cmd, containerImage string) string {
+	lowerProc := strings.ToLower(procName)
+	lowerCmd := strings.ToLower(cmd)
+	lowerImg := strings.ToLower(containerImage)
+	if strings.Contains(lowerCmd, "jenkins") || strings.Contains(lowerProc, "jenkins") || strings.Contains(lowerImg, "jenkins") {
+		if port == 50000 {
+			return "Jenkins Agent"
+		}
+		return "Jenkins"
+	}
+	return ""
 }
 
 func portMatchesSpec(port int, spec string) bool {

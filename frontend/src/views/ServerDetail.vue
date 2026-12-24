@@ -188,6 +188,29 @@
           </span>
         </button>
 
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'appstore' }"
+          @click="activeTab = 'appstore'"
+        >
+          <AppIcon name="store" :size="16" />
+          <span class="nav-label">应用商店</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'jenkins' }"
+          @click="activeTab = 'jenkins'"
+        >
+          <AppIcon name="jenkins" :size="16" />
+          <span class="nav-label">Jenkins 构建</span>
+          <span v-if="detectedJenkinsService" class="nav-badge nav-badge-terminal-live">
+            已检测
+          </span>
+        </button>
+
         <div class="sidebar-group-title">运维与终端</div>
         <button
           type="button"
@@ -1293,6 +1316,15 @@
               </el-button>
               <el-button
                 size="small"
+                plain
+                class="apple-btn"
+                @click="activeTab = 'appstore'"
+              >
+                <AppIcon name="store" :size="13" style="margin-right: 4px;" />
+                应用商店安装
+              </el-button>
+              <el-button
+                size="small"
                 type="primary"
                 class="apple-btn primary-btn"
                 :icon="Refresh"
@@ -1400,6 +1432,15 @@
                   @click="openNginxConfigs"
                 >
                   查看配置
+                </el-button>
+                <el-button
+                  v-if="mw.type === 'jenkins'"
+                  size="small"
+                  type="primary"
+                  plain
+                  @click="activeTab = 'jenkins'"
+                >
+                  打开 CI/CD 面板
                 </el-button>
                 <el-button
                   v-if="mw.deployMode === 'docker' && mw.containerId"
@@ -1538,6 +1579,33 @@
           :attachment-paths="currentServer.attachmentPaths"
           :backup-paths="currentServer.backupPaths"
         />
+
+        <!-- 5.5 服务器应用商店（强制双重确认安装） -->
+        <section v-show="activeTab === 'appstore'" class="panel-section">
+          <AppStorePanel
+            v-if="appStoreTabActivated && currentServer"
+            ref="appStorePanelRef"
+            :server-id="currentServer.id"
+            :server-name="currentServer.name"
+            :server-host="currentServer.host"
+            @installed="handleAppStoreInstalled"
+            @open-jenkins-panel="activeTab = 'jenkins'"
+            @bind-installed-jenkins="handleBindInstalledJenkins"
+          />
+        </section>
+
+        <!-- 5.6 Jenkins CI/CD 构建面板 -->
+        <section v-show="activeTab === 'jenkins'" class="panel-section">
+          <JenkinsPanel
+            v-if="jenkinsTabActivated && currentServer"
+            ref="jenkinsPanelRef"
+            :server-id="currentServer.id"
+            :server-name="currentServer.name"
+            :server-host="currentServer.host"
+            :detected-jenkins="detectedJenkinsService"
+            @open-app-store-install-jenkins="openAppStoreInstallJenkins"
+          />
+        </section>
 
         <!-- 6. Web SSH 终端 -->
         <section v-show="activeTab === 'terminal'" class="panel-section terminal-section">
@@ -1907,6 +1975,8 @@ import OverlayScrollbar from '../components/OverlayScrollbar.vue'
 import AttachmentStoragePanel from '../components/AttachmentStoragePanel.vue'
 import ServerFileManagerPanel from '../components/ServerFileManagerPanel.vue'
 import ServerPortsPanel from '../components/ServerPortsPanel.vue'
+import AppStorePanel from '../components/AppStorePanel.vue'
+import JenkinsPanel from '../components/JenkinsPanel.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { transferState } from '../utils/transferStore'
 import { handleDesktopHeaderMouseDown, handleDesktopHeaderDblClick } from '../utils/desktopWindow'
@@ -1931,6 +2001,8 @@ const VALID_DETAIL_TABS = new Set([
   'volumes',
   'networks',
   'middlewares',
+  'appstore',
+  'jenkins',
   'backups',
   'attachments',
   'files',
@@ -1943,10 +2015,14 @@ const resolveQueryTab = (q: any): string => {
 
 const activeTab = ref(resolveQueryTab(route.query.tab))
 const portsTabActivated = ref(activeTab.value === 'ports')
+const appStoreTabActivated = ref(activeTab.value === 'appstore')
+const jenkinsTabActivated = ref(activeTab.value === 'jenkins')
 const attachmentsTabActivated = ref(activeTab.value === 'attachments')
 const filesTabActivated = ref(activeTab.value === 'files')
 const terminalTabActivated = ref(activeTab.value === 'terminal')
 const portsPanelRef = ref<InstanceType<typeof ServerPortsPanel> | null>(null)
+const appStorePanelRef = ref<InstanceType<typeof AppStorePanel> | null>(null)
+const jenkinsPanelRef = ref<InstanceType<typeof JenkinsPanel> | null>(null)
 const portsListeningCount = ref(0)
 const fileManagerRef = ref<InstanceType<typeof ServerFileManagerPanel> | null>(null)
 const sshTerminalRef = ref<InstanceType<typeof SshTerminal> | null>(null)
@@ -1989,6 +2065,12 @@ watch(
   (tab) => {
     if (tab === 'ports') {
       portsTabActivated.value = true
+    }
+    if (tab === 'appstore') {
+      appStoreTabActivated.value = true
+    }
+    if (tab === 'jenkins') {
+      jenkinsTabActivated.value = true
     }
     if (tab === 'attachments') {
       attachmentsTabActivated.value = true
@@ -2726,8 +2808,38 @@ const getServiceAbbr = (type: string) => {
     case 'minio': return 'S3'
     case 'clickhouse': return 'CH'
     case 'sqlserver': return 'MS'
+    case 'jenkins': return 'JK'
     default: return 'SV'
   }
+}
+
+const detectedJenkinsService = computed<MiddlewareItem | null>(() => {
+  return middlewares.value.find((m) => m.type === 'jenkins') || null
+})
+
+const openAppStoreInstallJenkins = async () => {
+  appStoreTabActivated.value = true
+  activeTab.value = 'appstore'
+  await nextTick()
+  appStorePanelRef.value?.openInstallForApp('jenkins')
+}
+
+const handleAppStoreInstalled = () => {
+  fetchMiddlewares(true)
+  if (isDockerInstalled.value) {
+    fetchContainers(autoTelemetry.value, true)
+  }
+}
+
+const handleBindInstalledJenkins = async (payload: { port: number; deployMode: 'docker' | 'host'; containerName?: string }) => {
+  jenkinsTabActivated.value = true
+  activeTab.value = 'jenkins'
+  await nextTick()
+  jenkinsPanelRef.value?.openBindModal({
+    name: currentServer.value ? `${currentServer.value.name} Jenkins` : 'Jenkins',
+    url: currentServer.value ? `http://${currentServer.value.host}:${payload.port}` : '',
+    serverId: currentServer.value?.id || ''
+  })
 }
 
 const copyText = (txt: string) => {
@@ -3428,6 +3540,8 @@ watch(activeTab, (tab) => {
   if (tab === 'containers' && containers.value.length === 0 && isDockerInstalled.value) {
     fetchContainers(autoTelemetry.value)
   } else if (tab === 'middlewares' && middlewares.value.length === 0) {
+    fetchMiddlewares()
+  } else if (tab === 'jenkins' && middlewares.value.length === 0) {
     fetchMiddlewares()
   } else if (tab === 'images' && isDockerInstalled.value && images.value.length === 0) {
     fetchImages()

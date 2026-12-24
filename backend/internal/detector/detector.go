@@ -181,6 +181,15 @@ var Signatures = []ServiceSignature{
 		ProcessKeys: []string{"memcached"},
 		ImageKeys:   []string{"memcached"},
 	},
+	{
+		Type:        "jenkins",
+		Name:        "Jenkins",
+		Category:    "CI/CD 与构建",
+		DefaultPort: 8080,
+		KnownPorts:  []int{8080, 8081, 50000},
+		ProcessKeys: []string{"jenkins.war", "jenkins"},
+		ImageKeys:   []string{"jenkins"},
+	},
 }
 
 type Detector struct {
@@ -200,7 +209,7 @@ if command -v docker >/dev/null 2>&1; then
   docker ps --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}' 2>/dev/null
 fi
 echo "===PROCS==="
-PROCS_OUT=$(ps -eww -o pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|tengine|memcached|minio|sqlservr|clickhouse|/www/server/)" | grep -vE "(grep|BT-Panel|BT-Task|/www/server/panel/pyenv)" 2>/dev/null || true)
+PROCS_OUT=$(ps -eww -o pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|tengine|memcached|minio|sqlservr|clickhouse|jenkins|/www/server/)" | grep -vE "(grep|BT-Panel|BT-Task|/www/server/panel/pyenv)" 2>/dev/null || true)
 printf '%s\n' "$PROCS_OUT"
 echo "===PROC_EXES==="
 printf '%s\n' "$PROCS_OUT" | awk '{print $1}' | grep -E '^[0-9]+$' | head -n 80 | while IFS= read -r p; do
@@ -221,6 +230,7 @@ if [ -x /www/server/mysql/bin/mysqld ]; then /www/server/mysql/bin/mysqld -V 2>/
 if [ -x /www/server/redis/src/redis-server ]; then /www/server/redis/src/redis-server -v 2>/dev/null; elif command -v redis-server >/dev/null 2>&1; then redis-server -v 2>/dev/null; fi || true
 if [ -x /www/server/pgsql/bin/postgres ]; then /www/server/pgsql/bin/postgres -V 2>/dev/null; elif command -v psql >/dev/null 2>&1; then psql -V 2>/dev/null; fi || true
 if [ -x /www/server/mongodb/bin/mongod ]; then /www/server/mongodb/bin/mongod --version 2>/dev/null | head -n 1; elif command -v mongod >/dev/null 2>&1; then mongod --version 2>/dev/null | head -n 1; fi || true
+if command -v jenkins >/dev/null 2>&1; then echo "jenkins version: $(jenkins --version 2>/dev/null | head -n 1)"; elif [ -f /var/lib/jenkins/config.xml ]; then jv=$(sed -n 's:.*<version>\([^<]*\)</version>.*:\1:p' /var/lib/jenkins/config.xml 2>/dev/null | head -n 1); [ -n "$jv" ] && echo "jenkins version: $jv"; fi || true
 echo "===END==="
 `
 
@@ -451,7 +461,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 			}
 
 			// 非专属通用端口必须进程名严格匹配，避免端口误判
-			isGenericPort := lp.Port == 8080 || lp.Port == 9000 || lp.Port == 9001 || lp.Port == 9093 || lp.Port == 9095
+			isGenericPort := lp.Port == 8080 || lp.Port == 8081 || lp.Port == 9000 || lp.Port == 9001 || lp.Port == 9093 || lp.Port == 9095 || lp.Port == 50000
 			if isGenericPort && !procMatched {
 				continue
 			}
@@ -473,6 +483,10 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 				if bestPID == "" {
 					bestPID = firstPID(pids)
 				}
+				cardInstallDir := installDir
+				if cardInstallDir == "" && sig.Type == "jenkins" {
+					cardInstallDir = extractJenkinsHomeDir(cmdLine)
+				}
 
 				item := MiddlewareInfo{
 					ID:          fmt.Sprintf("mw-%s-%d", sig.Type, lp.Port),
@@ -485,7 +499,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 					IsPublic:    lp.IsPublic,
 					DeployMode:  "host",
 					Source:      serviceSource,
-					InstallDir:  installDir,
+					InstallDir:  cardInstallDir,
 					PID:         bestPID,
 					Process:     procLabel,
 					Version:     ver,
@@ -559,21 +573,31 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 		}
 	}
 
-	// 3.2 其他宝塔宿主机服务进程兜底识别（MySQL/MariaDB, Redis, PostgreSQL, MongoDB, Memcached 等）与既有宿主机卡片来源回填
+	// 3.2 其他宝塔宿主机服务进程兜底识别（MySQL/MariaDB, Redis, PostgreSQL, MongoDB, Memcached 等）及宿主机 Jenkins 兜底识别
 	for _, sig := range Signatures {
 		if sig.Type == "nginx" {
 			continue
 		}
-		var procPID, procSrc, procDir string
+		var procPID, procCmd, procSrc, procDir string
 		for _, pid := range allProcPIDs {
-			lowerCmd := strings.ToLower(pidCmdMap[pid])
+			cmdLine := pidCmdMap[pid]
+			lowerCmd := strings.ToLower(cmdLine)
 			lowerExe := strings.ToLower(pidExeMap[pid])
 			if matchesAnyProcess(lowerCmd, sig.ProcessKeys) || matchesAnyProcess(lowerExe, sig.ProcessKeys) {
+				if sig.Type == "jenkins" && (strings.Contains(lowerCmd, "docker") || strings.Contains(lowerCmd, "containerd")) {
+					continue
+				}
 				src, dir := resolveServiceSource([]string{pid}, pidCmdMap, pidExeMap)
-				if procPID == "" || (procSrc == "" && src != "") {
+				if dir == "" && sig.Type == "jenkins" {
+					dir = extractJenkinsHomeDir(cmdLine)
+				}
+				if procPID == "" || (procSrc == "" && src != "") || (procDir == "" && dir != "") {
 					procPID = pid
+					procCmd = cmdLine
 					if src != "" {
 						procSrc = src
+					}
+					if dir != "" {
 						procDir = dir
 					}
 				}
@@ -589,6 +613,8 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 				hasHostCard = true
 				if results[i].Source == "" && procSrc != "" {
 					results[i].Source = procSrc
+				}
+				if results[i].InstallDir == "" && procDir != "" {
 					results[i].InstallDir = procDir
 				}
 				if results[i].PID == "" {
@@ -597,16 +623,30 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 			}
 		}
 
-		// 仅对宿主机尚未建卡、且确认来自宝塔面板(/www/server/)的服务做兜底建卡，避免误报普通客户端命令
-		if !hasHostCard && procSrc == "baota" {
-			matchedPorts, bindIP, isPub := findUnclaimedPorts(listeningPorts, dockerClaimedPorts, sig.KnownPorts)
+		// 对确认来自宝塔面板(/www/server/)的服务，或未在 Docker 中匹配且明确为宿主机 jenkins 进程时做兜底建卡
+		allowJenkinsFallback := sig.Type == "jenkins" && !dockerMatchedServices["jenkins"] &&
+			(strings.Contains(strings.ToLower(procCmd), "jenkins.war") ||
+				strings.Contains(strings.ToLower(procCmd), "/jenkins") ||
+				strings.HasPrefix(strings.ToLower(strings.TrimSpace(procCmd)), "jenkins"))
+		if !hasHostCard && (procSrc == "baota" || allowJenkinsFallback) {
+			candPorts := sig.KnownPorts
 			primaryPort := sig.DefaultPort
-			portsText := strconv.Itoa(sig.DefaultPort)
+			if sig.Type == "jenkins" {
+				if hp := extractJenkinsHTTPPort(procCmd); hp > 0 {
+					primaryPort = hp
+					candPorts = append([]int{hp}, candPorts...)
+				}
+			}
+			matchedPorts, bindIP, isPub := findUnclaimedPorts(listeningPorts, dockerClaimedPorts, candPorts)
+			portsText := strconv.Itoa(primaryPort)
 			if len(matchedPorts) > 0 {
 				primaryPort = matchedPorts[0]
 				portsText = joinInts(matchedPorts)
 			}
 			procLabel := sig.ProcessKeys[0]
+			if sig.Type == "jenkins" {
+				procLabel = "jenkins"
+			}
 			results = append(results, MiddlewareInfo{
 				ID:          fmt.Sprintf("mw-%s-%d", sig.Type, primaryPort),
 				Type:        sig.Type,
@@ -1052,9 +1092,47 @@ func parseVersions(lines []string) map[string]string {
 			if _, ok := v["mongodb"]; !ok {
 				v["mongodb"] = l
 			}
+		} else if strings.HasPrefix(lower, "jenkins version:") {
+			if _, ok := v["jenkins"]; !ok {
+				ver := strings.TrimSpace(l[len("jenkins version:"):])
+				if ver != "" {
+					v["jenkins"] = ver
+				}
+			}
 		}
 	}
 	return v
+}
+
+var (
+	reJenkinsHome     = regexp.MustCompile(`(?:-DJENKINS_HOME=|--webroot=)([^\s"']+)`)
+	reJenkinsWar      = regexp.MustCompile(`(/[^\s"']*jenkins\.war)`)
+	reJenkinsHTTPPort = regexp.MustCompile(`--httpPort=(\d{1,5})`)
+)
+
+func extractJenkinsHomeDir(cmdLine string) string {
+	if cmdLine == "" {
+		return ""
+	}
+	if m := reJenkinsHome.FindStringSubmatch(cmdLine); len(m) >= 2 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := reJenkinsWar.FindStringSubmatch(cmdLine); len(m) >= 2 {
+		warPath := strings.TrimSpace(m[1])
+		if idx := strings.LastIndex(warPath, "/"); idx > 0 {
+			return warPath[:idx]
+		}
+	}
+	return ""
+}
+
+func extractJenkinsHTTPPort(cmdLine string) int {
+	if m := reJenkinsHTTPPort.FindStringSubmatch(cmdLine); len(m) >= 2 {
+		if p, err := strconv.Atoi(m[1]); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 0
 }
 
 func extractFirstHostPort(portStr string, defaultPort int) int {

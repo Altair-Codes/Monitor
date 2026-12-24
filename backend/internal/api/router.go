@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -15,12 +16,14 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"monitor-server/internal/appstore"
 	"monitor-server/internal/audit"
 	"monitor-server/internal/backup"
 	"monitor-server/internal/collector"
 	"monitor-server/internal/config"
 	"monitor-server/internal/detector"
 	"monitor-server/internal/docker"
+	"monitor-server/internal/jenkins"
 	"monitor-server/internal/localfs"
 	"monitor-server/internal/sshpool"
 	"monitor-server/internal/storage"
@@ -40,10 +43,13 @@ type ServerApp struct {
 	Audit     *audit.AuditManager
 	Terminal  *terminal.TerminalHandler
 	Detector  *detector.Detector
-	Updater     *updater.Manager
-	LocalFS     *localfs.PreferencesManager
-	PickedFiles *localfs.PickedFileStore
-	Transfers   *transfer.Manager
+	Updater       *updater.Manager
+	LocalFS       *localfs.PreferencesManager
+	PickedFiles   *localfs.PickedFileStore
+	Transfers     *transfer.Manager
+	JenkinsStore  *jenkins.Store
+	JenkinsClient *jenkins.Client
+	AppStore      *appstore.Manager
 }
 
 func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater.Manager, dataDir ...string) *ServerApp {
@@ -58,22 +64,31 @@ func NewServerApp(mode string, cfgMgr *config.ConfigManager, updaterMgr *updater
 	localPrefs, _ := localfs.NewPreferencesManager(resolvedDataDir)
 	auditMgr := audit.NewAuditManager(300)
 	transferMgr := transfer.NewManager(resolvedDataDir, transfer.NewSSHFetcher(pool), localPrefs, auditMgr)
+	det := detector.NewDetector(pool)
+	var vault *config.Vault
+	if cfgMgr != nil {
+		vault = cfgMgr.Vault()
+	}
+	jkStore, _ := jenkins.NewStore(filepath.Join(resolvedDataDir, "jenkins_instances.json"), vault)
 
 	return &ServerApp{
-		Mode:        mode,
-		Config:      cfgMgr,
-		Pool:        pool,
-		Collector:   collector.NewCollector(pool),
-		Docker:      docker.NewDockerManager(pool),
-		Backup:      backup.NewBackupManager(pool),
-		Storage:     storage.NewAttachmentManager(pool),
-		Audit:       auditMgr,
-		Terminal:    terminal.NewTerminalHandler(pool),
-		Detector:    detector.NewDetector(pool),
-		Updater:     updaterMgr,
-		LocalFS:     localPrefs,
-		PickedFiles: localfs.NewPickedFileStore(),
-		Transfers:   transferMgr,
+		Mode:          mode,
+		Config:        cfgMgr,
+		Pool:          pool,
+		Collector:     collector.NewCollector(pool),
+		Docker:        docker.NewDockerManager(pool),
+		Backup:        backup.NewBackupManager(pool),
+		Storage:       storage.NewAttachmentManager(pool),
+		Audit:         auditMgr,
+		Terminal:      terminal.NewTerminalHandler(pool),
+		Detector:      det,
+		Updater:       updaterMgr,
+		LocalFS:       localPrefs,
+		PickedFiles:   localfs.NewPickedFileStore(),
+		Transfers:     transferMgr,
+		JenkinsStore:  jkStore,
+		JenkinsClient: jenkins.NewClient(),
+		AppStore:      appstore.NewManager(pool, det, auditMgr),
 	}
 }
 
@@ -2501,6 +2516,9 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
 			c.JSON(http.StatusOK, gin.H{"data": app.Audit.List(limit)})
 		})
+
+		// 8. Jenkins CI/CD 构建管理与服务器应用商店（强制双重确认安装）
+		registerJenkinsAndAppStoreRoutes(api, app)
 	}
 
 	return r

@@ -54,6 +54,8 @@ func (d *Detector) ListServiceLogs(cfg config.ServerConfig, serviceType string) 
 		cmd = `find /var/log/postgresql /www/server/pgsql /var/log -maxdepth 3 -type f \( -name "*postgres*.log" -o -name "*pg*.log" \) 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	case "mongodb":
 		cmd = `find /var/log/mongodb /www/server/mongodb/log -maxdepth 2 -type f -name "*.log" 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
+	case "jenkins":
+		cmd = `find /var/log/jenkins /var/lib/jenkins/logs /opt/jenkins /data/jenkins /www/wwwlogs /var/log -maxdepth 3 -type f \( -name "*jenkins*.log" -o -name "*.log" \) 2>/dev/null | head -n 80 | while IFS= read -r f; do LC_ALL=C ls -lh -- "$f" 2>/dev/null || true; done`
 	default:
 		// 通用清理安全字符
 		cleanType := strings.Map(func(r rune) rune {

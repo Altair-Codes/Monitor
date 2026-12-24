@@ -54,6 +54,10 @@
         <el-button class="apple-btn" :icon="Document" @click="showAuditDrawer = true">
           审计日志
         </el-button>
+        <el-button class="apple-btn" @click="router.push('/jenkins')">
+          <AppIcon name="jenkins" :size="14" style="margin-right: 4px;" />
+          Jenkins
+        </el-button>
         <el-button class="apple-btn" :icon="Refresh" :loading="refreshing" @click="refreshAll">
           刷新
         </el-button>
