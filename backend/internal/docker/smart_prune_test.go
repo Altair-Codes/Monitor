@@ -299,3 +299,36 @@ Error response from daemon: No such image: sha256:222
 		t.Fatalf("expected both succeeded (second auto-cleaned by first tag removal), got %+v", parsed)
 	}
 }
+
+func TestBuildSmartPrunePlan_SameTagOverwriteDanglingRollback(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 24, 15, 45, 0, 0, loc)
+
+	// 模拟同 Tag 被覆盖场景：最新 v20261224-sqprd 正在运行；紧邻 10 天前的上一构建已变为 <none>；
+	// 20 天前存在更早的具名 Tag v20261222-sqprd -> 应优先保护 10 天前的紧邻 <none> 构建，而非跳过它去保护 20 天前的旧 Tag。
+	images := []ImageInfo{
+		makeTestImage("7dcb", "abcsys.cn/roc/ui/roc-ui-compose", "v20261224-sqprd", "2026-12-24 15:28:00 +0800 CST", "5.92GB"),
+		makeTestImage("cb1b", "abcsys.cn/roc/ui/roc-ui-compose", "<none>", "2026-12-14 12:35:00 +0800 CST", "5.92GB"),
+		makeTestImage("7c95", "abcsys.cn/roc/ui/roc-ui-compose", "v20261222-sqprd", "2026-12-04 17:28:00 +0800 CST", "5.92GB"),
+	}
+	used := map[string][]string{
+		fullTestID("7dcb"): {"roc-ui-compose (running)"},
+	}
+
+	plan, err := buildSmartPrunePlan(images, used, now, SmartPruneOptions{RetentionDays: 7})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if plan.DeleteCount != 1 || plan.ToDelete[0].DeleteRef != "abcsys.cn/roc/ui/roc-ui-compose:v20261222-sqprd" {
+		t.Fatalf("expected only v20261222-sqprd deleted, got %+v", plan.ToDelete)
+	}
+
+	keptByID := make(map[string]SmartPruneImageItem)
+	for _, k := range plan.ToKeep {
+		keptByID[k.FullID] = k
+	}
+	if got := keptByID[fullTestID("cb1b")]; got.Reason != KeepReasonRollback || !got.IsRollback {
+		t.Fatalf("expected 10d-old adjacent <none> build protected as rollback, got %+v", got)
+	}
+}

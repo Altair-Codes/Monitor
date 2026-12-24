@@ -99,6 +99,7 @@ export interface ImageItem {
   createdSince: string
   createdAt: string
   size: string
+  usedBy?: string[]
 }
 
 export interface BackupFile {

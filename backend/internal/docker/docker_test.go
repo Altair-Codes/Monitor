@@ -116,3 +116,45 @@ func TestParseImageUsersOutput(t *testing.T) {
 		t.Fatalf("expected 0 containers for unused image, got %v", got)
 	}
 }
+
+func TestParseListImagesOutputWithUsedBy(t *testing.T) {
+	newID := "sha256:7dcb370d9a5a" + strings.Repeat("1", 52)
+	oldID := "sha256:cb1b71034baa" + strings.Repeat("2", 52)
+	sharedID := "sha256:a1b2c3d4e5f6" + strings.Repeat("3", 52)
+
+	// 1. 多容器去重排序 + 同 Tag 被覆盖后容器运行旧 <none> 镜像的精确归属
+	raw := `===IMAGES===
+{"ID":"` + newID + `","Repository":"abcsys.cn/roc/ui/roc-ui-compose","Tag":"v20261224-sqprd","CreatedSince":"15 minutes ago","CreatedAt":"2026-12-24 15:28:00 +0800 CST","Size":"5.92GB"}
+{"ID":"` + oldID + `","Repository":"abcsys.cn/roc/ui/roc-ui-compose","Tag":"<none>","CreatedSince":"3 hours ago","CreatedAt":"2026-12-24 12:35:00 +0800 CST","Size":"5.92GB"}
+{"ID":"` + sharedID + `","Repository":"nginx","Tag":"stable","CreatedSince":"2 days ago","CreatedAt":"2026-12-22 10:00:00 +0800 CST","Size":"142MB"}
+===CONTAINERS===
+/roc-ui-compose|` + oldID + `
+/nginx-b|` + sharedID + `
+/nginx-a|` + sharedID + `
+/nginx-a|` + sharedID + `
+`
+	images := parseListImagesOutput(raw)
+	if len(images) != 3 {
+		t.Fatalf("expected 3 images, got %d", len(images))
+	}
+
+	if images[0].ID != "7dcb370d9a5a" || images[0].UsedBy == nil || len(images[0].UsedBy) != 0 {
+		t.Fatalf("new overwritten tag should have 12-char ID and empty non-nil UsedBy, got %+v", images[0])
+	}
+	if images[1].ID != "cb1b71034baa" || len(images[1].UsedBy) != 1 || images[1].UsedBy[0] != "roc-ui-compose" {
+		t.Fatalf("old <none> image should match roc-ui-compose by sha256, got %+v", images[1])
+	}
+	if images[2].ID != "a1b2c3d4e5f6" || len(images[2].UsedBy) != 2 || images[2].UsedBy[0] != "nginx-a" || images[2].UsedBy[1] != "nginx-b" {
+		t.Fatalf("shared image should have deduplicated sorted UsedBy [nginx-a nginx-b], got %+v", images[2])
+	}
+
+	// 2. 0 容器主机应返回非 nil 空切片 []string{}
+	emptyRaw := `===IMAGES===
+{"ID":"` + newID + `","Repository":"app/demo","Tag":"latest","CreatedSince":"1 hour ago","CreatedAt":"2026-12-24 14:00:00 +0800 CST","Size":"50MB"}
+===CONTAINERS===
+`
+	emptyImages := parseListImagesOutput(emptyRaw)
+	if len(emptyImages) != 1 || emptyImages[0].UsedBy == nil || len(emptyImages[0].UsedBy) != 0 {
+		t.Fatalf("expected empty non-nil UsedBy for zero-container host, got %+v", emptyImages)
+	}
+}

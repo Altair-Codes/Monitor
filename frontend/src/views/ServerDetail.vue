@@ -754,7 +754,7 @@
               <el-button size="small" type="danger" plain @click="triggerPruneImages">
                 清理悬空镜像
               </el-button>
-              <el-button size="small" class="apple-btn" :icon="Refresh" :loading="imagesLoading" @click="fetchImages(true)">
+              <el-button size="small" class="apple-btn" :icon="Refresh" :loading="imagesLoading" @click="refreshImagesAndContainers(true)">
                 刷新镜像
               </el-button>
             </div>
@@ -2383,6 +2383,11 @@ const imageContainersMap = computed(() => {
   const map = new Map<string, string[]>()
   for (const img of images.value) {
     const key = getImageKey(img)
+    // 优先采用后端按真实 sha256 镜像 ID 关联的容器列表，避免同 Tag 覆盖或未加载容器列表时误判
+    if (Array.isArray(img.usedBy)) {
+      map.set(key, Array.from(new Set(img.usedBy.filter(Boolean))))
+      continue
+    }
     const imgId = (img.id || '').replace(/^sha256:/, '').toLowerCase()
     const fullRef = img.tag && img.tag !== '<none>' ? `${img.repository}:${img.tag}` : img.repository
     const matched: string[] = []
@@ -2411,7 +2416,7 @@ export interface ImageLineageTag {
   label: string
 }
 
-// 按镜像仓库分组分析新旧时间线，自动标记「当前运行」与「上一版本 · 推荐回滚」
+// 按镜像仓库分组分析真实构建时间线：将紧邻当前运行版本的第 1 个更早未使用构建（含同 Tag 被覆盖的 <none>）标为「上一版本 · 推荐回滚」
 const imageLineageMap = computed(() => {
   const map = new Map<string, ImageLineageTag>()
   const byRepo = new Map<string, ImageItem[]>()
@@ -2426,10 +2431,13 @@ const imageLineageMap = computed(() => {
   for (const [, list] of byRepo.entries()) {
     const sorted = [...list].sort((a, b) => parseDockerTimestamp(b.createdAt) - parseDockerTimestamp(a.createdAt))
     const currentIndices: number[] = []
+    const runningIds = new Set<string>()
     sorted.forEach((img, idx) => {
       if (isImageInUse(img)) {
         map.set(getImageKey(img), { kind: 'current', label: '当前运行' })
         currentIndices.push(idx)
+        const normId = (img.id || '').replace(/^sha256:/, '').toLowerCase()
+        if (normId) runningIds.add(normId)
       }
     })
 
@@ -2438,26 +2446,22 @@ const imageLineageMap = computed(() => {
     const earliestCurrentIdx = currentIndices[currentIndices.length - 1]
     const latestCurrentIdx = currentIndices[0]
 
-    // 标出比当前运行更新的未启用新包
+    // 标出比当前运行更新且不同 ID 的未启用新包
     for (let i = 0; i < latestCurrentIdx; i++) {
       const candidate = sorted[i]
-      if (!isImageInUse(candidate) && candidate.tag && candidate.tag !== '<none>') {
+      const normId = (candidate.id || '').replace(/^sha256:/, '').toLowerCase()
+      if (!isImageInUse(candidate) && !(normId && runningIds.has(normId))) {
         map.set(getImageKey(candidate), { kind: 'newer', label: '最新构建' })
       }
     }
 
-    // 在当前运行之后的更早镜像中，标记第一个有效 Tag 为「上一版本 · 推荐回滚」
-    let foundRecommended = false
+    // 严格按时间线取紧邻当前运行版本的第 1 个更早未使用构建（无论具名 Tag 还是 <none>）作为推荐回滚版本
     for (let i = earliestCurrentIdx + 1; i < sorted.length; i++) {
       const candidate = sorted[i]
-      if (isImageInUse(candidate)) continue
-      if (candidate.tag && candidate.tag !== '<none>') {
-        map.set(getImageKey(candidate), { kind: 'recommended', label: '上一版本 · 推荐回滚' })
-        foundRecommended = true
-        break
-      } else if (!foundRecommended && !map.has(getImageKey(candidate))) {
-        map.set(getImageKey(candidate), { kind: 'prev-dangling', label: '最近历史构建' })
-      }
+      const normId = (candidate.id || '').replace(/^sha256:/, '').toLowerCase()
+      if (isImageInUse(candidate) || (normId && runningIds.has(normId))) continue
+      map.set(getImageKey(candidate), { kind: 'recommended', label: '上一版本 · 推荐回滚' })
+      break
     }
   }
 
@@ -2475,9 +2479,17 @@ const getRollbackTargetsForImage = (img: ImageItem): ContainerItem[] => {
   if (isImageInUse(img) || !img.repository || img.repository === '<none>') {
     return []
   }
+  const repoRunningNames = new Set<string>()
+  for (const other of images.value) {
+    if (other.repository !== img.repository) continue
+    const names = imageContainersMap.value.get(getImageKey(other)) || []
+    for (const n of names) {
+      repoRunningNames.add(n)
+    }
+  }
   return containers.value.filter(c => {
     const { repo } = parseImageRef(c.image)
-    return repo === img.repository
+    return repo === img.repository || repoRunningNames.has(c.names)
   })
 }
 
@@ -2706,14 +2718,19 @@ const fetchImages = async (force = false) => {
   }
 }
 
+const refreshImagesAndContainers = async (force = false) => {
+  if (!isDockerInstalled.value || isUnmounted) return
+  const tasks: Array<Promise<any>> = [fetchImages(force)]
+  if (!isFetchingContainers) {
+    tasks.push(fetchContainers(false, force))
+  }
+  await Promise.all(tasks)
+}
+
 const syncServerImagesForQuery = async (force = false) => {
   if (!isDockerInstalled.value || isUnmounted) return
   if (!force && Date.now() - lastImagesFetchedAt < 3000) return
-  const tasks: Array<Promise<any>> = [fetchImages()]
-  if (!isFetchingContainers) {
-    tasks.push(fetchContainers(false))
-  }
-  await Promise.all(tasks)
+  await refreshImagesAndContainers(false)
 }
 
 watch(imageSearch, (val) => {
@@ -2887,7 +2904,7 @@ const refreshAllData = async () => {
   } else if (activeTab.value === 'middlewares') {
     await fetchMiddlewares(true)
   } else if (activeTab.value === 'images') {
-    await fetchImages(true)
+    await refreshImagesAndContainers(true)
   } else if (activeTab.value === 'compose') {
     await fetchComposeStacks()
   } else if (activeTab.value === 'volumes') {
@@ -3543,8 +3560,13 @@ watch(activeTab, (tab) => {
     fetchMiddlewares()
   } else if (tab === 'jenkins' && middlewares.value.length === 0) {
     fetchMiddlewares()
-  } else if (tab === 'images' && isDockerInstalled.value && images.value.length === 0) {
-    fetchImages()
+  } else if (tab === 'images' && isDockerInstalled.value) {
+    if (images.value.length === 0) {
+      fetchImages()
+    }
+    if (containers.value.length === 0 && !isFetchingContainers) {
+      fetchContainers(false)
+    }
   } else if (tab === 'compose' && composeStacks.value.length === 0 && isDockerInstalled.value) {
     fetchComposeStacks()
   } else if (tab === 'volumes' && volumes.value.length === 0 && isDockerInstalled.value) {
@@ -3567,7 +3589,7 @@ onMounted(async () => {
   // 按需懒加载：仅初始化当前激活标签页所需数据，避免进入瞬间并发轰炸目标服务器
   if (!isUnmounted) {
     if (activeTab.value === 'containers') await fetchContainers(false)
-    if (activeTab.value === 'images') fetchImages()
+    if (activeTab.value === 'images') await refreshImagesAndContainers(false)
     if (activeTab.value === 'compose') fetchComposeStacks()
     if (activeTab.value === 'volumes') fetchVolumes()
     if (activeTab.value === 'networks') fetchNetworks()

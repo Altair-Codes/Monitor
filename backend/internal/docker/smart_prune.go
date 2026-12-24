@@ -544,58 +544,30 @@ func buildSmartPrunePlan(images []ImageInfo, usedByFullID map[string][]string, n
 		if len(inUseIndices) > 0 {
 			foundOlderCandidate := false
 			for _, curIdx := range inUseIndices {
-				fallbackDanglingIdx := -1
-				matchedTagged := false
 				for j := curIdx + 1; j < len(builds); j++ {
 					cand := builds[j]
 					if cand.InUse {
 						// 前方已遇到更早的运行中版本，无需继续向下找
 						break
 					}
-					if cand.HasValidTag {
-						markProtected(cand.FullID, KeepReasonRollback)
-						rollbackFullIDs[cand.FullID] = true
-						foundOlderCandidate = true
-						matchedTagged = true
-						break
-					}
-					if fallbackDanglingIdx == -1 {
-						fallbackDanglingIdx = j
-					}
-				}
-				if !matchedTagged && fallbackDanglingIdx != -1 {
-					cand := builds[fallbackDanglingIdx]
+					// 按真实时间线取紧邻的第 1 个更早未使用构建（不跳过同 Tag 被覆盖形成的 <none> 镜像）
 					markProtected(cand.FullID, KeepReasonRollback)
 					rollbackFullIDs[cand.FullID] = true
 					foundOlderCandidate = true
+					break
 				}
 			}
 
 			// 若容器正运行该仓库最老的版本且上方存在更新的未使用构建，则保留最新 1 个未使用构建作为可切换版本
 			if !foundOlderCandidate {
-				latestIdx := -1
-				fallbackIdx := -1
 				for j := 0; j < inUseIndices[0]; j++ {
 					cand := builds[j]
 					if cand.InUse {
 						continue
 					}
-					if cand.HasValidTag {
-						latestIdx = j
-						break
-					}
-					if fallbackIdx == -1 {
-						fallbackIdx = j
-					}
-				}
-				chosen := latestIdx
-				if chosen == -1 {
-					chosen = fallbackIdx
-				}
-				if chosen != -1 {
-					cand := builds[chosen]
 					markProtected(cand.FullID, KeepReasonRollback)
 					rollbackFullIDs[cand.FullID] = true
+					break
 				}
 			}
 		} else if keepUnusedRepoLatest && len(builds) > 0 {

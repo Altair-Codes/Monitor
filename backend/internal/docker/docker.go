@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,12 +57,13 @@ type RawContainer struct {
 }
 
 type ImageInfo struct {
-	ID           string `json:"id"`
-	Repository   string `json:"repository"`
-	Tag          string `json:"tag"`
-	CreatedSince string `json:"createdSince"`
-	CreatedAt    string `json:"createdAt"`
-	Size         string `json:"size"`
+	ID           string   `json:"id"`
+	Repository   string   `json:"repository"`
+	Tag          string   `json:"tag"`
+	CreatedSince string   `json:"createdSince"`
+	CreatedAt    string   `json:"createdAt"`
+	Size         string   `json:"size"`
+	UsedBy       []string `json:"usedBy"`
 }
 
 type RawImage struct {
@@ -310,43 +312,105 @@ func (dm *DockerManager) ListImagesWithOptions(cfg config.ServerConfig, force bo
 	return list, nil
 }
 
+func parseListImagesOutput(out string) []ImageInfo {
+	type parsedRow struct {
+		info   ImageInfo
+		fullID string
+	}
+	rows := make([]parsedRow, 0)
+	usedMap := make(map[string]map[string]struct{})
+	section := ""
+	hasContainersSection := false
+
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if line == "===IMAGES===" {
+			section = "images"
+			continue
+		}
+		if line == "===CONTAINERS===" {
+			section = "containers"
+			hasContainersSection = true
+			continue
+		}
+
+		if (section == "" || section == "images") && strings.HasPrefix(line, "{") {
+			var raw RawImage
+			if err := json.Unmarshal([]byte(line), &raw); err == nil {
+				fullID, shortID := normalizeImageID(raw.ID)
+				if shortID == "" {
+					shortID = strings.TrimSpace(raw.ID)
+				}
+				rows = append(rows, parsedRow{
+					info: ImageInfo{
+						ID:           shortID,
+						Repository:   raw.Repository,
+						Tag:          raw.Tag,
+						CreatedSince: raw.CreatedSince,
+						CreatedAt:    raw.CreatedAt,
+						Size:         raw.Size,
+					},
+					fullID: fullID,
+				})
+			}
+		} else if section == "containers" {
+			parts := strings.SplitN(line, "|", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			cName := strings.TrimPrefix(strings.TrimSpace(parts[0]), "/")
+			fullImgID, _ := normalizeImageID(parts[1])
+			if cName == "" || fullImgID == "" {
+				continue
+			}
+			if usedMap[fullImgID] == nil {
+				usedMap[fullImgID] = make(map[string]struct{})
+			}
+			usedMap[fullImgID][cName] = struct{}{}
+		}
+	}
+
+	images := make([]ImageInfo, len(rows))
+	for i, r := range rows {
+		img := r.info
+		if hasContainersSection {
+			users := make([]string, 0)
+			if set, ok := usedMap[r.fullID]; ok && len(set) > 0 {
+				users = make([]string, 0, len(set))
+				for name := range set {
+					users = append(users, name)
+				}
+				sort.Strings(users)
+			}
+			img.UsedBy = users
+		}
+		images[i] = img
+	}
+	return images
+}
+
 func (dm *DockerManager) listImagesUncached(cfg config.ServerConfig) ([]ImageInfo, error) {
-	cmd := "docker images --format '{{json .}}'"
-	out, err := dm.pool.RunCommand(cfg, cmd, 25*time.Second)
+	cmd := `command -v docker >/dev/null 2>&1 || exit 127
+echo "===IMAGES==="
+docker images --no-trunc --format '{{json .}}' 2>/dev/null || docker images --no-trunc --format '{"ID":"{{.ID}}","Repository":"{{.Repository}}","Tag":"{{.Tag}}","CreatedSince":"{{.CreatedSince}}","CreatedAt":"{{.CreatedAt}}","Size":"{{.Size}}"}'
+echo "===CONTAINERS==="
+CIDS=$(docker ps -aq --no-trunc 2>/dev/null)
+if [ -n "$CIDS" ]; then
+  printf '%s\n' "$CIDS" | xargs docker inspect --format '{{.Name}}|{{.Image}}' 2>/dev/null || true
+fi`
+	out, err := dm.pool.RunCommand(cfg, cmd, 30*time.Second)
 	if err != nil {
 		if isDockerNotInstalledError(err) {
 			return nil, ErrDockerNotInstalled
 		}
-		fallbackCmd := `docker images --format '{"ID":"{{.ID}}","Repository":"{{.Repository}}","Tag":"{{.Tag}}","CreatedSince":"{{.CreatedSince}}","CreatedAt":"{{.CreatedAt}}","Size":"{{.Size}}"}'`
-		out, err = dm.pool.RunCommand(cfg, fallbackCmd, 25*time.Second)
-		if err != nil {
-			if isDockerNotInstalledError(err) {
-				return nil, ErrDockerNotInstalled
-			}
-			return nil, fmt.Errorf("执行 docker images 失败: %w", err)
-		}
+		return nil, fmt.Errorf("执行 docker images 失败: %w", err)
 	}
-
-	images := make([]ImageInfo, 0)
-	scanner := bufio.NewScanner(strings.NewReader(out))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var raw RawImage
-		if err := json.Unmarshal([]byte(line), &raw); err == nil {
-			images = append(images, ImageInfo{
-				ID:           raw.ID,
-				Repository:   raw.Repository,
-				Tag:          raw.Tag,
-				CreatedSince: raw.CreatedSince,
-				CreatedAt:    raw.CreatedAt,
-				Size:         raw.Size,
-			})
-		}
-	}
-	return images, nil
+	return parseListImagesOutput(out), nil
 }
 
 func parseImageUsersOutput(out string) []string {
