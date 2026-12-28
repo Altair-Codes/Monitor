@@ -18,7 +18,8 @@
           allow-create
           default-first-option
           clearable
-          placeholder="选择或直接输入分组名（如：生产环境、核心服务），同组主机自动归类"
+          no-data-text="暂无已有分组，直接输入并回车创建"
+          placeholder="输入或选择自定义分组名，同组主机自动归类"
           style="width: 100%;"
         >
           <el-option
@@ -38,7 +39,8 @@
           allow-create
           default-first-option
           clearable
-          placeholder="可选添加业务或角色标签（如：核心、数据库、Nginx）"
+          no-data-text="暂无已有标签，直接输入并回车创建"
+          placeholder="可选，输入自定义标签并回车添加"
           style="width: 100%;"
         >
           <el-option
@@ -247,7 +249,7 @@ const newAttachmentPath = ref('')
 const testResult = ref<{ success: boolean, latency?: string, error?: string } | null>(null)
 
 const groupSuggestions = computed(() => {
-  const set = new Set<string>(['生产环境', '测试环境', '预发布环境', '基础设施', '核心服务'])
+  const set = new Set<string>()
   for (const s of serverStore.servers) {
     if (s.group?.trim()) set.add(s.group.trim())
   }
@@ -255,7 +257,7 @@ const groupSuggestions = computed(() => {
 })
 
 const tagSuggestions = computed(() => {
-  const set = new Set<string>(['核心', '数据库', '应用', '中间件', '网关'])
+  const set = new Set<string>()
   for (const s of serverStore.servers) {
     for (const t of s.tags || []) {
       if (t.trim()) set.add(t.trim())

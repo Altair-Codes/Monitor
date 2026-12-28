@@ -216,6 +216,34 @@ func (s *Store) sortedListUnlocked() []JenkinsInstance {
 	return list
 }
 
+func extractURLHostname(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Hostname()))
+}
+
+// BelongsToServer 判断 Jenkins 实例是否归属于指定受控主机：
+// - serverID 为空表示全局视图，返回全部实例；
+// - 实例已显式绑定 ServerID 时，严格仅当 ServerID 一致才匹配，绝不跨主机串载；
+// - 实例未绑定 ServerID 时，仅当 URL 主机名与目标服务器 Host 精确一致才归属该主机。
+func BelongsToServer(inst SafeJenkinsInstance, serverID, serverHost string) bool {
+	sid := strings.TrimSpace(serverID)
+	if sid == "" {
+		return true
+	}
+	boundID := strings.TrimSpace(inst.ServerID)
+	if boundID != "" {
+		return boundID == sid
+	}
+	host := strings.ToLower(strings.TrimSpace(serverHost))
+	if host == "" {
+		return false
+	}
+	return extractURLHostname(inst.URL) == host
+}
+
 func (s *Store) ListSafe() []SafeJenkinsInstance {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -225,6 +253,20 @@ func (s *Store) ListSafe() []SafeJenkinsInstance {
 		out[i] = item.ToSafe()
 	}
 	return out
+}
+
+func (s *Store) ListSafeForServer(serverID, serverHost string) []SafeJenkinsInstance {
+	all := s.ListSafe()
+	if strings.TrimSpace(serverID) == "" {
+		return all
+	}
+	filtered := make([]SafeJenkinsInstance, 0, len(all))
+	for _, item := range all {
+		if BelongsToServer(item, serverID, serverHost) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
 }
 
 func (s *Store) Get(id string) (JenkinsInstance, bool) {

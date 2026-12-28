@@ -21,6 +21,17 @@ func registerJenkinsAndAppStoreRoutes(api *gin.RouterGroup, app *ServerApp) {
 				c.JSON(http.StatusOK, gin.H{"data": []jenkins.SafeJenkinsInstance{}})
 				return
 			}
+			serverID := strings.TrimSpace(c.Query("serverId"))
+			if serverID != "" {
+				serverHost := ""
+				if app.Config != nil {
+					if cfg, ok := app.Config.Get(serverID); ok {
+						serverHost = cfg.Host
+					}
+				}
+				c.JSON(http.StatusOK, gin.H{"data": app.JenkinsStore.ListSafeForServer(serverID, serverHost)})
+				return
+			}
 			c.JSON(http.StatusOK, gin.H{"data": app.JenkinsStore.ListSafe()})
 		})
 

@@ -74,6 +74,70 @@ func TestStoreEncryptsCredentialsAtRest(t *testing.T) {
 	}
 }
 
+func TestListSafeForServerIsolation(t *testing.T) {
+	dir := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	vault, err := config.NewVaultWithKey(key)
+	if err != nil {
+		t.Fatalf("NewVaultWithKey: %v", err)
+	}
+	store, err := NewStore(filepath.Join(dir, "jenkins_instances.json"), vault)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	if _, err := store.Upsert(JenkinsInstance{
+		Name:     "Server A Jenkins",
+		URL:      "http://172.18.154.177:8080",
+		Username: "admin",
+		APIToken: "tok-a",
+		ServerID: "srv-a",
+	}); err != nil {
+		t.Fatalf("Upsert A: %v", err)
+	}
+	if _, err := store.Upsert(JenkinsInstance{
+		Name:     "Unbound Matching Host",
+		URL:      "http://49.234.184.237:8080",
+		Username: "admin",
+		APIToken: "tok-b",
+		ServerID: "",
+	}); err != nil {
+		t.Fatalf("Upsert B: %v", err)
+	}
+	if _, err := store.Upsert(JenkinsInstance{
+		Name:     "Standalone CI",
+		URL:      "https://ci.example.com",
+		Username: "admin",
+		APIToken: "tok-c",
+		ServerID: "",
+	}); err != nil {
+		t.Fatalf("Upsert C: %v", err)
+	}
+
+	// 全局模式返回全部 3 个实例
+	if all := store.ListSafeForServer("", ""); len(all) != 3 {
+		t.Fatalf("expected 3 global instances, got %d", len(all))
+	}
+
+	// srv-a 仅看到绑定到 srv-a 的实例，不包含未绑定或其它主机实例
+	listA := store.ListSafeForServer("srv-a", "172.18.154.177")
+	if len(listA) != 1 || listA[0].Name != "Server A Jenkins" {
+		t.Fatalf("expected only Server A Jenkins for srv-a, got %+v", listA)
+	}
+
+	// srv-b 仅看到 URL 主机名精确匹配的未绑定实例，不会串载 srv-a
+	listB := store.ListSafeForServer("srv-b", "49.234.184.237")
+	if len(listB) != 1 || listB[0].Name != "Unbound Matching Host" {
+		t.Fatalf("expected only Unbound Matching Host for srv-b, got %+v", listB)
+	}
+
+	// 无 Jenkins 的主机 srv-empty 返回空列表，绝不回退展示其它主机 Jenkins
+	listEmpty := store.ListSafeForServer("srv-empty", "10.0.0.99")
+	if len(listEmpty) != 0 {
+		t.Fatalf("expected 0 instances for srv-empty, got %+v", listEmpty)
+	}
+}
+
 func TestClientOverviewCrumbBuildStopConsole(t *testing.T) {
 	var triggeredWithParam atomic.Bool
 	var stoppedBuild atomic.Bool

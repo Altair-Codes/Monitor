@@ -1620,6 +1620,7 @@
             :server-name="currentServer.name"
             :server-host="currentServer.host"
             :detected-jenkins="detectedJenkinsService"
+            :detecting-jenkins="middlewaresLoading"
             @open-app-store-install-jenkins="openAppStoreInstallJenkins"
           />
         </section>

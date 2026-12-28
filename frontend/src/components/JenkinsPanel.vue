@@ -1,52 +1,7 @@
 <template>
   <section class="jenkins-panel">
-    <!-- 单机上下文智能引导条 -->
-    <div
-      v-if="serverId && detectedJenkins && !hasBoundServerInstance"
-      class="guide-banner detected"
-    >
-      <div class="guide-left">
-        <AppIcon name="jenkins" :size="16" class="guide-icon ok" />
-        <div class="guide-text">
-          <strong>检测到本机运行着 Jenkins 服务</strong>
-          <span>
-            部署方式：{{ detectedJenkins.deployMode === 'docker' ? 'Docker 容器' : '宿主机进程' }}
-            · 监听端口：{{ detectedJenkins.port }}
-            <template v-if="detectedJenkins.version"> · 版本：{{ detectedJenkins.version }}</template>
-          </span>
-        </div>
-      </div>
-      <div class="guide-actions">
-        <el-button size="small" type="primary" class="apple-btn primary-btn" @click="quickBindDetectedJenkins">
-          一键绑定此主机 Jenkins
-        </el-button>
-      </div>
-    </div>
-
-    <div
-      v-else-if="serverId && !detectedJenkins && !hasBoundServerInstance"
-      class="guide-banner missing"
-    >
-      <div class="guide-left">
-        <AppIcon name="info" :size="16" class="guide-icon warn" />
-        <div class="guide-text">
-          <strong>当前主机暂未检测到 Jenkins 服务</strong>
-          <span>你可以直接前往应用商店通过双重确认一键安装 Jenkins LTS，或绑定其他构建机上的已有 Jenkins 实例。</span>
-        </div>
-      </div>
-      <div class="guide-actions">
-        <el-button size="small" type="primary" class="apple-btn primary-btn" @click="emit('openAppStoreInstallJenkins')">
-          <AppIcon name="store" :size="13" style="margin-right: 4px;" />
-          前往应用商店一键安装 Jenkins
-        </el-button>
-        <el-button size="small" class="apple-btn" @click="openCreateInstance()">
-          绑定已有 Jenkins
-        </el-button>
-      </div>
-    </div>
-
-    <!-- 顶栏工具区 -->
-    <div class="jk-header">
+    <!-- 顶栏工具区（全局模式常驻；单机模式仅在已绑定本机实例时显示，避免无 Jenkins 主机出现空白下拉条） -->
+    <div v-if="!serverId || instances.length > 0" class="jk-header">
       <div class="jk-header-left">
         <div class="instance-selector-wrap">
           <span class="field-mini-label">Jenkins 实例</span>
@@ -127,25 +82,79 @@
 
     <!-- 无实例空状态 -->
     <div v-if="instances.length === 0 && !instancesLoading" class="empty-stage-card">
-      <div class="empty-icon">
-        <AppIcon name="jenkins" :size="28" />
-      </div>
-      <h2 class="empty-title">尚未绑定 Jenkins 实例</h2>
-      <p class="empty-desc">
-        填写 Jenkins 服务地址、用户名与 API Token（本地 AES-256-GCM 加密存储），即可查看视图分栏、构建队列、执行进度并触发/中止构建。
-      </p>
-      <div class="empty-btns">
-        <el-button type="primary" class="apple-btn primary-btn" @click="openCreateInstance()">
-          立即绑定 Jenkins 实例
-        </el-button>
-        <el-button
-          v-if="serverId"
-          class="apple-btn"
-          @click="emit('openAppStoreInstallJenkins')"
-        >
-          前往应用商店一键安装
-        </el-button>
-      </div>
+      <!-- 单机模式：正在探测本机中间件 -->
+      <template v-if="serverId && detectingJenkins && !detectedJenkins">
+        <div class="empty-icon">
+          <AppIcon name="jenkins" :size="28" />
+        </div>
+        <h2 class="empty-title">正在检测当前服务器是否运行 Jenkins 服务...</h2>
+        <p class="empty-desc">
+          正在通过 SSH 嗅探本机容器与监听端口，请稍候。
+        </p>
+      </template>
+
+      <!-- 单机模式：本机已检测到 Jenkins，尚未绑定凭据 -->
+      <template v-else-if="serverId && detectedJenkins">
+        <div class="empty-icon detected-icon">
+          <AppIcon name="jenkins" :size="28" />
+        </div>
+        <div class="detected-meta-pill tabular-nums">
+          已检测到本机 Jenkins ·
+          {{ detectedJenkins.deployMode === 'docker' ? 'Docker 容器' : '宿主机进程' }}
+          · 端口 {{ detectedJenkins.port }}
+          <template v-if="detectedJenkins.version"> · v{{ detectedJenkins.version }}</template>
+        </div>
+        <h2 class="empty-title">绑定当前主机 Jenkins 后即可管理构建</h2>
+        <p class="empty-desc">
+          已自动识别本机 Jenkins 地址，补充用户名与 API Token（本地 AES-256-GCM 加密保存）即可在此查看视图分栏、构建队列、实时进度与控制台日志。
+        </p>
+        <div class="empty-btns">
+          <el-button type="primary" class="apple-btn primary-btn" @click="quickBindDetectedJenkins">
+            一键绑定本机 Jenkins
+          </el-button>
+        </div>
+      </template>
+
+      <!-- 单机模式：本机未安装/未检测到 Jenkins -->
+      <template v-else-if="serverId">
+        <div class="empty-icon">
+          <AppIcon name="jenkins" :size="28" />
+        </div>
+        <h2 class="empty-title">当前服务器未安装或未检测到 Jenkins 服务</h2>
+        <p class="empty-desc">
+          主机「{{ serverName || settingsStore.maskHost(serverHost || '') }}」当前未检测到运行中的 Jenkins。您可以前往应用商店通过双重确认在本机一键安装 Jenkins LTS；若本机自定义端口已运行 Jenkins，也可手动绑定本机地址。
+        </p>
+        <div class="empty-btns">
+          <el-button type="primary" class="apple-btn primary-btn" @click="emit('openAppStoreInstallJenkins')">
+            <AppIcon name="store" :size="14" style="margin-right: 5px;" />
+            前往应用商店一键安装 Jenkins
+          </el-button>
+          <el-button class="apple-btn" @click="openCreateInstance()">
+            手动绑定本机 Jenkins
+          </el-button>
+        </div>
+        <div v-if="otherServerInstancesCount > 0" class="other-center-hint">
+          <el-button size="small" link type="primary" @click="router.push('/jenkins')">
+            前往全局 Jenkins 中心（查看其他服务器已绑定的 {{ otherServerInstancesCount }} 个实例）→
+          </el-button>
+        </div>
+      </template>
+
+      <!-- 全局 Jenkins 中心：尚未绑定任何实例 -->
+      <template v-else>
+        <div class="empty-icon">
+          <AppIcon name="jenkins" :size="28" />
+        </div>
+        <h2 class="empty-title">尚未绑定 Jenkins 实例</h2>
+        <p class="empty-desc">
+          填写 Jenkins 服务地址、用户名与 API Token（本地 AES-256-GCM 加密存储），即可查看视图分栏、构建队列、执行进度并触发/中止构建。
+        </p>
+        <div class="empty-btns">
+          <el-button type="primary" class="apple-btn primary-btn" @click="openCreateInstance()">
+            立即绑定 Jenkins 实例
+          </el-button>
+        </div>
+      </template>
     </div>
 
     <!-- 主两栏工作台（对齐 Jenkins 原生视图） -->
@@ -449,7 +458,8 @@
         <el-form-item label="关联受控主机">
           <el-select
             v-model="instanceForm.serverId"
-            clearable
+            :clearable="!serverId"
+            :disabled="Boolean(serverId)"
             placeholder="可选：绑定到某台已接入的受控主机"
             style="width: 100%;"
           >
@@ -460,6 +470,9 @@
               :value="srv.id"
             />
           </el-select>
+          <div v-if="serverId" class="form-tip">
+            当前处于单机详情页，已锁定关联当前服务器；如需添加其他主机的 Jenkins，请前往大盘顶部「Jenkins」中心。
+          </div>
         </el-form-item>
         <el-form-item label="TLS 校验">
           <el-checkbox v-model="instanceForm.insecureSkipVerify">
@@ -627,6 +640,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import {
@@ -657,16 +671,18 @@ const props = defineProps<{
   serverHost?: string
   serverName?: string
   detectedJenkins?: MiddlewareItem | null
+  detectingJenkins?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'openAppStoreInstallJenkins'): void
 }>()
 
+const router = useRouter()
 const serverStore = useServerStore()
 const settingsStore = useSettingsStore()
 
-const instances = ref<JenkinsInstanceItem[]>([])
+const allInstances = ref<JenkinsInstanceItem[]>([])
 const instancesLoading = ref(false)
 const selectedInstanceId = ref('')
 
@@ -716,14 +732,38 @@ const autoScrollConsole = ref(true)
 const consolePreRef = ref<HTMLElement | null>(null)
 let consolePollTimer: number | null = null
 
+const extractUrlHostname = (rawUrl: string): string => {
+  try {
+    return new URL(rawUrl.trim()).hostname.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+const matchesCurrentServer = (inst: JenkinsInstanceItem): boolean => {
+  if (!props.serverId) return true
+  const boundId = (inst.serverId || '').trim()
+  if (boundId) {
+    return boundId === props.serverId
+  }
+  const host = (props.serverHost || '').trim().toLowerCase()
+  if (!host) return false
+  return extractUrlHostname(inst.url) === host
+}
+
+const instances = computed<JenkinsInstanceItem[]>(() => {
+  if (!props.serverId) return allInstances.value
+  return allInstances.value.filter(matchesCurrentServer)
+})
+
+const otherServerInstancesCount = computed(() => {
+  if (!props.serverId) return 0
+  return Math.max(0, allInstances.value.length - instances.value.length)
+})
+
 const currentInstance = computed(() =>
   instances.value.find((i) => i.id === selectedInstanceId.value) || null
 )
-
-const hasBoundServerInstance = computed(() => {
-  if (!props.serverId) return false
-  return instances.value.some((i) => i.serverId === props.serverId)
-})
 
 const normalizedViews = computed(() => {
   const raw = overview.value?.views || []
@@ -851,23 +891,25 @@ const loadInstances = async (preferServerId?: string) => {
       await serverStore.loadServers().catch(() => {})
     }
     const res = await getJenkinsInstances()
-    instances.value = res.data || []
+    allInstances.value = res.data || []
+    const scoped = instances.value
     const targetServer = preferServerId ?? props.serverId
-    if (instances.value.length > 0) {
+    if (scoped.length > 0) {
       const bound = targetServer
-        ? instances.value.find((i) => i.serverId === targetServer)
+        ? scoped.find((i) => i.serverId === targetServer)
         : null
-      const stillValid = instances.value.some((i) => i.id === selectedInstanceId.value)
-      if (bound) {
+      const stillValid = scoped.some((i) => i.id === selectedInstanceId.value)
+      if (bound && !stillValid) {
         selectedInstanceId.value = bound.id
       } else if (!stillValid) {
-        selectedInstanceId.value = instances.value[0].id
+        selectedInstanceId.value = scoped[0].id
       }
       await fetchOverview(false)
       setupAutoRefresh()
     } else {
       selectedInstanceId.value = ''
       overview.value = null
+      overviewError.value = ''
       clearAutoRefresh()
     }
   } catch (err: any) {
@@ -969,7 +1011,11 @@ const handleSaveInstance = async () => {
   }
   savingInstance.value = true
   try {
-    const res = await saveJenkinsInstance(instanceForm.value)
+    const payload: SaveJenkinsInstancePayload = {
+      ...instanceForm.value,
+      serverId: props.serverId ? props.serverId : (instanceForm.value.serverId || '')
+    }
+    const res = await saveJenkinsInstance(payload)
     ElMessage.success(res.message || '保存成功')
     instanceModalVisible.value = false
     selectedInstanceId.value = res.data.id
@@ -1198,8 +1244,12 @@ const copyConsoleText = async () => {
 }
 
 watch(
-  () => props.serverId,
-  (nextId) => {
+  () => [props.serverId, props.serverHost] as const,
+  ([nextId]) => {
+    selectedInstanceId.value = ''
+    overview.value = null
+    overviewError.value = ''
+    clearAutoRefresh()
     loadInstances(nextId)
   }
 )
@@ -1393,6 +1443,26 @@ defineExpose({
   justify-content: center;
   background: var(--accent-primary-soft);
   color: var(--accent-primary);
+}
+
+.empty-icon.detected-icon {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border: 1px solid var(--status-ok-border);
+}
+
+.detected-meta-pill {
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-ok);
+  background: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+}
+
+.other-center-hint {
+  margin-top: 4px;
 }
 
 .empty-title {
