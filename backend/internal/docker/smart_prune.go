@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,30 @@ type SmartPruneOptions struct {
 	KeepUnusedRepoLatest *bool    `json:"keepUnusedRepoLatest"`
 	TZOffsetMinutes      *int     `json:"tzOffsetMinutes"`
 	Targets              []string `json:"targets,omitempty"`
+	PruneBuildCache      bool     `json:"pruneBuildCache,omitempty"`
+}
+
+// DockerStorageSummary 宿主机 Docker 真实磁盘占用与数据分区概览（源自 docker system df 与 docker info）
+type DockerStorageSummary struct {
+	RootDir                    string  `json:"rootDir,omitempty"`
+	MountPoint                 string  `json:"mountPoint,omitempty"`
+	MountTotalBytes            int64   `json:"mountTotalBytes,omitempty"`
+	MountUsedBytes             int64   `json:"mountUsedBytes,omitempty"`
+	MountAvailBytes            int64   `json:"mountAvailBytes,omitempty"`
+	MountUsagePercent          float64 `json:"mountUsagePercent,omitempty"`
+	ImagesTotalCount           int     `json:"imagesTotalCount,omitempty"`
+	ImagesActiveCount          int     `json:"imagesActiveCount,omitempty"`
+	ImagesSizeBytes            int64   `json:"imagesSizeBytes,omitempty"`
+	ImagesSize                 string  `json:"imagesSize,omitempty"`
+	ImagesReclaimableBytes     int64   `json:"imagesReclaimableBytes,omitempty"`
+	ImagesReclaimable          string  `json:"imagesReclaimable,omitempty"`
+	BuildCacheCount            int     `json:"buildCacheCount,omitempty"`
+	BuildCacheActiveCount      int     `json:"buildCacheActiveCount,omitempty"`
+	BuildCacheSizeBytes        int64   `json:"buildCacheSizeBytes,omitempty"`
+	BuildCacheSize             string  `json:"buildCacheSize,omitempty"`
+	BuildCacheReclaimableBytes int64   `json:"buildCacheReclaimableBytes,omitempty"`
+	BuildCacheReclaimable      string  `json:"buildCacheReclaimable,omitempty"`
+	HasSystemDF                bool    `json:"hasSystemDf,omitempty"`
 }
 
 // SmartPruneImageItem 镜像清理/保留明细项
@@ -54,20 +79,27 @@ type SmartPruneImageItem struct {
 
 // SmartPrunePlan 智能清理预览规划
 type SmartPrunePlan struct {
-	RetentionDays            int                   `json:"retentionDays"`
-	KeepUnusedRepoLatest     bool                  `json:"keepUnusedRepoLatest"`
-	CutoffAt                 string                `json:"cutoffAt"`
-	CutoffDisplay            string                `json:"cutoffDisplay"`
-	TotalImages              int                   `json:"totalImages"`
-	DeleteCount              int                   `json:"deleteCount"`
-	KeepCount                int                   `json:"keepCount"`
-	InUseCount               int                   `json:"inUseCount"`
-	WithinRetentionCount     int                   `json:"withinRetentionCount"`
-	RollbackProtectedCount   int                   `json:"rollbackProtectedCount"`
-	EstimatedReclaimableBytes int64                `json:"estimatedReclaimableBytes"`
-	EstimatedReclaimable     string                `json:"estimatedReclaimable"`
-	ToDelete                 []SmartPruneImageItem `json:"toDelete"`
-	ToKeep                   []SmartPruneImageItem `json:"toKeep"`
+	RetentionDays              int                   `json:"retentionDays"`
+	KeepUnusedRepoLatest       bool                  `json:"keepUnusedRepoLatest"`
+	CutoffAt                   string                `json:"cutoffAt"`
+	CutoffDisplay              string                `json:"cutoffDisplay"`
+	TotalImages                int                   `json:"totalImages"`
+	DeleteCount                int                   `json:"deleteCount"`
+	KeepCount                  int                   `json:"keepCount"`
+	InUseCount                 int                   `json:"inUseCount"`
+	WithinRetentionCount       int                   `json:"withinRetentionCount"`
+	RollbackProtectedCount     int                   `json:"rollbackProtectedCount"`
+	EstimatedReclaimableBytes  int64                 `json:"estimatedReclaimableBytes"`
+	EstimatedReclaimable       string                `json:"estimatedReclaimable"`
+	VirtualReclaimableBytes    int64                 `json:"virtualReclaimableBytes,omitempty"`
+	VirtualReclaimable         string                `json:"virtualReclaimable,omitempty"`
+	UniqueReclaimableBytes     int64                 `json:"uniqueReclaimableBytes,omitempty"`
+	UniqueReclaimable          string                `json:"uniqueReclaimable,omitempty"`
+	EstimatedReclaimableCapped bool                  `json:"estimatedReclaimableCapped,omitempty"`
+	EstimatedReclaimableNote   string                `json:"estimatedReclaimableNote,omitempty"`
+	DockerStorage              *DockerStorageSummary `json:"dockerStorage,omitempty"`
+	ToDelete                   []SmartPruneImageItem `json:"toDelete"`
+	ToKeep                     []SmartPruneImageItem `json:"toKeep"`
 }
 
 // SmartPruneExecItem 单个镜像删除执行结果
@@ -84,13 +116,22 @@ type SmartPruneExecItem struct {
 
 // SmartPruneResult 批量智能清理执行结果
 type SmartPruneResult struct {
-	Plan                 *SmartPrunePlan      `json:"plan"`
-	Attempted            int                  `json:"attempted"`
-	DeletedCount         int                  `json:"deletedCount"`
-	FailedCount          int                  `json:"failedCount"`
-	EstimatedReclaimable string               `json:"estimatedReclaimable"`
-	Items                []SmartPruneExecItem `json:"items"`
-	Output               string               `json:"output"`
+	Plan                     *SmartPrunePlan       `json:"plan"`
+	Attempted                int                   `json:"attempted"`
+	DeletedCount             int                   `json:"deletedCount"`
+	FailedCount              int                   `json:"failedCount"`
+	EstimatedReclaimable     string                `json:"estimatedReclaimable"`
+	ActualReclaimedBytes     int64                 `json:"actualReclaimedBytes,omitempty"`
+	ActualReclaimed          string                `json:"actualReclaimed,omitempty"`
+	HasActualReclaimed       bool                  `json:"hasActualReclaimed,omitempty"`
+	BuildCachePruned         bool                  `json:"buildCachePruned,omitempty"`
+	BuildCacheReclaimedBytes int64                 `json:"buildCacheReclaimedBytes,omitempty"`
+	BuildCacheReclaimed      string                `json:"buildCacheReclaimed,omitempty"`
+	BuildCacheOutput         string                `json:"buildCacheOutput,omitempty"`
+	BuildCacheError          string                `json:"buildCacheError,omitempty"`
+	DockerStorageAfter       *DockerStorageSummary `json:"dockerStorageAfter,omitempty"`
+	Items                    []SmartPruneExecItem  `json:"items"`
+	Output                   string                `json:"output"`
 }
 
 // ErrInvalidSmartPruneOption 智能清理参数校验失败
@@ -153,11 +194,22 @@ func parseDockerCreatedAt(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// parseDockerSizeBytes 将 Docker 镜像大小字符串转换为字节数
+// parseDockerSizeBytes 将 Docker 镜像大小字符串转换为字节数（兼容 "33.65GB (100%)" 等带括号格式）
 func parseDockerSizeBytes(raw string) int64 {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0
+	}
+	if idx := strings.IndexByte(s, '('); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if fields := strings.Fields(s); len(fields) > 0 {
+		// 兼容 "1.5 GB"（数字与单位间有空格）和 "1.5GB"
+		if len(fields) >= 2 && isUnitToken(fields[1]) {
+			s = fields[0] + fields[1]
+		} else {
+			s = fields[0]
+		}
 	}
 
 	splitIdx := -1
@@ -205,6 +257,15 @@ func parseDockerSizeBytes(raw string) int64 {
 	return int64(val * mult)
 }
 
+func isUnitToken(tok string) bool {
+	switch strings.ToUpper(strings.TrimSpace(tok)) {
+	case "B", "KB", "KIB", "MB", "MIB", "GB", "GIB", "TB", "TIB":
+		return true
+	default:
+		return false
+	}
+}
+
 func formatBytesHuman(b int64) string {
 	if b <= 0 {
 		return "0 B"
@@ -249,41 +310,217 @@ func hasValidRepoAndTag(repo, tag string) bool {
 	return r != "" && r != "<none>" && t != "" && t != "<none>"
 }
 
-func parseSmartPruneSnapshot(out string) ([]ImageInfo, map[string][]string) {
+var multiSpaceSplitRe = regexp.MustCompile(`\s{2,}`)
+
+type rawDockerDFRow struct {
+	Type        string `json:"Type"`
+	TotalCount  string `json:"TotalCount"`
+	Active      string `json:"Active"`
+	Size        string `json:"Size"`
+	Reclaimable string `json:"Reclaimable"`
+}
+
+type smartPruneSnapshotExtra struct {
+	Storage             *DockerStorageSummary
+	UniqueSizeByShortID map[string]int64
+}
+
+func parseDockerStorageSections(dfLines, dfVLines, rootLines []string) smartPruneSnapshotExtra {
+	extra := smartPruneSnapshotExtra{
+		UniqueSizeByShortID: make(map[string]int64),
+	}
+	summary := &DockerStorageSummary{}
+	hasAny := false
+
+	// 1. 解析 docker system df（兼容 JSON 行与纯文本表格）
+	for _, rawLine := range dfLines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "{") {
+			var row rawDockerDFRow
+			if err := json.Unmarshal([]byte(line), &row); err == nil {
+				if applyDockerDFRow(summary, row) {
+					summary.HasSystemDF = true
+					hasAny = true
+				}
+			}
+			continue
+		}
+		upper := strings.ToUpper(line)
+		if strings.HasPrefix(upper, "TYPE") && strings.Contains(upper, "RECLAIMABLE") {
+			continue
+		}
+		cols := multiSpaceSplitRe.Split(line, -1)
+		if len(cols) >= 5 {
+			row := rawDockerDFRow{
+				Type:        strings.TrimSpace(cols[0]),
+				TotalCount:  strings.TrimSpace(cols[1]),
+				Active:      strings.TrimSpace(cols[2]),
+				Size:        strings.TrimSpace(cols[3]),
+				Reclaimable: strings.TrimSpace(cols[4]),
+			}
+			if applyDockerDFRow(summary, row) {
+				summary.HasSystemDF = true
+				hasAny = true
+			}
+		}
+	}
+
+	// 2. 解析 docker system df -v 的 Images space usage 表格，提取每个镜像 ID 的 UNIQUE SIZE
+	imgIDCol := -1
+	uniqueCol := -1
+	for _, rawLine := range dfVLines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+		cols := multiSpaceSplitRe.Split(trimmed, -1)
+		if imgIDCol < 0 {
+			for i, col := range cols {
+				c := strings.ToUpper(strings.TrimSpace(col))
+				if c == "IMAGE ID" {
+					imgIDCol = i
+				} else if c == "UNIQUE SIZE" {
+					uniqueCol = i
+				}
+			}
+			continue
+		}
+		if imgIDCol >= 0 && uniqueCol >= 0 && len(cols) > imgIDCol && len(cols) > uniqueCol {
+			_, shortID := normalizeImageID(cols[imgIDCol])
+			if shortID == "" {
+				continue
+			}
+			uniqBytes := parseDockerSizeBytes(cols[uniqueCol])
+			if prev, exists := extra.UniqueSizeByShortID[shortID]; !exists || uniqBytes > prev {
+				extra.UniqueSizeByShortID[shortID] = uniqBytes
+			}
+		}
+	}
+
+	// 3. 解析 Docker Root Dir 及其所在物理分区
+	for _, rawLine := range rootLines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "ROOT=") {
+			rootDir := strings.TrimSpace(strings.TrimPrefix(line, "ROOT="))
+			if rootDir != "" {
+				summary.RootDir = rootDir
+				hasAny = true
+			}
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && !strings.EqualFold(fields[0], "Filesystem") {
+			totalKb, err1 := strconv.ParseInt(fields[1], 10, 64)
+			usedKb, err2 := strconv.ParseInt(fields[2], 10, 64)
+			availKb, err3 := strconv.ParseInt(fields[3], 10, 64)
+			if err1 == nil && err2 == nil && err3 == nil && totalKb > 0 {
+				summary.MountPoint = strings.Join(fields[5:], " ")
+				summary.MountTotalBytes = totalKb * 1024
+				summary.MountUsedBytes = usedKb * 1024
+				summary.MountAvailBytes = availKb * 1024
+				if usable := summary.MountUsedBytes + summary.MountAvailBytes; usable > 0 {
+					summary.MountUsagePercent = float64(summary.MountUsedBytes) / float64(usable) * 100.0
+				} else {
+					summary.MountUsagePercent = float64(summary.MountUsedBytes) / float64(summary.MountTotalBytes) * 100.0
+				}
+				if summary.MountUsagePercent > 100 {
+					summary.MountUsagePercent = 100
+				}
+				hasAny = true
+			}
+		}
+	}
+
+	if hasAny {
+		extra.Storage = summary
+	}
+	return extra
+}
+
+func applyDockerDFRow(summary *DockerStorageSummary, row rawDockerDFRow) bool {
+	kind := strings.ToLower(strings.TrimSpace(row.Type))
+	totalCnt, _ := strconv.Atoi(strings.TrimSpace(row.TotalCount))
+	activeCnt, _ := strconv.Atoi(strings.TrimSpace(row.Active))
+	sizeBytes := parseDockerSizeBytes(row.Size)
+	reclaimBytes := parseDockerSizeBytes(row.Reclaimable)
+
+	switch kind {
+	case "images":
+		summary.ImagesTotalCount = totalCnt
+		summary.ImagesActiveCount = activeCnt
+		summary.ImagesSizeBytes = sizeBytes
+		summary.ImagesSize = formatBytesHuman(sizeBytes)
+		summary.ImagesReclaimableBytes = reclaimBytes
+		summary.ImagesReclaimable = formatBytesHuman(reclaimBytes)
+		return true
+	case "build cache":
+		summary.BuildCacheCount = totalCnt
+		summary.BuildCacheActiveCount = activeCnt
+		summary.BuildCacheSizeBytes = sizeBytes
+		summary.BuildCacheSize = formatBytesHuman(sizeBytes)
+		summary.BuildCacheReclaimableBytes = reclaimBytes
+		summary.BuildCacheReclaimable = formatBytesHuman(reclaimBytes)
+		return true
+	default:
+		return false
+	}
+}
+
+func parseSmartPruneSnapshotFull(out string) ([]ImageInfo, map[string][]string, smartPruneSnapshotExtra) {
 	images := make([]ImageInfo, 0)
 	usedMap := make(map[string]map[string]struct{})
+	var dfLines, dfVLines, rootLines []string
 	section := ""
 
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	// 放宽单行缓冲以防极长仓库或标签截断
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		rawLine := scanner.Text()
+		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
-		if line == "===IMAGES===" {
+		switch line {
+		case "===IMAGES===":
 			section = "images"
 			continue
-		}
-		if line == "===CONTAINERS===" {
+		case "===CONTAINERS===":
 			section = "containers"
+			continue
+		case "===DOCKER_DF===":
+			section = "docker_df"
+			continue
+		case "===DOCKER_DF_V===":
+			section = "docker_df_v"
+			continue
+		case "===DOCKER_ROOT===":
+			section = "docker_root"
 			continue
 		}
 
-		if section == "images" && strings.HasPrefix(line, "{") {
-			var raw RawImage
-			if err := json.Unmarshal([]byte(line), &raw); err == nil {
-				images = append(images, ImageInfo{
-					ID:           raw.ID,
-					Repository:   raw.Repository,
-					Tag:          raw.Tag,
-					CreatedSince: raw.CreatedSince,
-					CreatedAt:    raw.CreatedAt,
-					Size:         raw.Size,
-				})
+		switch section {
+		case "images":
+			if strings.HasPrefix(line, "{") {
+				var raw RawImage
+				if err := json.Unmarshal([]byte(line), &raw); err == nil {
+					images = append(images, ImageInfo{
+						ID:           raw.ID,
+						Repository:   raw.Repository,
+						Tag:          raw.Tag,
+						CreatedSince: raw.CreatedSince,
+						CreatedAt:    raw.CreatedAt,
+						Size:         raw.Size,
+					})
+				}
 			}
-		} else if section == "containers" {
+		case "containers":
 			parts := strings.SplitN(line, "|", 3)
 			if len(parts) < 2 {
 				continue
@@ -305,6 +542,12 @@ func parseSmartPruneSnapshot(out string) ([]ImageInfo, map[string][]string) {
 				usedMap[fullImgID] = make(map[string]struct{})
 			}
 			usedMap[fullImgID][label] = struct{}{}
+		case "docker_df":
+			dfLines = append(dfLines, rawLine)
+		case "docker_df_v":
+			dfVLines = append(dfVLines, rawLine)
+		case "docker_root":
+			rootLines = append(rootLines, rawLine)
 		}
 	}
 
@@ -317,10 +560,16 @@ func parseSmartPruneSnapshot(out string) ([]ImageInfo, map[string][]string) {
 		sort.Strings(list)
 		usedByFullID[fullID] = list
 	}
+	extra := parseDockerStorageSections(dfLines, dfVLines, rootLines)
+	return images, usedByFullID, extra
+}
+
+func parseSmartPruneSnapshot(out string) ([]ImageInfo, map[string][]string) {
+	images, usedByFullID, _ := parseSmartPruneSnapshotFull(out)
 	return images, usedByFullID
 }
 
-func (dm *DockerManager) fetchSmartPruneSnapshot(cfg config.ServerConfig) ([]ImageInfo, map[string][]string, error) {
+func (dm *DockerManager) fetchSmartPruneSnapshot(cfg config.ServerConfig) ([]ImageInfo, map[string][]string, smartPruneSnapshotExtra, error) {
 	cmd := `command -v docker >/dev/null 2>&1 || exit 127
 echo "===IMAGES==="
 docker images --no-trunc --format '{{json .}}' 2>/dev/null || docker images --no-trunc --format '{"ID":"{{.ID}}","Repository":"{{.Repository}}","Tag":"{{.Tag}}","CreatedSince":"{{.CreatedSince}}","CreatedAt":"{{.CreatedAt}}","Size":"{{.Size}}"}'
@@ -328,16 +577,47 @@ echo "===CONTAINERS==="
 CIDS=$(docker ps -aq --no-trunc 2>/dev/null)
 if [ -n "$CIDS" ]; then
   docker inspect --format '{{.Name}}|{{.Image}}|{{.State.Status}}' $CIDS 2>/dev/null || true
+fi
+echo "===DOCKER_DF==="
+docker system df --format '{{json .}}' 2>/dev/null || docker system df 2>/dev/null || true
+echo "===DOCKER_DF_V==="
+docker system df -v 2>/dev/null | awk '
+  /^Images space usage:/ { in_img=1; next }
+  in_img && /^(Containers|Local Volumes|Build Cache) space usage:/ { exit }
+  in_img { print }
+' || true
+echo "===DOCKER_ROOT==="
+DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+echo "ROOT=$DOCKER_ROOT"
+if [ -n "$DOCKER_ROOT" ]; then
+  df -kP "$DOCKER_ROOT" 2>/dev/null | tail -n 1 || true
 fi`
-	out, err := dm.pool.RunCommand(cfg, cmd, 35*time.Second)
+	out, err := dm.pool.RunCommand(cfg, cmd, 45*time.Second)
 	if err != nil {
 		if isDockerNotInstalledError(err) {
-			return nil, nil, ErrDockerNotInstalled
+			return nil, nil, smartPruneSnapshotExtra{}, ErrDockerNotInstalled
 		}
-		return nil, nil, fmt.Errorf("采集宿主机镜像与容器快照失败: %w", err)
+		return nil, nil, smartPruneSnapshotExtra{}, fmt.Errorf("采集宿主机镜像与容器快照失败: %w", err)
 	}
-	images, usedByFullID := parseSmartPruneSnapshot(out)
-	return images, usedByFullID, nil
+	images, usedByFullID, extra := parseSmartPruneSnapshotFull(out)
+	return images, usedByFullID, extra, nil
+}
+
+func (dm *DockerManager) fetchDockerStorageSummary(cfg config.ServerConfig) *DockerStorageSummary {
+	cmd := `echo "===DOCKER_DF==="
+docker system df --format '{{json .}}' 2>/dev/null || docker system df 2>/dev/null || true
+echo "===DOCKER_ROOT==="
+DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+echo "ROOT=$DOCKER_ROOT"
+if [ -n "$DOCKER_ROOT" ]; then
+  df -kP "$DOCKER_ROOT" 2>/dev/null | tail -n 1 || true
+fi`
+	out, err := dm.pool.RunCommand(cfg, cmd, 25*time.Second)
+	if err != nil {
+		return nil
+	}
+	_, _, extra := parseSmartPruneSnapshotFull(out)
+	return extra.Storage
 }
 
 type evalImageRow struct {
@@ -692,9 +972,117 @@ func buildSmartPrunePlan(images []ImageInfo, usedByFullID map[string][]string, n
 		RollbackProtectedCount:    rollbackProtectedCount,
 		EstimatedReclaimableBytes: reclaimBytes,
 		EstimatedReclaimable:      formatBytesHuman(reclaimBytes),
+		VirtualReclaimableBytes:   reclaimBytes,
+		VirtualReclaimable:        formatBytesHuman(reclaimBytes),
 		ToDelete:                  toDelete,
 		ToKeep:                    toKeep,
 	}, nil
+}
+
+// applyDockerStorageToSmartPrunePlan 用宿主机 docker system df 真实占用与独享层数据校正预计可释放空间，
+// 避免多版本共享基础层导致虚拟大小累加值远超宿主机实际镜像占用甚至超过硬盘总容量。
+func applyDockerStorageToSmartPrunePlan(plan *SmartPrunePlan, extra smartPruneSnapshotExtra) {
+	if plan == nil {
+		return
+	}
+	plan.DockerStorage = extra.Storage
+
+	if plan.DeleteCount == 0 {
+		plan.EstimatedReclaimableBytes = 0
+		plan.EstimatedReclaimable = "0 B"
+		return
+	}
+
+	virtualSum := plan.VirtualReclaimableBytes
+	if virtualSum == 0 {
+		virtualSum = plan.EstimatedReclaimableBytes
+	}
+
+	var uniqueSum int64
+	hasUniqueInfo := false
+	if len(extra.UniqueSizeByShortID) > 0 {
+		seenShort := make(map[string]struct{}, len(plan.ToDelete))
+		matched := 0
+		for _, item := range plan.ToDelete {
+			if _, ok := seenShort[item.ID]; ok {
+				continue
+			}
+			seenShort[item.ID] = struct{}{}
+			if u, exists := extra.UniqueSizeByShortID[item.ID]; exists {
+				uniqueSum += u
+				matched++
+			}
+		}
+		if matched > 0 {
+			hasUniqueInfo = true
+			plan.UniqueReclaimableBytes = uniqueSum
+			plan.UniqueReclaimable = formatBytesHuman(uniqueSum)
+		}
+	}
+
+	upper := virtualSum
+	capped := false
+	if extra.Storage != nil && extra.Storage.HasSystemDF {
+		if extra.Storage.ImagesReclaimableBytes >= 0 && upper > extra.Storage.ImagesReclaimableBytes {
+			upper = extra.Storage.ImagesReclaimableBytes
+			capped = true
+		}
+		if extra.Storage.ImagesSizeBytes >= 0 && upper > extra.Storage.ImagesSizeBytes {
+			upper = extra.Storage.ImagesSizeBytes
+			capped = true
+		}
+	}
+	if hasUniqueInfo && uniqueSum > upper {
+		uniqueSum = upper
+		plan.UniqueReclaimableBytes = uniqueSum
+		plan.UniqueReclaimable = formatBytesHuman(uniqueSum)
+	}
+
+	plan.EstimatedReclaimableBytes = upper
+	plan.EstimatedReclaimableCapped = capped
+
+	if capped {
+		if hasUniqueInfo && uniqueSum > 0 && uniqueSum < upper {
+			plan.EstimatedReclaimable = fmt.Sprintf("%s ~ %s", formatBytesHuman(uniqueSum), formatBytesHuman(upper))
+		} else {
+			plan.EstimatedReclaimable = fmt.Sprintf("≤ %s", formatBytesHuman(upper))
+		}
+		note := fmt.Sprintf("待清理镜像虚拟大小累计 %s，但多个版本共享底层只读层；宿主机镜像真实总占 %s（可回收上限 %s）",
+			formatBytesHuman(virtualSum), extra.Storage.ImagesSize, extra.Storage.ImagesReclaimable)
+		if hasUniqueInfo {
+			note += fmt.Sprintf("，独享层保底可释 %s", formatBytesHuman(uniqueSum))
+		}
+		plan.EstimatedReclaimableNote = note
+	} else if hasUniqueInfo && uniqueSum < upper {
+		if uniqueSum > 0 {
+			plan.EstimatedReclaimable = fmt.Sprintf("%s ~ %s", formatBytesHuman(uniqueSum), formatBytesHuman(upper))
+		} else {
+			plan.EstimatedReclaimable = fmt.Sprintf("≤ %s", formatBytesHuman(upper))
+		}
+		plan.EstimatedReclaimableNote = fmt.Sprintf("独享层保底可释 %s，其余共享底层仅在无保留镜像及构建缓存引用时一并释放", formatBytesHuman(uniqueSum))
+	}
+}
+
+// parseBuilderPruneReclaimedBytes 解析 `docker builder prune` 输出末尾的 `Total: 357.8GB`
+func parseBuilderPruneReclaimedBytes(out string) int64 {
+	var total int64
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "total:") {
+			val := strings.TrimSpace(line[len("total:"):])
+			if b := parseDockerSizeBytes(val); b > 0 {
+				total = b
+			}
+		} else if strings.HasPrefix(lower, "total reclaimed space:") {
+			val := strings.TrimSpace(line[len("total reclaimed space:"):])
+			if b := parseDockerSizeBytes(val); b > 0 {
+				total = b
+			}
+		}
+	}
+	return total
 }
 
 // PreviewSmartPruneImages 预览一周前未使用镜像的清理规划
@@ -702,11 +1090,16 @@ func (dm *DockerManager) PreviewSmartPruneImages(cfg config.ServerConfig, opts S
 	if _, _, err := validateSmartPruneOptions(opts); err != nil {
 		return nil, err
 	}
-	images, usedByFullID, err := dm.fetchSmartPruneSnapshot(cfg)
+	images, usedByFullID, extra, err := dm.fetchSmartPruneSnapshot(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return buildSmartPrunePlan(images, usedByFullID, time.Now(), opts)
+	plan, err := buildSmartPrunePlan(images, usedByFullID, time.Now(), opts)
+	if err != nil {
+		return nil, err
+	}
+	applyDockerStorageToSmartPrunePlan(plan, extra)
+	return plan, nil
 }
 
 func buildSmartPruneExecTargets(toDelete []SmartPruneImageItem, allowedTargets []string) []SmartPruneImageItem {
@@ -848,7 +1241,7 @@ func parseSmartPruneExecOutput(targets []SmartPruneImageItem, rawOut string) []S
 	return results
 }
 
-// ExecuteSmartPruneImages 实时重算并安全批量清理一周前未使用镜像（绝不使用 -f）
+// ExecuteSmartPruneImages 实时重算并安全批量清理一周前未使用镜像（绝不使用 -f），可选同时清理超期未使用的 Build Cache
 func (dm *DockerManager) ExecuteSmartPruneImages(cfg config.ServerConfig, opts SmartPruneOptions) (*SmartPruneResult, error) {
 	plan, err := dm.PreviewSmartPruneImages(cfg, opts)
 	if err != nil {
@@ -856,7 +1249,7 @@ func (dm *DockerManager) ExecuteSmartPruneImages(cfg config.ServerConfig, opts S
 	}
 
 	targets := buildSmartPruneExecTargets(plan.ToDelete, opts.Targets)
-	if len(targets) == 0 {
+	if len(targets) == 0 && !opts.PruneBuildCache {
 		return &SmartPruneResult{
 			Plan:                 plan,
 			Attempted:            0,
@@ -868,48 +1261,124 @@ func (dm *DockerManager) ExecuteSmartPruneImages(cfg config.ServerConfig, opts S
 		}, nil
 	}
 
-	script := buildSmartPruneScript(targets)
-	rawOut, runErr := dm.pool.RunCommand(cfg, script, 180*time.Second)
-	dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+	var (
+		items        []SmartPruneExecItem
+		deletedCount int
+		reclaimMap   = make(map[string]int64)
+		summaryLines []string
+	)
 
-	if runErr != nil && strings.TrimSpace(rawOut) == "" {
-		return nil, fmt.Errorf("执行一键清理镜像失败: %w", runErr)
-	}
+	if len(targets) > 0 {
+		script := buildSmartPruneScript(targets)
+		rawOut, runErr := dm.pool.RunCommand(cfg, script, 240*time.Second)
+		if runErr != nil && strings.TrimSpace(rawOut) == "" {
+			dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+			return nil, fmt.Errorf("执行一键清理镜像失败: %w", runErr)
+		}
 
-	items := parseSmartPruneExecOutput(targets, rawOut)
-	deletedCount := 0
-	reclaimMap := make(map[string]int64)
-	for i, item := range items {
-		if item.Success {
-			deletedCount++
-			t := targets[i]
-			if prev, ok := reclaimMap[t.FullID]; !ok || t.SizeBytes > prev {
-				reclaimMap[t.FullID] = t.SizeBytes
+		items = parseSmartPruneExecOutput(targets, rawOut)
+		for i, item := range items {
+			if item.Success {
+				deletedCount++
+				t := targets[i]
+				if prev, ok := reclaimMap[t.FullID]; !ok || t.SizeBytes > prev {
+					reclaimMap[t.FullID] = t.SizeBytes
+				}
+				summaryLines = append(summaryLines, fmt.Sprintf("[OK] %s (%s)", item.DeleteRef, item.Size))
+			} else {
+				summaryLines = append(summaryLines, fmt.Sprintf("[ERR] %s: %s", item.DeleteRef, item.Error))
 			}
 		}
+	} else {
+		items = []SmartPruneExecItem{}
 	}
 
-	var reclaimedBytes int64
-	for _, b := range reclaimMap {
-		reclaimedBytes += b
-	}
-
-	var summaryLines []string
-	for _, item := range items {
-		if item.Success {
-			summaryLines = append(summaryLines, fmt.Sprintf("[OK] %s (%s)", item.DeleteRef, item.Size))
-		} else {
-			summaryLines = append(summaryLines, fmt.Sprintf("[ERR] %s: %s", item.DeleteRef, item.Error))
+	var (
+		buildCachePruned         bool
+		buildCacheReclaimedBytes int64
+		buildCacheOutput         string
+		buildCacheError          string
+	)
+	if opts.PruneBuildCache {
+		untilHours := plan.RetentionDays * 24
+		if untilHours <= 0 {
+			untilHours = 168
 		}
+		pruneCmd := fmt.Sprintf(`docker builder prune --filter "until=%dh" -f 2>&1`, untilHours)
+		bcOut, bcErr := dm.pool.RunCommand(cfg, pruneCmd, 240*time.Second)
+		buildCacheOutput = strings.TrimSpace(bcOut)
+		if bcErr != nil {
+			buildCacheError = buildCacheOutput
+			if buildCacheError == "" {
+				buildCacheError = bcErr.Error()
+			}
+			summaryLines = append(summaryLines, fmt.Sprintf("[ERR] Build Cache (%dh前): %s", untilHours, buildCacheError))
+		} else {
+			buildCachePruned = true
+			buildCacheReclaimedBytes = parseBuilderPruneReclaimedBytes(buildCacheOutput)
+			summaryLines = append(summaryLines, fmt.Sprintf("[OK] Build Cache (%dh前): 释放 %s", untilHours, formatBytesHuman(buildCacheReclaimedBytes)))
+		}
+	}
+
+	dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
+
+	// 清理后实测 Docker 占用变化，反馈真实释放空间而非虚高虚拟大小累加
+	afterStorage := dm.fetchDockerStorageSummary(cfg)
+	var (
+		actualReclaimedBytes int64
+		hasActualReclaimed   bool
+	)
+	if plan.DockerStorage != nil && plan.DockerStorage.HasSystemDF && afterStorage != nil && afterStorage.HasSystemDF {
+		beforeImg := plan.DockerStorage.ImagesSizeBytes
+		afterImg := afterStorage.ImagesSizeBytes
+		imgDelta := int64(0)
+		if beforeImg > afterImg {
+			imgDelta = beforeImg - afterImg
+		}
+
+		bcDelta := buildCacheReclaimedBytes
+		if plan.DockerStorage.BuildCacheSizeBytes > afterStorage.BuildCacheSizeBytes {
+			diff := plan.DockerStorage.BuildCacheSizeBytes - afterStorage.BuildCacheSizeBytes
+			if diff > bcDelta {
+				bcDelta = diff
+			}
+		}
+		actualReclaimedBytes = imgDelta + bcDelta
+		hasActualReclaimed = true
+	} else if buildCachePruned {
+		actualReclaimedBytes = buildCacheReclaimedBytes
+		hasActualReclaimed = len(targets) == 0
+	}
+
+	var estReclaimedBytes int64
+	for _, b := range reclaimMap {
+		estReclaimedBytes += b
+	}
+	if plan.DockerStorage != nil && plan.DockerStorage.HasSystemDF && estReclaimedBytes > plan.DockerStorage.ImagesReclaimableBytes {
+		estReclaimedBytes = plan.DockerStorage.ImagesReclaimableBytes
+	}
+
+	estimatedLabel := formatBytesHuman(estReclaimedBytes)
+	if hasActualReclaimed {
+		estimatedLabel = formatBytesHuman(actualReclaimedBytes)
 	}
 
 	return &SmartPruneResult{
-		Plan:                 plan,
-		Attempted:            len(items),
-		DeletedCount:         deletedCount,
-		FailedCount:          len(items) - deletedCount,
-		EstimatedReclaimable: formatBytesHuman(reclaimedBytes),
-		Items:                items,
-		Output:               strings.Join(summaryLines, "\n"),
+		Plan:                     plan,
+		Attempted:                len(items),
+		DeletedCount:             deletedCount,
+		FailedCount:              len(items) - deletedCount,
+		EstimatedReclaimable:     estimatedLabel,
+		ActualReclaimedBytes:     actualReclaimedBytes,
+		ActualReclaimed:          formatBytesHuman(actualReclaimedBytes),
+		HasActualReclaimed:       hasActualReclaimed,
+		BuildCachePruned:         buildCachePruned,
+		BuildCacheReclaimedBytes: buildCacheReclaimedBytes,
+		BuildCacheReclaimed:      formatBytesHuman(buildCacheReclaimedBytes),
+		BuildCacheOutput:         buildCacheOutput,
+		BuildCacheError:          buildCacheError,
+		DockerStorageAfter:       afterStorage,
+		Items:                    items,
+		Output:                   strings.Join(summaryLines, "\n"),
 	}, nil
 }

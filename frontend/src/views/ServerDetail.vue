@@ -3466,7 +3466,7 @@ const triggerDeleteImage = (img: ImageItem) => {
   pendingActionCallback = async () => {
     await removeImage(serverId.value, img.id, false)
     ElMessage.success('镜像已安全删除')
-    await fetchImages()
+    await Promise.all([fetchImages(true), fetchMetrics(true)])
   }
   showConfirmModal.value = true
 }
@@ -3488,7 +3488,7 @@ const triggerPruneImages = () => {
   pendingActionCallback = async () => {
     await pruneImages(serverId.value)
     ElMessage.success('清理无用镜像完成')
-    await fetchImages()
+    await Promise.all([fetchImages(true), fetchMetrics(true)])
   }
   showConfirmModal.value = true
 }
@@ -3498,7 +3498,7 @@ const openSmartPruneModal = () => {
 }
 
 const handleSmartPruneDone = async () => {
-  await Promise.all([fetchImages(true), fetchContainers(true)])
+  await Promise.all([fetchImages(true), fetchContainers(true), fetchMetrics(true)])
 }
 
 const loadRollbackPreview = async () => {

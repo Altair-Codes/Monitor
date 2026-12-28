@@ -63,6 +63,7 @@ export interface SystemMetrics {
   }
   disks: Array<{
     filesystem: string
+    fsType?: string
     mountPoint: string
     totalBytes: number
     usedBytes: number
@@ -232,6 +233,29 @@ export interface SmartPruneOptions {
   keepUnusedRepoLatest?: boolean
   tzOffsetMinutes?: number
   targets?: string[]
+  pruneBuildCache?: boolean
+}
+
+export interface DockerStorageSummary {
+  rootDir?: string
+  mountPoint?: string
+  mountTotalBytes?: number
+  mountUsedBytes?: number
+  mountAvailBytes?: number
+  mountUsagePercent?: number
+  imagesTotalCount?: number
+  imagesActiveCount?: number
+  imagesSizeBytes?: number
+  imagesSize?: string
+  imagesReclaimableBytes?: number
+  imagesReclaimable?: string
+  buildCacheCount?: number
+  buildCacheActiveCount?: number
+  buildCacheSizeBytes?: number
+  buildCacheSize?: string
+  buildCacheReclaimableBytes?: number
+  buildCacheReclaimable?: string
+  hasSystemDf?: boolean
 }
 
 export interface SmartPruneImageItem {
@@ -264,6 +288,13 @@ export interface SmartPrunePlan {
   rollbackProtectedCount: number
   estimatedReclaimableBytes: number
   estimatedReclaimable: string
+  virtualReclaimableBytes?: number
+  virtualReclaimable?: string
+  uniqueReclaimableBytes?: number
+  uniqueReclaimable?: string
+  estimatedReclaimableCapped?: boolean
+  estimatedReclaimableNote?: string
+  dockerStorage?: DockerStorageSummary
   toDelete: SmartPruneImageItem[]
   toKeep: SmartPruneImageItem[]
 }
@@ -285,14 +316,23 @@ export interface SmartPruneResult {
   deletedCount: number
   failedCount: number
   estimatedReclaimable: string
+  actualReclaimedBytes?: number
+  actualReclaimed?: string
+  hasActualReclaimed?: boolean
+  buildCachePruned?: boolean
+  buildCacheReclaimedBytes?: number
+  buildCacheReclaimed?: string
+  buildCacheOutput?: string
+  buildCacheError?: string
+  dockerStorageAfter?: DockerStorageSummary
   items: SmartPruneExecItem[]
   output: string
 }
 
 export const previewSmartPruneImages = (id: string, data: SmartPruneOptions = {}) =>
-  apiClient.post(`/api/servers/${id}/docker/images/smart-prune-preview`, data, { timeout: 45000 })
+  apiClient.post(`/api/servers/${id}/docker/images/smart-prune-preview`, data, { timeout: 60000 })
 export const executeSmartPruneImages = (id: string, data: SmartPruneOptions = {}) =>
-  apiClient.post(`/api/servers/${id}/docker/images/smart-prune`, data, { timeout: 180000 })
+  apiClient.post(`/api/servers/${id}/docker/images/smart-prune`, data, { timeout: 300000 })
 
 export const saveImage = (id: string, imageTag: string, targetPath: string) => apiClient.post(`/api/servers/${id}/docker/images/save`, { imageTag, targetPath })
 export const pullImage = (id: string, image: string) => apiClient.post(`/api/servers/${id}/docker/images/pull`, { image }, { timeout: 180000 })

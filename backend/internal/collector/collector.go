@@ -59,11 +59,12 @@ type MemMetrics struct {
 
 type DiskMount struct {
 	Filesystem   string  `json:"filesystem"`
+	FSType       string  `json:"fsType,omitempty"`
 	MountPoint   string  `json:"mountPoint"`
 	TotalBytes   uint64  `json:"totalBytes"`
 	UsedBytes    uint64  `json:"usedBytes"`
 	AvailBytes   uint64  `json:"availBytes"`
-	UsagePercent float64 `json:"usagePercent"` // 0.0 - 100.0
+	UsagePercent float64 `json:"usagePercent"` // 0.0 - 100.0（与 df 口径一致，计入保留块后的实际可用占用率）
 }
 
 type Collector struct {
@@ -87,7 +88,7 @@ sleep 0.3
 echo "===CPU2==="
 grep '^cpu' /proc/stat 2>/dev/null
 echo "===DF==="
-df -kP 2>/dev/null
+df -kPT 2>/dev/null || df -kP 2>/dev/null
 echo "===SYS==="
 hostname 2>/dev/null
 uname -s 2>/dev/null
@@ -267,51 +268,85 @@ func ParseMetricsOutput(out string) (*SystemMetrics, error) {
 		}
 	}
 
-	// 4. 解析磁盘挂载点 (DF)
+	// 4. 解析磁盘挂载点 (DF，同时兼容 df -kPT 的 7 列格式与 df -kP 的 6 列格式)
 	if lines, ok := sections["DF"]; ok && len(lines) > 1 {
-		// 跳过第一行表头
+		headerFields := strings.Fields(lines[0])
+		hasTypeCol := len(headerFields) >= 2 && strings.EqualFold(headerFields[1], "Type")
+		seenMount := make(map[string]struct{})
+
 		for _, line := range lines[1:] {
 			fields := strings.Fields(line)
-			if len(fields) >= 6 {
-				fs := fields[0]
-				mount := fields[5]
-
-				// 严谨过滤所有 docker overlay2、虚拟文件系统与回环设备，只保留真正的物理/数据主分区
-				if strings.HasPrefix(fs, "tmpfs") ||
-					strings.HasPrefix(fs, "devtmpfs") ||
-					strings.HasPrefix(fs, "overlay") ||
-					strings.HasPrefix(fs, "shm") ||
-					strings.HasPrefix(fs, "/dev/loop") ||
-					strings.Contains(mount, "/docker/") ||
-					strings.Contains(mount, "/containerd/") ||
-					strings.HasPrefix(mount, "/sys") ||
-					strings.HasPrefix(mount, "/proc") ||
-					strings.HasPrefix(mount, "/dev") {
+			var (
+				fs      string
+				fsType  string
+				totalKb uint64
+				usedKb  uint64
+				availKb uint64
+				mount   string
+			)
+			if hasTypeCol {
+				if len(fields) < 7 {
 					continue
 				}
-
-				totalKb, _ := strconv.ParseUint(fields[1], 10, 64)
-				usedKb, _ := strconv.ParseUint(fields[2], 10, 64)
-				availKb, _ := strconv.ParseUint(fields[3], 10, 64)
-
-				totalBytes := totalKb * 1024
-				usedBytes := usedKb * 1024
-				availBytes := availKb * 1024
-				var usagePct float64
-				if totalBytes > 0 {
-					usagePct = float64(usedBytes) / float64(totalBytes) * 100.0
+				fs = fields[0]
+				fsType = strings.ToLower(fields[1])
+				totalKb, _ = strconv.ParseUint(fields[2], 10, 64)
+				usedKb, _ = strconv.ParseUint(fields[3], 10, 64)
+				availKb, _ = strconv.ParseUint(fields[4], 10, 64)
+				mount = strings.Join(fields[6:], " ")
+			} else {
+				if len(fields) < 6 {
+					continue
 				}
-
-				metrics.Disks = append(metrics.Disks, DiskMount{
-					Filesystem:   fs,
-					MountPoint:   mount,
-					TotalBytes:   totalBytes,
-					UsedBytes:    usedBytes,
-					AvailBytes:   availBytes,
-					UsagePercent: usagePct,
-				})
+				fs = fields[0]
+				totalKb, _ = strconv.ParseUint(fields[1], 10, 64)
+				usedKb, _ = strconv.ParseUint(fields[2], 10, 64)
+				availKb, _ = strconv.ParseUint(fields[3], 10, 64)
+				mount = strings.Join(fields[5:], " ")
 			}
+
+			if totalKb == 0 || shouldIgnoreDiskMount(fs, fsType, mount) {
+				continue
+			}
+			if _, dup := seenMount[mount]; dup {
+				continue
+			}
+			seenMount[mount] = struct{}{}
+
+			totalBytes := totalKb * 1024
+			usedBytes := usedKb * 1024
+			availBytes := availKb * 1024
+			var usagePct float64
+			// 与 Linux df 口径保持一致：ext4 默认预留 5% 给 root，
+			// 按 used/(used+avail) 计算可真实反映当前可写空间是否耗尽（避免 Avail=0 却仅显示 95%）。
+			if usable := usedBytes + availBytes; usable > 0 {
+				usagePct = clampPercent(float64(usedBytes) / float64(usable) * 100.0)
+			} else if totalBytes > 0 {
+				usagePct = clampPercent(float64(usedBytes) / float64(totalBytes) * 100.0)
+			}
+
+			metrics.Disks = append(metrics.Disks, DiskMount{
+				Filesystem:   fs,
+				FSType:       fsType,
+				MountPoint:   mount,
+				TotalBytes:   totalBytes,
+				UsedBytes:    usedBytes,
+				AvailBytes:   availBytes,
+				UsagePercent: usagePct,
+			})
 		}
+
+		// 稳定排序：根分区 / 排首位，其余物理/数据分区按挂载点字典序排列
+		sort.Slice(metrics.Disks, func(i, j int) bool {
+			mi, mj := metrics.Disks[i].MountPoint, metrics.Disks[j].MountPoint
+			if mi == "/" && mj != "/" {
+				return true
+			}
+			if mj == "/" && mi != "/" {
+				return false
+			}
+			return mi < mj
+		})
 	}
 
 	// 5. 解析系统与 OS 信息 (SYS)
@@ -435,4 +470,103 @@ func formatUptime(sec int64) string {
 		return fmt.Sprintf("%d小时 %d分", hours, minutes)
 	}
 	return fmt.Sprintf("%d分", minutes)
+}
+
+var ignoredFSTypes = map[string]struct{}{
+	"tmpfs":           {},
+	"devtmpfs":        {},
+	"overlay":         {},
+	"overlayfs":       {},
+	"squashfs":        {},
+	"proc":            {},
+	"sysfs":           {},
+	"cgroup":          {},
+	"cgroup2":         {},
+	"pstore":          {},
+	"bpf":             {},
+	"tracefs":         {},
+	"debugfs":         {},
+	"securityfs":      {},
+	"configfs":        {},
+	"fusectl":         {},
+	"hugetlbfs":       {},
+	"mqueue":          {},
+	"devpts":          {},
+	"autofs":          {},
+	"efivarfs":        {},
+	"nsfs":            {},
+	"rpc_pipefs":      {},
+	"ramfs":           {},
+	"iso9660":         {},
+	"udf":             {},
+	"binfmt_misc":     {},
+	"selinuxfs":       {},
+	"fuse.lxcfs":      {},
+	"fuse.gvfsd-fuse": {},
+	"fuse.portal":     {},
+	"fuse.snapfuse":   {},
+}
+
+func hasPathPrefix(mount, prefix string) bool {
+	return mount == prefix || strings.HasPrefix(mount, prefix+"/")
+}
+
+func shouldIgnoreDiskMount(fs, fsType, mount string) bool {
+	if mount == "" {
+		return true
+	}
+
+	fsLower := strings.ToLower(strings.TrimSpace(fs))
+	typeLower := strings.ToLower(strings.TrimSpace(fsType))
+
+	if typeLower != "" {
+		if _, ignored := ignoredFSTypes[typeLower]; ignored {
+			return true
+		}
+	}
+
+	if fsLower == "none" ||
+		fsLower == "udev" ||
+		fsLower == "sunrpc" ||
+		fsLower == "systemd-1" ||
+		fsLower == "nsfs" ||
+		fsLower == "efivarfs" ||
+		strings.HasPrefix(fsLower, "tmpfs") ||
+		strings.HasPrefix(fsLower, "devtmpfs") ||
+		strings.HasPrefix(fsLower, "overlay") ||
+		strings.HasPrefix(fsLower, "shm") ||
+		strings.HasPrefix(fsLower, "cgroup") ||
+		strings.HasPrefix(fsLower, "/dev/loop") {
+		return true
+	}
+
+	// 严格按目录边界过滤系统虚拟挂载点，避免误杀 /syswin、/devdata、/process 等真实数据盘
+	if hasPathPrefix(mount, "/sys") ||
+		hasPathPrefix(mount, "/proc") ||
+		hasPathPrefix(mount, "/dev") ||
+		hasPathPrefix(mount, "/run") ||
+		hasPathPrefix(mount, "/snap") {
+		return true
+	}
+
+	// 仅过滤容器运行时内部子挂载，保留单独挂载在 /var/lib/docker 或 /syswin/docker 的物理块设备数据盘
+	if strings.Contains(mount, "/docker/overlay") ||
+		strings.Contains(mount, "/docker/containers/") ||
+		strings.Contains(mount, "/docker/plugins/") ||
+		strings.Contains(mount, "/docker/buildkit/") ||
+		strings.Contains(mount, "/docker/netns/") ||
+		strings.Contains(mount, "/docker/shm") ||
+		strings.Contains(mount, "/docker/image/") ||
+		strings.Contains(mount, "/docker/volumes/") ||
+		strings.Contains(mount, "/containerd/io.containerd.") ||
+		strings.Contains(mount, "/kubelet/pods/") {
+		return true
+	}
+
+	isPhysicalOrNetworkFS := strings.HasPrefix(fs, "/dev/") || strings.Contains(fs, ":") || strings.HasPrefix(fs, "//")
+	if !isPhysicalOrNetworkFS && (strings.Contains(mount, "/docker/") || strings.Contains(mount, "/containerd/")) {
+		return true
+	}
+
+	return false
 }

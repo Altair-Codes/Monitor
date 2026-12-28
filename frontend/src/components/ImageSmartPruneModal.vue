@@ -52,14 +52,64 @@
       </div>
 
       <template v-else-if="plan">
+        <div v-if="plan.dockerStorage" class="storage-summary-box tabular-nums">
+          <div class="storage-row">
+            <div class="storage-item">
+              <span class="meta-label">Docker 数据目录：</span>
+              <span class="mono-val storage-val">{{ settingsStore.maskPath(plan.dockerStorage.rootDir || '-') }}</span>
+              <span v-if="plan.dockerStorage.mountPoint" class="mount-chip">
+                所在分区 {{ plan.dockerStorage.mountPoint }}
+                <template v-if="plan.dockerStorage.mountTotalBytes">
+                  · 可用 {{ formatBytesBin(plan.dockerStorage.mountAvailBytes || 0) }} / {{ formatBytesBin(plan.dockerStorage.mountTotalBytes || 0) }}
+                  ({{ (plan.dockerStorage.mountUsagePercent || 0).toFixed(1) }}%)
+                </template>
+              </span>
+            </div>
+            <div v-if="plan.dockerStorage.hasSystemDf" class="storage-item">
+              <span class="meta-label">镜像真实总占：</span>
+              <span class="storage-val">{{ plan.dockerStorage.imagesSize || '0 B' }}</span>
+              <span class="meta-label">（可回收上限 {{ plan.dockerStorage.imagesReclaimable || '0 B' }}）</span>
+            </div>
+          </div>
+
+          <div
+            v-if="hasBuildCache"
+            class="build-cache-row"
+            :class="{ 'build-cache-warn': (plan.dockerStorage.buildCacheReclaimableBytes || 0) >= 1_000_000_000 }"
+          >
+            <div class="build-cache-info">
+              <span class="bc-title">
+                Docker 构建缓存（Build Cache）：{{ plan.dockerStorage.buildCacheCount || 0 }} 项，
+                总占 <strong>{{ plan.dockerStorage.buildCacheSize || '0 B' }}</strong>
+                （可回收 <strong>{{ plan.dockerStorage.buildCacheReclaimable || '0 B' }}</strong>）
+              </span>
+              <span
+                v-if="(plan.dockerStorage.buildCacheReclaimableBytes || 0) >= 1_000_000_000"
+                class="bc-tip"
+              >
+                构建缓存也会占用并锁定共享底层，建议勾选清理 7 天前未使用的缓存（保留近 7 天热缓存）
+              </span>
+            </div>
+            <el-switch
+              v-model="pruneBuildCache"
+              size="small"
+              :disabled="loading || executing"
+              active-text="同时清理 7 天前构建缓存"
+            />
+          </div>
+        </div>
+
         <div class="stats-grid tabular-nums">
           <div class="stat-card" :class="{ 'stat-warn': plan.deleteCount > 0 }">
             <span class="stat-k">待清理旧镜像</span>
             <span class="stat-v">{{ plan.deleteCount }} 个</span>
           </div>
-          <div class="stat-card">
-            <span class="stat-k" title="按待清理唯一镜像大小去重估算，实际释放空间受共享只读层影响">预计可释放空间</span>
+          <div class="stat-card" :title="plan.estimatedReclaimableNote || '已按宿主机 docker system df 真实占用与独享层校正，最终以清理后实测释放为准'">
+            <span class="stat-k">预计可释放（镜像）</span>
             <span class="stat-v">{{ plan.estimatedReclaimable || '0 B' }}</span>
+            <span v-if="plan.estimatedReclaimableCapped && plan.virtualReclaimable" class="stat-sub">
+              虚拟合计 {{ plan.virtualReclaimable }}（含共享层）
+            </span>
           </div>
           <div class="stat-card stat-ok">
             <span class="stat-k">受保护保留</span>
@@ -72,16 +122,25 @@
         </div>
 
         <el-alert
-          v-if="execResult && execResult.failedCount > 0"
+          v-if="execResult && (execResult.failedCount > 0 || execResult.buildCacheError)"
           type="warning"
           show-icon
           :closable="false"
           class="exec-result-alert"
         >
           <template #title>
-            本次已清理 {{ execResult.deletedCount }} 个旧镜像，{{ execResult.failedCount }} 个未能删除
+            <template v-if="execResult.failedCount > 0">
+              本次已清理 {{ execResult.deletedCount }} 个旧镜像，{{ execResult.failedCount }} 个未能删除
+            </template>
+            <template v-else>
+              构建缓存清理未能完成
+            </template>
           </template>
           <div class="failed-list">
+            <div v-if="execResult.buildCacheError" class="failed-item">
+              <span class="mono-val">Build Cache (7 天前)</span>
+              <span class="failed-reason">{{ execResult.buildCacheError }}</span>
+            </div>
             <div
               v-for="item in failedItems"
               :key="item.deleteRef"
@@ -192,8 +251,11 @@
     <template #footer>
       <div class="dialog-footer">
         <div class="footer-note">
-          <span v-if="plan && plan.deleteCount > 0">
-            实际释放空间以宿主机底层镜像共享层引用情况为准
+          <span v-if="plan?.estimatedReclaimableNote">
+            {{ plan.estimatedReclaimableNote }}
+          </span>
+          <span v-else-if="canExecute">
+            清理空间释放至 Docker 所在分区（{{ plan?.dockerStorage?.mountPoint || '宿主机磁盘' }}），完成后反馈实测释放量
           </span>
         </div>
         <div class="footer-btns">
@@ -203,10 +265,10 @@
           <el-button
             type="danger"
             :loading="executing"
-            :disabled="loading || !plan || plan.deleteCount === 0"
+            :disabled="loading || !canExecute"
             @click="handleExecute"
           >
-            {{ plan && plan.deleteCount > 0 ? `一键清理 (${plan.deleteCount} 个旧镜像)` : '暂无可清理镜像' }}
+            {{ executeButtonText }}
           </el-button>
         </div>
       </div>
@@ -248,9 +310,44 @@ const dialogVisible = computed({
 const loading = ref(false)
 const executing = ref(false)
 const keepUnusedRepoLatest = ref(true)
+const pruneBuildCache = ref(false)
 const activeTab = ref<'delete' | 'keep'>('delete')
 const plan = ref<SmartPrunePlan | null>(null)
 const execResult = ref<SmartPruneResult | null>(null)
+
+const hasBuildCache = computed(() => {
+  const s = plan.value?.dockerStorage
+  if (!s || !s.hasSystemDf) return false
+  return (s.buildCacheCount || 0) > 0 || (s.buildCacheSizeBytes || 0) > 0 || (s.buildCacheReclaimableBytes || 0) > 0
+})
+
+const hasReclaimableBuildCache = computed(() => {
+  const s = plan.value?.dockerStorage
+  return !!(s && s.hasSystemDf && ((s.buildCacheReclaimableBytes || 0) > 0 || (s.buildCacheCount || 0) > 0))
+})
+
+const canExecute = computed(() => {
+  if (!plan.value) return false
+  return plan.value.deleteCount > 0 || (pruneBuildCache.value && hasReclaimableBuildCache.value)
+})
+
+const executeButtonText = computed(() => {
+  if (!plan.value) return '暂无可清理项'
+  const imgCnt = plan.value.deleteCount
+  const doBC = pruneBuildCache.value && hasReclaimableBuildCache.value
+  if (imgCnt > 0 && doBC) return `一键清理 (${imgCnt} 个旧镜像 + 构建缓存)`
+  if (imgCnt > 0) return `一键清理 (${imgCnt} 个旧镜像)`
+  if (doBC) return '一键清理 7 天前构建缓存'
+  return '暂无可清理镜像'
+})
+
+const formatBytesBin = (bytes: number): string => {
+  if (!bytes || bytes <= 0) return '0 B'
+  const k = 1024
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.floor(Math.log(bytes) / Math.log(k))
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`
+}
 
 const failedItems = computed(() => {
   if (!execResult.value?.items) return []
@@ -329,26 +426,28 @@ const loadPreview = async () => {
 }
 
 const handleExecute = async () => {
-  if (!props.serverId || !plan.value || plan.value.deleteCount === 0) return
+  if (!props.serverId || !plan.value || !canExecute.value) return
   executing.value = true
   execResult.value = null
   try {
     const targets = plan.value.toDelete.map(item => item.deleteRef)
+    const doBuildCache = pruneBuildCache.value && hasReclaimableBuildCache.value
     const res: any = await executeSmartPruneImages(props.serverId, {
       retentionDays: 7,
       keepUnusedRepoLatest: keepUnusedRepoLatest.value,
       tzOffsetMinutes: getClientTZOffsetMinutes(),
-      targets
+      targets,
+      pruneBuildCache: doBuildCache
     })
     const data: SmartPruneResult | undefined = res.data
     execResult.value = data || null
     emit('pruned')
 
-    if (!data || data.failedCount === 0) {
-      ElMessage.success(res.message || '旧镜像清理完成')
+    if (!data || (data.failedCount === 0 && !data.buildCacheError)) {
+      ElMessage.success(res.message || '清理完成')
       dialogVisible.value = false
     } else {
-      ElMessage.warning(res.message || '部分旧镜像未能删除，请查看详情')
+      ElMessage.warning(res.message || '部分清理项未能完成，请查看详情')
       await loadPreview()
     }
   } catch (err: any) {
@@ -362,6 +461,7 @@ watch(() => props.modelValue, (open) => {
   if (open) {
     execResult.value = null
     plan.value = null
+    pruneBuildCache.value = false
     activeTab.value = 'delete'
     loadPreview()
   }
@@ -429,6 +529,83 @@ watch(() => props.modelValue, (open) => {
   padding: 16px;
 }
 
+.storage-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.storage-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.storage-item {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--ink-secondary);
+}
+
+.storage-val {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.mount-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-primary-soft, rgba(0, 113, 227, 0.1));
+  color: var(--accent-primary, #0071e3);
+  font-weight: 500;
+  font-size: 11.5px;
+}
+
+.build-cache-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-hairline);
+}
+
+.build-cache-warn {
+  background: var(--status-warn-bg, rgba(180, 83, 9, 0.06));
+  margin: 0 -6px -4px;
+  padding: 8px 8px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.build-cache-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bc-title {
+  color: var(--ink-primary);
+  line-height: 1.4;
+}
+
+.bc-tip {
+  font-size: 11.5px;
+  color: var(--status-warn, #b45309);
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -454,6 +631,12 @@ watch(() => props.modelValue, (open) => {
   font-size: 15px;
   font-weight: 600;
   color: var(--ink-primary);
+}
+
+.stat-sub {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  line-height: 1.3;
 }
 
 .stat-warn .stat-v {

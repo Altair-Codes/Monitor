@@ -332,3 +332,79 @@ func TestBuildSmartPrunePlan_SameTagOverwriteDanglingRollback(t *testing.T) {
 		t.Fatalf("expected 10d-old adjacent <none> build protected as rollback, got %+v", got)
 	}
 }
+
+func TestParseSmartPruneSnapshotFull_DockerStorageAndReclaimCap(t *testing.T) {
+	sample := `===IMAGES===
+{"ID":"sha256:111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Repository":"app/svc","Tag":"v1","CreatedSince":"3 weeks ago","CreatedAt":"2026-11-20 10:00:00 +0800 CST","Size":"1.5GB"}
+{"ID":"sha256:222222222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Repository":"app/svc","Tag":"v2","CreatedSince":"2 weeks ago","CreatedAt":"2026-12-01 10:00:00 +0800 CST","Size":"1.5GB"}
+{"ID":"sha256:333333333333cccccccccccccccccccccccccccccccccccccccccccccccccccc","Repository":"app/svc","Tag":"v3","CreatedSince":"2 days ago","CreatedAt":"2026-12-26 10:00:00 +0800 CST","Size":"1.5GB"}
+===CONTAINERS===
+===DOCKER_DF===
+{"Active":"0","Reclaimable":"1.6GB (100%)","Size":"1.6GB","TotalCount":"3","Type":"Images"}
+{"Active":"0","Reclaimable":"397.2GB","Size":"397.2GB","TotalCount":"150","Type":"Build Cache"}
+===DOCKER_DF_V===
+REPOSITORY   TAG   IMAGE ID       CREATED       SIZE    SHARED SIZE   UNIQUE SIZE   CONTAINERS
+app/svc      v1    111111111111   3 weeks ago   1.5GB   1.48GB        20MB          0
+app/svc      v2    222222222222   2 weeks ago   1.5GB   1.48GB        25MB          0
+app/svc      v3    333333333333   2 days ago    1.5GB   1.48GB        15MB          0
+===DOCKER_ROOT===
+ROOT=/syswin/docker
+/dev/vdb1 516947968 128974848 361758720 27% /syswin
+`
+	images, used, extra := parseSmartPruneSnapshotFull(sample)
+	if len(images) != 3 {
+		t.Fatalf("expected 3 images, got %d", len(images))
+	}
+	if extra.Storage == nil || !extra.Storage.HasSystemDF {
+		t.Fatalf("expected docker storage parsed, got %+v", extra.Storage)
+	}
+	if extra.Storage.RootDir != "/syswin/docker" || extra.Storage.MountPoint != "/syswin" {
+		t.Fatalf("unexpected docker root/mount: %+v", extra.Storage)
+	}
+	if extra.Storage.ImagesReclaimableBytes != 1_600_000_000 {
+		t.Fatalf("unexpected images reclaimable: %d", extra.Storage.ImagesReclaimableBytes)
+	}
+	if extra.Storage.BuildCacheCount != 150 || extra.Storage.BuildCacheReclaimableBytes != 397_200_000_000 {
+		t.Fatalf("unexpected build cache stats: %+v", extra.Storage)
+	}
+
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 28, 16, 0, 0, 0, loc)
+	plan, err := buildSmartPrunePlan(images, used, now, SmartPruneOptions{
+		RetentionDays:        7,
+		KeepUnusedRepoLatest: boolPtr(true),
+		TZOffsetMinutes:      intPtr(480),
+	})
+	if err != nil {
+		t.Fatalf("buildSmartPrunePlan failed: %v", err)
+	}
+	applyDockerStorageToSmartPrunePlan(plan, extra)
+
+	// 待清理 v1 + v2 虚拟累加 3.0GB，但宿主机镜像实际仅占 1.6GB，必须封顶在 1.6GB 且独享保底 45MB
+	if plan.VirtualReclaimableBytes != 3_000_000_000 {
+		t.Fatalf("expected virtualSum 3GB, got %d", plan.VirtualReclaimableBytes)
+	}
+	if !plan.EstimatedReclaimableCapped || plan.EstimatedReclaimableBytes != 1_600_000_000 {
+		t.Fatalf("expected capped at 1.6GB, got capped=%v bytes=%d label=%q", plan.EstimatedReclaimableCapped, plan.EstimatedReclaimableBytes, plan.EstimatedReclaimable)
+	}
+	if plan.UniqueReclaimableBytes != 45_000_000 {
+		t.Fatalf("expected unique sum 45MB, got %d", plan.UniqueReclaimableBytes)
+	}
+	if !strings.Contains(plan.EstimatedReclaimable, "45.00 MB") || !strings.Contains(plan.EstimatedReclaimable, "1.60 GB") {
+		t.Fatalf("unexpected estimated range label: %q", plan.EstimatedReclaimable)
+	}
+}
+
+func TestParseBuilderPruneReclaimedBytes(t *testing.T) {
+	out := `ID                          RECLAIMABLE   SIZE      LAST ACCESSED
+a3slb2kao3kjfkc881g2z8abf   true          1.594GB   6 months ago
+Total:  357.8GB`
+	if got := parseBuilderPruneReclaimedBytes(out); got != 357_800_000_000 {
+		t.Fatalf("expected 357800000000, got %d", got)
+	}
+
+	out2 := "Total reclaimed space: 12.5GB\n"
+	if got := parseBuilderPruneReclaimedBytes(out2); got != 12_500_000_000 {
+		t.Fatalf("expected 12500000000, got %d", got)
+	}
+}

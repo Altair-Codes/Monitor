@@ -148,3 +148,77 @@ PRETTY_NAME="Ubuntu 22.04 LTS"
 		t.Fatalf("unexpected cpu3 stats: %+v", c3)
 	}
 }
+
+func TestParseMetricsOutput_DiskMountFilterAndReservedBlocks(t *testing.T) {
+	// 还原真实 CentOS 7 场景：
+	// 1. /syswin、/devdata、/process、/syswin/docker 等物理数据盘不能被 /sys、/dev、/proc、/docker/ 误过滤
+	// 2. ext4 预留 5% 空间导致 Avail=0 时，使用率应与 df 一致为 100%，而不是 95.5%
+	// 3. tmpfs、overlay、/sys/fs/cgroup、/dev/shm、/run/user/0、/snap、docker overlay2 子挂载应被过滤
+	sampleOutput := `
+===LOAD===
+0.10 0.12 0.15 1/100 1234
+===MEM===
+MemTotal:       16384000 kB
+MemAvailable:    8192000 kB
+===CPU1===
+cpu 100 0 100 800 0 0 0 0 0 0
+4
+===CPU2===
+cpu 110 0 110 880 0 0 0 0 0 0
+===DF===
+Filesystem     Type     1024-blocks      Used Available Capacity Mounted on
+devtmpfs       devtmpfs     8178892         0   8178892       0% /dev
+tmpfs          tmpfs        8192000         0   8192000       0% /dev/shm
+tmpfs          tmpfs        8192000    287744   7904256       4% /run
+tmpfs          tmpfs        8192000         0   8192000       0% /sys/fs/cgroup
+/dev/vdb1      ext4       516947968 128974848 361758720      27% /syswin
+/dev/vda2      ext4        99614720  95420416         0     100% /
+/dev/vdc1      xfs        104857600  20971520  83886080      20% /devdata
+/dev/vdd1      ext4        52428800  10485760  41943040      20% /process
+/dev/vde1      ext4       209715200  52428800 157286400      25% /syswin/docker
+overlay        overlay    516947968 128974848 361758720      27% /syswin/docker/overlay2/abc123/merged
+shm            tmpfs          65536         0     65536       0% /syswin/docker/containers/abc123/mounts/shm
+/dev/loop0     squashfs      102400    102400         0     100% /snap/core/123
+tmpfs          tmpfs        1638400         0   1638400       0% /run/user/0
+===SYS===
+ecs-afb7-0311131
+Linux
+3.10.0-1160.118.1.el7.x86_64
+x86_64
+PRETTY_NAME="CentOS Linux 7 (Core)"
+===UPTIME===
+45292320.00 100000.00
+===DOCKER_SUMMARY===
+0
+0
+122
+===END===
+`
+	m, err := ParseMetricsOutput(sampleOutput)
+	if err != nil {
+		t.Fatalf("ParseMetricsOutput failed: %v", err)
+	}
+
+	wantMounts := []string{"/", "/devdata", "/process", "/syswin", "/syswin/docker"}
+	if len(m.Disks) != len(wantMounts) {
+		t.Fatalf("expected %d disks (%v), got %d: %+v", len(wantMounts), wantMounts, len(m.Disks), m.Disks)
+	}
+	for i, want := range wantMounts {
+		if m.Disks[i].MountPoint != want {
+			t.Fatalf("disk[%d] mountPoint = %q, want %q (all=%+v)", i, m.Disks[i].MountPoint, want, m.Disks)
+		}
+	}
+
+	// 根分区 Avail=0 必须反映为 100%，而不是 95.8%
+	if m.Disks[0].UsagePercent != 100.0 {
+		t.Fatalf("root disk with Avail=0 should report 100.0%% usage, got %.2f%%", m.Disks[0].UsagePercent)
+	}
+	if m.Disks[0].FSType != "ext4" {
+		t.Fatalf("expected root disk fsType ext4, got %q", m.Disks[0].FSType)
+	}
+	// /syswin: 128974848 / (128974848 + 361758720) ≈ 26.28%
+	syswin := m.Disks[3]
+	if syswin.UsagePercent < 26.0 || syswin.UsagePercent > 26.6 {
+		t.Fatalf("unexpected /syswin usagePercent: %.2f%%", syswin.UsagePercent)
+	}
+}

@@ -1098,12 +1098,33 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 						days = res.Plan.RetentionDays
 					}
 					auditOut = res.Output
-					targetSummary = fmt.Sprintf("保留%d天+可还原镜像 (清理 %d/%d 个, 预计释放 %s)", days, res.DeletedCount, res.Attempted, res.EstimatedReclaimable)
-					if res.FailedCount > 0 && res.DeletedCount == 0 {
+					reclaimText := res.EstimatedReclaimable
+					reclaimPrefix := "预计释放"
+					if res.HasActualReclaimed {
+						reclaimText = res.ActualReclaimed
+						reclaimPrefix = "实测释放"
+					}
+					if res.BuildCachePruned {
+						targetSummary = fmt.Sprintf("保留%d天+可还原镜像 (镜像 %d/%d + BuildCache %s, %s %s)",
+							days, res.DeletedCount, res.Attempted, res.BuildCacheReclaimed, reclaimPrefix, reclaimText)
+					} else {
+						targetSummary = fmt.Sprintf("保留%d天+可还原镜像 (清理 %d/%d 个, %s %s)",
+							days, res.DeletedCount, res.Attempted, reclaimPrefix, reclaimText)
+					}
+					if res.FailedCount > 0 && res.DeletedCount == 0 && !res.BuildCachePruned {
 						status = "failed"
 						errStr = fmt.Sprintf("%d 个镜像清理失败", res.FailedCount)
 					} else if res.FailedCount > 0 {
 						errStr = fmt.Sprintf("部分失败: %d 个镜像未能清理", res.FailedCount)
+					}
+					if res.BuildCacheError != "" {
+						if errStr != "" {
+							errStr += "; "
+						}
+						errStr += "Build Cache 清理失败: " + res.BuildCacheError
+						if res.DeletedCount == 0 && res.Attempted == 0 {
+							status = "failed"
+						}
 					}
 				}
 				app.Audit.Record(cfg.ID, cfg.Name, "smart_prune_images", targetSummary, "Web-User", status, time.Since(start), auditOut, errStr)
@@ -1121,13 +1142,34 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 					return
 				}
 
+				mountSuffix := ""
+				if res.DockerStorageAfter != nil && res.DockerStorageAfter.MountPoint != "" {
+					mountSuffix = fmt.Sprintf("（Docker 分区 %s）", res.DockerStorageAfter.MountPoint)
+				} else if res.Plan != nil && res.Plan.DockerStorage != nil && res.Plan.DockerStorage.MountPoint != "" {
+					mountSuffix = fmt.Sprintf("（Docker 分区 %s）", res.Plan.DockerStorage.MountPoint)
+				}
+
+				reclaimLabel := fmt.Sprintf("预计释放 %s", res.EstimatedReclaimable)
+				if res.HasActualReclaimed {
+					reclaimLabel = fmt.Sprintf("实测释放 %s", res.ActualReclaimed)
+				}
+
 				msg := "没有需要清理的历史未使用镜像"
-				if res.Attempted > 0 {
-					if res.FailedCount > 0 {
-						msg = fmt.Sprintf("已清理 %d 个旧镜像，%d 个未能删除（可能存在依赖或保护）", res.DeletedCount, res.FailedCount)
-					} else {
-						msg = fmt.Sprintf("成功清理 %d 个旧镜像，预计释放 %s", res.DeletedCount, res.EstimatedReclaimable)
+				if res.Attempted > 0 || res.BuildCachePruned || res.BuildCacheError != "" {
+					var parts []string
+					if res.Attempted > 0 {
+						if res.FailedCount > 0 {
+							parts = append(parts, fmt.Sprintf("已清理 %d 个旧镜像（%d 个未能删除）", res.DeletedCount, res.FailedCount))
+						} else {
+							parts = append(parts, fmt.Sprintf("已清理 %d 个旧镜像", res.DeletedCount))
+						}
 					}
+					if res.BuildCachePruned {
+						parts = append(parts, fmt.Sprintf("构建缓存释放 %s", res.BuildCacheReclaimed))
+					} else if res.BuildCacheError != "" {
+						parts = append(parts, "构建缓存清理失败")
+					}
+					msg = fmt.Sprintf("%s，%s%s", strings.Join(parts, "，"), reclaimLabel, mountSuffix)
 				}
 				c.JSON(http.StatusOK, gin.H{"message": msg, "data": res})
 			})

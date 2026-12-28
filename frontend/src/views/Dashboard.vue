@@ -366,16 +366,29 @@
                       </div>
                     </div>
 
-                    <div v-if="serverStatus[s.id]?.metrics?.disks?.length" class="metric-item">
+                    <div
+                      v-for="disk in getDisplayDisks(serverStatus[s.id]?.metrics?.disks)"
+                      :key="disk.mountPoint"
+                      class="metric-item"
+                      :title="formatDiskSummaryTooltip(serverStatus[s.id]?.metrics?.disks)"
+                    >
                       <div class="metric-header">
-                        <span class="metric-name">根磁盘 /</span>
+                        <span class="metric-name">
+                          {{ disk.mountPoint === '/' ? '根磁盘 /' : `数据盘 ${disk.mountPoint}` }}
+                          <span
+                            v-if="disk.mountPoint === '/' && (serverStatus[s.id]?.metrics?.disks?.length || 0) > 2"
+                            class="sub-size"
+                          >
+                            (+{{ (serverStatus[s.id]?.metrics?.disks?.length || 0) - 2 }})
+                          </span>
+                        </span>
                         <span
                           class="metric-val tabular-nums"
-                          :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0) }"
+                          :style="{ color: getMetricTextColor(disk.usagePercent || 0) }"
                         >
-                          {{ (serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
+                          {{ (disk.usagePercent || 0).toFixed(1) }}%
                           <span class="sub-size">
-                            ({{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.totalBytes || 0) }})
+                            ({{ formatBytes(disk.usedBytes || 0) }} / {{ formatBytes(disk.totalBytes || 0) }})
                           </span>
                         </span>
                       </div>
@@ -383,8 +396,8 @@
                         <div
                           class="progress-bar"
                           :style="{
-                            width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0))}%`,
-                            backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0)
+                            width: `${Math.min(100, Math.round(disk.usagePercent || 0))}%`,
+                            backgroundColor: getProgressColor(disk.usagePercent || 0)
                           }"
                         />
                       </div>
@@ -523,16 +536,29 @@
                   </div>
                 </div>
 
-                <div v-if="serverStatus[s.id]?.metrics?.disks?.length" class="metric-item">
+                <div
+                  v-for="disk in getDisplayDisks(serverStatus[s.id]?.metrics?.disks)"
+                  :key="disk.mountPoint"
+                  class="metric-item"
+                  :title="formatDiskSummaryTooltip(serverStatus[s.id]?.metrics?.disks)"
+                >
                   <div class="metric-header">
-                    <span class="metric-name">根磁盘 /</span>
+                    <span class="metric-name">
+                      {{ disk.mountPoint === '/' ? '根磁盘 /' : `数据盘 ${disk.mountPoint}` }}
+                      <span
+                        v-if="disk.mountPoint === '/' && (serverStatus[s.id]?.metrics?.disks?.length || 0) > 2"
+                        class="sub-size"
+                      >
+                        (+{{ (serverStatus[s.id]?.metrics?.disks?.length || 0) - 2 }})
+                      </span>
+                    </span>
                     <span
                       class="metric-val tabular-nums"
-                      :style="{ color: getMetricTextColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0) }"
+                      :style="{ color: getMetricTextColor(disk.usagePercent || 0) }"
                     >
-                      {{ (serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
+                      {{ (disk.usagePercent || 0).toFixed(1) }}%
                       <span class="sub-size">
-                        ({{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.usedBytes || 0) }} / {{ formatBytes(serverStatus[s.id]?.metrics?.disks[0]?.totalBytes || 0) }})
+                        ({{ formatBytes(disk.usedBytes || 0) }} / {{ formatBytes(disk.totalBytes || 0) }})
                       </span>
                     </span>
                   </div>
@@ -540,8 +566,8 @@
                     <div
                       class="progress-bar"
                       :style="{
-                        width: `${Math.min(100, Math.round(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0))}%`,
-                        backgroundColor: getProgressColor(serverStatus[s.id]?.metrics?.disks[0]?.usagePercent || 0)
+                        width: `${Math.min(100, Math.round(disk.usagePercent || 0))}%`,
+                        backgroundColor: getProgressColor(disk.usagePercent || 0)
                       }"
                     />
                   </div>
@@ -694,15 +720,23 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="根磁盘" width="110">
+            <el-table-column label="磁盘" width="132">
               <template #default="{ row }">
                 <span
                   v-if="serverStatus[row.id]?.metrics?.disks?.length"
                   class="tabular-nums"
                   style="font-weight: 600;"
-                  :style="{ color: getMetricTextColor(serverStatus[row.id]?.metrics?.disks[0]?.usagePercent || 0) }"
+                  :title="formatDiskSummaryTooltip(serverStatus[row.id]?.metrics?.disks)"
+                  :style="{ color: getMetricTextColor(getPeakDisk(serverStatus[row.id]?.metrics?.disks)?.usagePercent || 0) }"
                 >
                   {{ (serverStatus[row.id]?.metrics?.disks[0]?.usagePercent || 0).toFixed(1) }}%
+                  <span
+                    v-if="(serverStatus[row.id]?.metrics?.disks?.length || 0) > 1"
+                    class="text-muted-sm"
+                    style="font-weight: 400; margin-left: 3px;"
+                  >
+                    ({{ serverStatus[row.id]?.metrics?.disks?.length }}盘)
+                  </span>
                 </span>
                 <span v-else class="text-muted-sm">-</span>
               </template>
@@ -958,7 +992,7 @@
                 </div>
 
                 <div
-                  v-for="disk in (serverStatus[selectedServer.id]?.metrics?.disks || []).slice(0, 2)"
+                  v-for="disk in (serverStatus[selectedServer.id]?.metrics?.disks || []).slice(0, 6)"
                   :key="disk.mountPoint"
                   class="cm-box"
                 >
@@ -978,7 +1012,7 @@
                     />
                   </div>
                   <div class="cm-sub">
-                    {{ formatBytes(disk.usedBytes || 0) }} / {{ formatBytes(disk.totalBytes || 0) }}
+                    {{ formatBytes(disk.usedBytes || 0) }} / {{ formatBytes(disk.totalBytes || 0) }} · 可用 {{ formatBytes(disk.availBytes || 0) }}
                   </div>
                 </div>
               </div>
@@ -1461,6 +1495,30 @@ const getMetricTextColor = (val: number) => {
   if (val > 85) return 'var(--status-danger)'
   if (val > 70) return 'var(--status-warn)'
   return 'var(--status-ok)'
+}
+
+type DiskItem = SystemMetrics['disks'][number]
+
+const getDisplayDisks = (disks?: DiskItem[]): DiskItem[] => {
+  if (!disks || disks.length === 0) return []
+  if (disks.length <= 2) return disks
+  // 根分区优先，其次展示使用率最高的数据盘，确保高水位数据盘在大盘卡片可见
+  const root = disks.find(d => d.mountPoint === '/') || disks[0]
+  const others = disks.filter(d => d.mountPoint !== root.mountPoint)
+  const hottest = others.reduce((best, item) => ((item.usagePercent || 0) > (best.usagePercent || 0) ? item : best), others[0])
+  return [root, hottest]
+}
+
+const getPeakDisk = (disks?: DiskItem[]): DiskItem | undefined => {
+  if (!disks || disks.length === 0) return undefined
+  return disks.reduce((best, item) => ((item.usagePercent || 0) > (best.usagePercent || 0) ? item : best), disks[0])
+}
+
+const formatDiskSummaryTooltip = (disks?: DiskItem[]): string => {
+  if (!disks || disks.length === 0) return ''
+  return disks
+    .map(d => `${d.mountPoint}: ${(d.usagePercent || 0).toFixed(1)}%（已用 ${formatBytes(d.usedBytes || 0)} / 总 ${formatBytes(d.totalBytes || 0)}，可用 ${formatBytes(d.availBytes || 0)}）`)
+    .join('\n')
 }
 
 const handleHeaderMouseDown = handleDesktopHeaderMouseDown

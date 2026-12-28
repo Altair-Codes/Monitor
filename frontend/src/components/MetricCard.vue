@@ -88,9 +88,17 @@
         <span class="meta-pill meta-pill-ok tabular-nums">{{ metrics.disks.length }} 个主分区</span>
       </div>
       <div class="disk-list">
-        <div v-for="d in metrics.disks" :key="d.mountPoint" class="disk-row">
+        <div
+          v-for="d in metrics.disks"
+          :key="d.mountPoint"
+          class="disk-row"
+          :title="formatDiskTooltip(d)"
+        >
           <div class="disk-meta-line">
-            <span class="mount-badge">{{ d.mountPoint }}</span>
+            <div class="mount-head">
+              <span class="mount-badge">{{ d.mountPoint }}</span>
+              <span v-if="d.fsType" class="fs-type-pill">{{ d.fsType }}</span>
+            </div>
             <span class="disk-numbers tabular-nums">
               <strong>{{ formatBytes(d.usedBytes) }}</strong> / {{ formatBytes(d.totalBytes) }}
               <span class="pct-badge" :style="{ color: getMetricTextColor(d.usagePercent) }">
@@ -106,6 +114,15 @@
                 backgroundColor: getUsageColor(d.usagePercent)
               }"
             />
+          </div>
+          <div class="disk-sub-line tabular-nums">
+            <span class="disk-fs-name">{{ d.filesystem }}</span>
+            <span
+              class="disk-avail-text"
+              :class="{ 'disk-avail-danger': d.availBytes <= 0 || d.usagePercent >= 95 }"
+            >
+              {{ d.availBytes <= 0 ? '可用 0 B（空间已满）' : `可用 ${formatBytes(d.availBytes)}` }}
+            </span>
           </div>
         </div>
       </div>
@@ -255,6 +272,20 @@ const formatBytes = (bytes: number): string => {
   const i = Math.floor(Math.log(bytes) / Math.log(k))
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
 }
+
+const formatDiskTooltip = (d: SystemMetrics['disks'][number]): string => {
+  const reserved = Math.max(0, (d.totalBytes || 0) - (d.usedBytes || 0) - (d.availBytes || 0))
+  const parts = [
+    `设备: ${d.filesystem}${d.fsType ? ` (${d.fsType})` : ''}`,
+    `挂载点: ${d.mountPoint}`,
+    `已用: ${formatBytes(d.usedBytes)} / 总计: ${formatBytes(d.totalBytes)}`,
+    `可用: ${formatBytes(d.availBytes)}`
+  ]
+  if (reserved > 10 * 1024 * 1024) {
+    parts.push(`系统保留空间: 约 ${formatBytes(reserved)}（使用率按 Linux df 实际可写空间计算）`)
+  }
+  return parts.join('\n')
+}
 </script>
 
 <style scoped>
@@ -399,13 +430,16 @@ const formatBytes = (bytes: number): string => {
 .disk-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  max-height: 196px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .disk-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .disk-meta-line {
@@ -416,11 +450,33 @@ const formatBytes = (bytes: number): string => {
   gap: 8px;
 }
 
+.mount-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .mount-badge {
   font-weight: 600;
   font-size: 13px;
   color: var(--ink-primary);
   font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs-type-pill {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 1.5;
+  flex-shrink: 0;
 }
 
 .disk-numbers {
@@ -429,6 +485,33 @@ const formatBytes = (bytes: number): string => {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.disk-sub-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.disk-fs-name {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disk-avail-text {
+  flex-shrink: 0;
+  color: var(--ink-secondary);
+}
+
+.disk-avail-danger {
+  color: var(--status-danger);
+  font-weight: 600;
 }
 
 .pct-badge {
