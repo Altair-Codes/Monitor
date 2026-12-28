@@ -8,6 +8,15 @@ class DraggableWKWebView: WKWebView {
     var onNativeFileDragState: ((String) -> Void)?
     var onNativeFileDrop: (([URL]) -> Void)?
     private var isInterceptingExternalFileDrag = false
+    private(set) var lastLeftMouseDownEvent: NSEvent?
+
+    override var mouseDownCanMoveWindow: Bool {
+        return false
+    }
+
+    func clearLastLeftMouseDownEvent() {
+        lastLeftMouseDownEvent = nil
+    }
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
@@ -111,13 +120,17 @@ class DraggableWKWebView: WKWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let loc = convert(event.locationInWindow, from: nil)
-        // 顶部 54pt 为工具栏拖拽区，避开左侧红黄绿交通灯 (x: 0..80) 和右侧按钮区 (x > bounds.width - 480)
-        if loc.y >= bounds.height - 54 && loc.x > 80 && loc.x < bounds.width - 480 {
-            window?.performDrag(with: event)
-        } else {
-            super.mouseDown(with: event)
+        // WKWebView 默认采用翻转坐标系（isFlipped == true，y=0 在顶部），不可用裸坐标拦截 mouseDown 拖窗；
+        // 统一将事件完整透传给页面，仅由顶部工具栏显式通过 windowDragHandler 触发原生拖拽。
+        if event.type == .leftMouseDown {
+            lastLeftMouseDownEvent = event
         }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        lastLeftMouseDownEvent = nil
+        super.mouseUp(with: event)
     }
 }
 
@@ -168,9 +181,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         trimTransientCaches(completion: nil)
     }
 
+    private func beginWindowDragFromWeb() {
+        guard let win = self.window else { return }
+        // 仅在左键仍处于按下状态时触发原生拖拽，避免快速点击释放或异步 IPC 延迟误触发
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else { return }
+
+        let dragEvent: NSEvent?
+        if let current = NSApp.currentEvent,
+           current.type == .leftMouseDown,
+           current.window === win {
+            dragEvent = current
+        } else if let saved = webView?.lastLeftMouseDownEvent,
+                  saved.window === win,
+                  ProcessInfo.processInfo.systemUptime - saved.timestamp < 1.0 {
+            dragEvent = saved
+        } else {
+            dragEvent = nil
+        }
+
+        guard let event = dragEvent, event.clickCount < 2 else { return }
+        webView?.clearLastLeftMouseDownEvent()
+        win.performDrag(with: event)
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "windowDragHandler", let event = NSApp.currentEvent {
-            self.window.performDrag(with: event)
+        if message.name == "windowDragHandler" {
+            beginWindowDragFromWeb()
         } else if message.name == "windowZoomHandler" {
             self.window.performZoom(nil)
         }
@@ -967,7 +1003,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 ? NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
                 : NSColor(calibratedRed: 0.96, green: 0.97, blue: 0.98, alpha: 1.0)
         }
-        window.isMovableByWindowBackground = true // 开启鼠标按住背景/工具栏直接拖拽窗口
+        window.isMovableByWindowBackground = false // 禁止点击内容区（如终端底部）误拖窗口，仅允许顶部工具栏显式拖拽
         window.minSize = NSSize(width: 980, height: 640)
         window.delegate = self
         let shouldRestoreZoom = UserDefaults.standard.bool(forKey: windowZoomedDefaultsKey)
@@ -1252,7 +1288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
           body {
             margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-            background: #0f1117; color: #e2e8f0; user-select: none; -webkit-app-region: drag;
+            background: #0f1117; color: #e2e8f0; user-select: none;
           }
           @media (prefers-color-scheme: light) {
             body { background: #f5f7fa; color: #1e293b; }
@@ -1272,6 +1308,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             <div class="spinner"></div>
             <div class="title">正在启动本地监控核心服务...</div>
           </div>
+          <script>
+            document.addEventListener('mousedown', function(e) {
+              if (e.button === 0 && e.detail < 2 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDragHandler) {
+                window.webkit.messageHandlers.windowDragHandler.postMessage('drag');
+              }
+            });
+          </script>
         </body>
         </html>
         """
@@ -1341,6 +1384,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 window.webkit.messageHandlers.nativeBridge.postMessage({ action: action, payload: {} });
               }
             }
+            document.addEventListener('mousedown', function(e) {
+              if (e.button !== 0 || e.detail >= 2 || e.clientY > 54) return;
+              if (e.target && e.target.closest && e.target.closest('button, pre, a, input, textarea')) return;
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDragHandler) {
+                window.webkit.messageHandlers.windowDragHandler.postMessage('drag');
+              }
+            });
           </script>
         </body>
         </html>

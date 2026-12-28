@@ -73,6 +73,31 @@
           <button type="button" class="step-btn" :style="{ color: activePreset.titleColor }" title="放大字号" @click="adjustFontSize(1)">A+</button>
         </div>
 
+        <el-button
+          size="small"
+          :type="autoWrapEnabled ? 'success' : 'default'"
+          plain
+          :title="
+            autoWrapEnabled
+              ? '已开启自动换行（终端框缩窄或展开右侧目录栏时默认自动启用，按可视列宽自动折行）'
+              : '已关闭自动换行（超长行横向滚动查看；当终端框被缩窄时将自动启用换行）'
+          "
+          @click="toggleAutoWrap"
+        >
+          {{ autoWrapEnabled ? '自动换行: 开' : '自动换行: 关' }}
+        </el-button>
+
+        <el-button
+          size="small"
+          :type="sidebarOpen ? 'primary' : 'default'"
+          plain
+          :title="sidebarOpen ? '收起右侧目录查询与上传栏' : '展开右侧目录查询与上传栏（双栏模式）'"
+          @click="toggleSidebar"
+        >
+          <AppIcon name="folder" :size="12" style="margin-right: 4px;" />
+          {{ sidebarOpen ? '隐藏目录栏' : '目录与上传' }}
+        </el-button>
+
         <el-button size="small" @click="handleClear">清屏</el-button>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '还原' : '全屏' }}</el-button>
         <el-button size="small" type="primary" :disabled="connected" :loading="connecting" @click="initTerminal">重新连接</el-button>
@@ -95,7 +120,37 @@
       </div>
     </div>
 
-    <div ref="terminalEl" class="xterm-wrapper"></div>
+    <div class="terminal-split-body" :class="{ 'is-resizing': isResizingSidebar }">
+      <div ref="terminalPaneEl" class="terminal-main-pane">
+        <div ref="xtermScrollEl" class="xterm-scroll-shell" :class="{ 'is-nowrap': !autoWrapEnabled }">
+          <div ref="terminalEl" class="xterm-wrapper" :class="{ 'is-nowrap': !autoWrapEnabled }"></div>
+        </div>
+      </div>
+
+      <div
+        v-if="sidebarOpen"
+        class="split-resizer"
+        :style="{ backgroundColor: activePreset.borderColor }"
+        title="左右拖拽调整终端与目录栏宽度（双击恢复默认宽度）"
+        @mousedown="startSidebarResize"
+        @dblclick="resetSidebarWidth"
+      ></div>
+
+      <TerminalDirSidebar
+        v-if="sidebarOpen"
+        :server-id="serverId"
+        :server-user="serverUser"
+        :active="active"
+        :connected="connected"
+        :terminal-cwd="terminalCwd"
+        :theme-id="themeId"
+        :preset="activePreset"
+        :style="{ width: `${effectiveSidebarWidth}px` }"
+        @close="setSidebarOpen(false)"
+        @cd-terminal="handleSidebarCd"
+        @insert-path="handleSidebarInsertPath"
+      />
+    </div>
   </div>
 </template>
 
@@ -105,18 +160,32 @@ import { ElMessage } from 'element-plus'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
+import AppIcon from './AppIcon.vue'
+import TerminalDirSidebar from './TerminalDirSidebar.vue'
 import { getTerminalWsUrl } from '../api'
 import { useSettingsStore } from '../store/settings'
 import {
   DEFAULT_TERMINAL_BG_KEEP_MINUTES,
+  DEFAULT_TERMINAL_SIDEBAR_WIDTH,
   ENABLE_SHELL_COLORS_SNIPPET,
+  extractTerminalCwd,
   loadSavedTerminalAutoColor,
+  loadSavedTerminalAutoWrap,
   loadSavedTerminalBgKeepMinutes,
   loadSavedTerminalFontSize,
+  loadSavedTerminalSidebarOpen,
+  loadSavedTerminalSidebarWidth,
   loadSavedTerminalTheme,
+  MAX_TERMINAL_SIDEBAR_WIDTH,
+  MIN_TERMINAL_SIDEBAR_WIDTH,
+  quotePosixShellArg,
+  resolveUserHomeDir,
   saveTerminalAutoColor,
+  saveTerminalAutoWrap,
   saveTerminalBgKeepMinutes,
   saveTerminalFontSize,
+  saveTerminalSidebarOpen,
+  saveTerminalSidebarWidth,
   saveTerminalTheme,
   TERMINAL_BG_KEEP_OPTIONS,
   TERMINAL_THEMES,
@@ -136,10 +205,12 @@ const props = withDefaults(defineProps<{
   serverId: string
   serverName?: string
   serverHost?: string
+  serverUser?: string
   active?: boolean
 }>(), {
   serverName: '',
   serverHost: '',
+  serverUser: '',
   active: true
 })
 
@@ -147,7 +218,11 @@ const emit = defineEmits<{
   'session-state-change': [state: TerminalSessionState]
 }>()
 
+const NARROW_TERMINAL_WIDTH_PX = 960
+
 const containerEl = ref<HTMLElement | null>(null)
+const terminalPaneEl = ref<HTMLElement | null>(null)
+const xtermScrollEl = ref<HTMLElement | null>(null)
 const terminalEl = ref<HTMLElement | null>(null)
 const connected = ref(false)
 const connecting = ref(false)
@@ -155,6 +230,12 @@ const isFullscreen = ref(false)
 const themeId = ref<TerminalThemeId>(loadSavedTerminalTheme())
 const fontSize = ref<number>(loadSavedTerminalFontSize())
 const autoColorEnabled = ref<boolean>(loadSavedTerminalAutoColor())
+const autoWrapEnabled = ref<boolean>(loadSavedTerminalAutoWrap())
+const sidebarOpen = ref<boolean>(loadSavedTerminalSidebarOpen())
+const sidebarWidth = ref<number>(loadSavedTerminalSidebarWidth())
+const containerWidth = ref<number>(0)
+const isResizingSidebar = ref<boolean>(false)
+const terminalCwd = ref<string>('')
 const bgKeepMinutes = ref<number>(loadSavedTerminalBgKeepMinutes())
 const bgRemainingSeconds = ref(0)
 const bgTimeoutClosed = ref(false)
@@ -169,6 +250,13 @@ const bgKeepOptions = TERMINAL_BG_KEEP_OPTIONS
 const themeList = Object.values(TERMINAL_THEMES)
 const activePreset = computed(() => TERMINAL_THEMES[themeId.value] || TERMINAL_THEMES['vivid-dark'])
 const ptySizeText = computed(() => (ptyCols.value > 0 && ptyRows.value > 0 ? `${ptyCols.value} × ${ptyRows.value}` : ''))
+const defaultHomeDir = computed(() => resolveUserHomeDir(props.serverUser))
+const effectiveSidebarWidth = computed(() => {
+  const cw = containerWidth.value
+  if (cw <= 0) return sidebarWidth.value
+  const maxAllowed = Math.max(240, Math.min(MAX_TERMINAL_SIDEBAR_WIDTH, Math.floor(cw - 320)))
+  return Math.max(240, Math.min(sidebarWidth.value, maxAllowed))
+})
 
 let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
@@ -181,6 +269,9 @@ let bgKeepTimer: number | null = null
 let bgDeadlineAt = 0
 let closingByBgTimeout = false
 let refocusTimer: number | null = null
+let lastPaneWidth = 0
+let promptTailBuffer = ''
+let stopSidebarResizeListeners: (() => void) | null = null
 
 const emitSessionState = () => {
   emit('session-state-change', {
@@ -326,10 +417,35 @@ const sendResize = (cols: number, rows: number) => {
   }
 }
 
+const ensureXtermWraparoundMode = () => {
+  if (term && term.buffer.active.type === 'normal') {
+    // 确保 xterm DECAWM 自动折行模式处于开启状态，不干扰 vim/htop 等 alternate 屏幕
+    term.write('\x1b[?7h')
+  }
+}
+
+const enableAutoWrapOnShrink = () => {
+  if (!autoWrapEnabled.value) {
+    autoWrapEnabled.value = true
+    saveTerminalAutoWrap(true)
+  }
+  if (xtermScrollEl.value) {
+    xtermScrollEl.value.scrollLeft = 0
+  }
+  ensureXtermWraparoundMode()
+}
+
 const handleResize = () => {
   if (!fitAddon || !term || !terminalEl.value) return
   if (terminalEl.value.clientWidth <= 0 || terminalEl.value.clientHeight <= 0) return
+  const prevCols = term.cols
+  if (autoWrapEnabled.value) {
+    ensureXtermWraparoundMode()
+  }
   fitAddon.fit()
+  if (autoWrapEnabled.value && term.cols < prevCols) {
+    ensureXtermWraparoundMode()
+  }
   sendResize(term.cols, term.rows)
 }
 
@@ -348,6 +464,11 @@ const initTerminal = () => {
   showTimeoutBanner.value = false
   pendingTimeoutNotice.value = false
   autoColorApplied = false
+  promptTailBuffer = ''
+
+  if (sidebarOpen.value) {
+    enableAutoWrapOnShrink()
+  }
 
   if (ws) {
     const oldWs = ws
@@ -382,9 +503,32 @@ const initTerminal = () => {
 
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
+        if (containerEl.value) {
+          containerWidth.value = containerEl.value.clientWidth
+        }
+        const paneWidth = terminalPaneEl.value?.clientWidth || 0
+        if (paneWidth > 0) {
+          const shrankSignificantly = lastPaneWidth > 0 && paneWidth < lastPaneWidth - 24
+          const isNarrowPane = paneWidth < NARROW_TERMINAL_WIDTH_PX
+          if ((shrankSignificantly || isNarrowPane) && !autoWrapEnabled.value) {
+            enableAutoWrapOnShrink()
+            nextTick(scheduleFit)
+          }
+          lastPaneWidth = paneWidth
+        }
         scheduleFit()
       })
-      if (containerEl.value) resizeObserver.observe(containerEl.value)
+      if (containerEl.value) {
+        containerWidth.value = containerEl.value.clientWidth
+        resizeObserver.observe(containerEl.value)
+      }
+      if (terminalPaneEl.value) {
+        lastPaneWidth = terminalPaneEl.value.clientWidth
+        if (lastPaneWidth > 0 && lastPaneWidth < NARROW_TERMINAL_WIDTH_PX) {
+          enableAutoWrapOnShrink()
+        }
+        resizeObserver.observe(terminalPaneEl.value)
+      }
       resizeObserver.observe(terminalEl.value)
     }
   }
@@ -427,13 +571,21 @@ const initTerminal = () => {
   currentWs.onmessage = (event) => {
     if (ws !== currentWs) return
     term?.write(event.data)
-    if (
-      autoColorEnabled.value &&
-      !autoColorApplied &&
-      typeof event.data === 'string' &&
-      /[#$%>]\s*(?:\x1b\[[0-9;]*[mK])?\s*$/.test(event.data)
-    ) {
-      scheduleAutoShellColors(120)
+    if (typeof event.data === 'string') {
+      promptTailBuffer = (promptTailBuffer + event.data).slice(-600)
+      if (!term || term.buffer.active.type === 'normal') {
+        const detectedCwd = extractTerminalCwd(promptTailBuffer, defaultHomeDir.value)
+        if (detectedCwd && detectedCwd !== terminalCwd.value) {
+          terminalCwd.value = detectedCwd
+        }
+      }
+      if (
+        autoColorEnabled.value &&
+        !autoColorApplied &&
+        /[#$%>]\s*(?:\x1b\[[0-9;]*[mK])?\s*$/.test(event.data)
+      ) {
+        scheduleAutoShellColors(120)
+      }
     }
   }
 
@@ -534,6 +686,103 @@ const toggleAutoShellColors = () => {
   }
 }
 
+const toggleAutoWrap = () => {
+  const next = !autoWrapEnabled.value
+  autoWrapEnabled.value = next
+  saveTerminalAutoWrap(next)
+  if (next) {
+    if (xtermScrollEl.value) {
+      xtermScrollEl.value.scrollLeft = 0
+    }
+    ensureXtermWraparoundMode()
+    ElMessage.success('已开启自动换行，终端输出将按当前窗口宽度自动折行')
+  } else {
+    ElMessage.info('已切换为超宽横向滚动模式（缩窄终端框时将自动恢复换行）')
+  }
+  nextTick(scheduleFit)
+}
+
+const setSidebarOpen = (open: boolean) => {
+  sidebarOpen.value = open
+  saveTerminalSidebarOpen(open)
+  if (open) {
+    // 展开右侧目录栏会使终端框缩窄，默认启用自动换行并重新自适应列宽
+    enableAutoWrapOnShrink()
+  }
+  nextTick(() => {
+    scheduleFit()
+    window.setTimeout(handleResize, 60)
+  })
+}
+
+const toggleSidebar = () => {
+  setSidebarOpen(!sidebarOpen.value)
+}
+
+const startSidebarResize = (e: MouseEvent) => {
+  if (e.button !== 0 || !containerEl.value) return
+  e.preventDefault()
+  const startX = e.clientX
+  const startWidth = effectiveSidebarWidth.value
+  const totalWidth = containerEl.value.clientWidth
+  const maxWidth = Math.max(
+    MIN_TERMINAL_SIDEBAR_WIDTH,
+    Math.min(MAX_TERMINAL_SIDEBAR_WIDTH, Math.floor(totalWidth - 320))
+  )
+
+  isResizingSidebar.value = true
+
+  const onMove = (moveEv: MouseEvent) => {
+    const delta = startX - moveEv.clientX
+    const nextWidth = Math.max(MIN_TERMINAL_SIDEBAR_WIDTH, Math.min(maxWidth, startWidth + delta))
+    if (nextWidth > sidebarWidth.value) {
+      // 拉宽目录栏导致终端框被缩窄，默认启用自动换行
+      enableAutoWrapOnShrink()
+    }
+    sidebarWidth.value = Math.round(nextWidth)
+    scheduleFit()
+  }
+
+  const cleanup = () => {
+    isResizingSidebar.value = false
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', cleanup)
+    window.removeEventListener('blur', cleanup)
+    stopSidebarResizeListeners = null
+    saveTerminalSidebarWidth(sidebarWidth.value)
+    nextTick(scheduleFit)
+  }
+
+  stopSidebarResizeListeners = cleanup
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', cleanup)
+  window.addEventListener('blur', cleanup)
+}
+
+const resetSidebarWidth = () => {
+  sidebarWidth.value = DEFAULT_TERMINAL_SIDEBAR_WIDTH
+  saveTerminalSidebarWidth(DEFAULT_TERMINAL_SIDEBAR_WIDTH)
+  nextTick(scheduleFit)
+}
+
+const handleSidebarCd = (targetPath: string) => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    ElMessage.warning('终端未连接，请先点击「重新连接」')
+    return
+  }
+  ws.send(`cd ${quotePosixShellArg(targetPath)}\r`)
+  term?.focus()
+}
+
+const handleSidebarInsertPath = (targetPath: string) => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    ElMessage.warning('终端未连接，请先点击「重新连接」')
+    return
+  }
+  ws.send(`${quotePosixShellArg(targetPath)} `)
+  term?.focus()
+}
+
 const toggleFullscreen = () => {
   isFullscreen.value = !isFullscreen.value
   nextTick(scheduleFit)
@@ -558,6 +807,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopSidebarResizeListeners?.()
   stopBgKeepTimer()
   clearAutoColorTimer()
   if (refocusTimer !== null) {
@@ -759,12 +1009,71 @@ onBeforeUnmount(() => {
   padding: 0 5px;
 }
 
-.xterm-wrapper {
+.terminal-split-body {
+  display: flex;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   width: 100%;
+  overflow: hidden;
+}
+
+.terminal-split-body.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.terminal-main-pane {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.xterm-scroll-shell {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.xterm-scroll-shell.is-nowrap {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.xterm-wrapper {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
   padding: 8px 10px;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+.xterm-wrapper.is-nowrap {
+  flex: 0 0 auto;
+  min-width: 100%;
+  width: max(100%, 1680px);
+}
+
+.split-resizer {
+  width: 4px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  opacity: 0.55;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.split-resizer:hover,
+.terminal-split-body.is-resizing .split-resizer {
+  opacity: 1;
+  background-color: #3b82f6 !important;
 }
 </style>

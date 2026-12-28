@@ -1630,7 +1630,7 @@
           <div class="panel-header terminal-panel-header">
             <div>
               <h1 class="panel-title">Web SSH 终端</h1>
-              <p class="panel-subtitle">通过本地安全通道直连远端主机交互式 Shell，支持窗口自适应扩展与多彩终端主题</p>
+              <p class="panel-subtitle">通过本地安全通道直连远端主机交互式 Shell，支持双栏目录查询上传、缩窄自动换行与多彩终端主题</p>
             </div>
           </div>
 
@@ -1641,6 +1641,7 @@
             :server-id="currentServer.id"
             :server-name="currentServer.name"
             :server-host="currentServer.host"
+            :server-user="currentServer.user"
             :active="activeTab === 'terminal'"
             @session-state-change="handleTerminalSessionStateChange"
           />

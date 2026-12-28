@@ -15,7 +15,7 @@ export function getDesktopWindowBridge(): DesktopWindowBridge | null {
 }
 
 const INTERACTIVE_SELECTOR =
-  'button, .el-button, input, textarea, select, .el-select, a, .clickable, .el-tag, .el-dropdown, .win-titlebar-controls'
+  'button, .el-button, input, textarea, select, .el-select, a, .clickable, .el-tag, .el-dropdown, .win-titlebar-controls, [role="button"], .xterm'
 
 function isEdgeResizeHit(e: MouseEvent): boolean {
   if (typeof window === 'undefined') return false
@@ -38,6 +38,7 @@ export function handleDesktopHeaderMouseDown(e: MouseEvent): void {
     webkit?: { messageHandlers?: { windowDragHandler?: { postMessage: (msg: string) => void } } }
   }
   if (w.webkit?.messageHandlers?.windowDragHandler) {
+    if (e.detail >= 2) return
     w.webkit.messageHandlers.windowDragHandler.postMessage('drag')
     return
   }

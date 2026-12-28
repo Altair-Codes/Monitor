@@ -116,9 +116,15 @@ const STORAGE_THEME_KEY = 'monitor_terminal_theme_v1'
 const STORAGE_FONT_KEY = 'monitor_terminal_fontsize_v1'
 const STORAGE_AUTO_COLOR_KEY = 'monitor_terminal_auto_color_v1'
 const STORAGE_BG_KEEP_MINUTES_KEY = 'monitor_terminal_bg_keep_minutes_v1'
+const STORAGE_SIDEBAR_OPEN_KEY = 'monitor_terminal_sidebar_open_v1'
+const STORAGE_SIDEBAR_WIDTH_KEY = 'monitor_terminal_sidebar_width_v1'
+const STORAGE_AUTO_WRAP_KEY = 'monitor_terminal_auto_wrap_v1'
 
 export const TERMINAL_BG_KEEP_OPTIONS = [3, 5, 10, 15, 30] as const
 export const DEFAULT_TERMINAL_BG_KEEP_MINUTES = 5
+export const DEFAULT_TERMINAL_SIDEBAR_WIDTH = 340
+export const MIN_TERMINAL_SIDEBAR_WIDTH = 260
+export const MAX_TERMINAL_SIDEBAR_WIDTH = 560
 
 export function loadSavedTerminalTheme(): TerminalThemeId {
   try {
@@ -195,6 +201,146 @@ export function saveTerminalBgKeepMinutes(minutes: number): void {
   }
 }
 
+export function loadSavedTerminalSidebarOpen(): boolean {
+  try {
+    const val = localStorage.getItem(STORAGE_SIDEBAR_OPEN_KEY)
+    if (val === 'false' || val === '0') return false
+    if (val === 'true' || val === '1') return true
+  } catch {
+    // 忽略存储读取异常
+  }
+  return true
+}
+
+export function saveTerminalSidebarOpen(open: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_SIDEBAR_OPEN_KEY, open ? 'true' : 'false')
+  } catch {
+    // 忽略存储写入异常
+  }
+}
+
+export function loadSavedTerminalSidebarWidth(): number {
+  try {
+    const num = Number(localStorage.getItem(STORAGE_SIDEBAR_WIDTH_KEY))
+    if (
+      Number.isFinite(num) &&
+      num >= MIN_TERMINAL_SIDEBAR_WIDTH &&
+      num <= MAX_TERMINAL_SIDEBAR_WIDTH
+    ) {
+      return Math.round(num)
+    }
+  } catch {
+    // 忽略存储读取异常
+  }
+  return DEFAULT_TERMINAL_SIDEBAR_WIDTH
+}
+
+export function saveTerminalSidebarWidth(width: number): void {
+  try {
+    const clamped = Math.max(
+      MIN_TERMINAL_SIDEBAR_WIDTH,
+      Math.min(MAX_TERMINAL_SIDEBAR_WIDTH, Math.round(width))
+    )
+    localStorage.setItem(STORAGE_SIDEBAR_WIDTH_KEY, String(clamped))
+  } catch {
+    // 忽略存储写入异常
+  }
+}
+
+export function loadSavedTerminalAutoWrap(): boolean {
+  try {
+    const val = localStorage.getItem(STORAGE_AUTO_WRAP_KEY)
+    if (val === 'false' || val === '0') return false
+  } catch {
+    // 忽略存储读取异常
+  }
+  return true
+}
+
+export function saveTerminalAutoWrap(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_AUTO_WRAP_KEY, enabled ? 'true' : 'false')
+  } catch {
+    // 忽略存储写入异常
+  }
+}
+
+export function resolveUserHomeDir(username?: string): string {
+  const clean = (username || '').trim()
+  if (!clean) return '/'
+  if (clean === 'root') return '/root'
+  return `/home/${clean}`
+}
+
+export function normalizePosixPath(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return '/'
+  const collapsed = trimmed.replace(/\/{2,}/g, '/')
+  if (collapsed.length > 1 && collapsed.endsWith('/')) {
+    return collapsed.slice(0, -1)
+  }
+  return collapsed.startsWith('/') ? collapsed : `/${collapsed}`
+}
+
+export function quotePosixShellArg(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+// 从终端输出流（OSC 7 序列或常见 Shell 提示符）提取当前绝对工作目录
+export function extractTerminalCwd(chunk: string, fallbackHomeDir: string): string | null {
+  if (!chunk) return null
+
+  // 1. 优先识别标准 OSC 7 (file://host/path)
+  const osc7Regex = /\x1b\]7;file:\/\/[^/\x07\x1b]*(\/[^\x07\x1b]*)(?:\x07|\x1b\\)/g
+  let oscMatch: RegExpExecArray | null = null
+  let lastOscPath: string | null = null
+  while ((oscMatch = osc7Regex.exec(chunk)) !== null) {
+    try {
+      lastOscPath = normalizePosixPath(decodeURIComponent(oscMatch[1]))
+    } catch {
+      lastOscPath = normalizePosixPath(oscMatch[1])
+    }
+  }
+  if (lastOscPath) {
+    return lastOscPath
+  }
+
+  // 2. 剥离 ANSI 转义序列后解析最后一行常见提示符 (如 root@host:/var/log# / ubuntu@host:~/app$)
+  const cleaned = chunk
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-Z\\-_]/g, '')
+    .replace(/\r/g, '')
+
+  const lines = cleaned.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    if (!line) continue
+
+    const promptMatch = line.match(
+      /^(?:\([^)]+\)\s*)?([A-Za-z0-9._-]+)@[A-Za-z0-9._-]+:(~(?:\/[^\r\n#$%>]*)?|\/[^\r\n#$%>]*)\s*[#$%>]\s*$/
+    )
+    if (!promptMatch) {
+      return null
+    }
+    const promptUser = promptMatch[1]
+    const rawDir = promptMatch[2].trim()
+    if (rawDir === '~' || rawDir.startsWith('~/')) {
+      const home = promptUser === 'root'
+        ? '/root'
+        : (promptUser ? `/home/${promptUser}` : (fallbackHomeDir || '/'))
+      const suffix = rawDir === '~' ? '' : rawDir.slice(1)
+      return normalizePosixPath(`${home}${suffix}`)
+    }
+    if (rawDir.startsWith('/')) {
+      return normalizePosixPath(rawDir)
+    }
+    return null
+  }
+  return null
+}
+
 // 兼容极简系统/容器未默认开启 ls 彩色与彩色提示符时的自动/手动着色命令（前置空格兼容 bash 忽略历史记录）
 export const ENABLE_SHELL_COLORS_SNIPPET =
-  " export CLICOLOR=1; alias ls='ls --color=auto' ll='ls -la --color=auto' grep='grep --color=auto'; export PS1='\\[\\e[1;36m\\]\\u\\[\\e[0m\\]@\\[\\e[1;32m\\]\\h\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n"
+  " shopt -s checkwinsize 2>/dev/null; export CLICOLOR=1; alias ls='ls --color=auto' ll='ls -la --color=auto' grep='grep --color=auto'; export PS1='\\[\\e[1;36m\\]\\u\\[\\e[0m\\]@\\[\\e[1;32m\\]\\h\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n"
