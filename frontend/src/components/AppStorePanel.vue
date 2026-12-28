@@ -27,6 +27,41 @@
       </div>
     </div>
 
+    <!-- 宿主机 Docker 引擎状态横幅 -->
+    <div
+      v-if="hostEnv"
+      class="docker-env-banner"
+      :class="hostEnv.dockerRunning ? 'ready' : hostEnv.dockerInstalled ? 'stopped' : 'missing'"
+    >
+      <div class="deb-info">
+        <span class="deb-dot" />
+        <template v-if="hostEnv.dockerRunning">
+          <strong>Docker 引擎运行中</strong>
+          <span v-if="hostEnv.dockerVersion" class="mono-val deb-ver">v{{ hostEnv.dockerVersion }}</span>
+          <span v-if="hostEnv.composeVersion" class="mono-val deb-ver">Compose v{{ hostEnv.composeVersion }}</span>
+          <span class="deb-desc">支持容器部署的应用将默认装入 Docker，所有安装均需双重确认。</span>
+        </template>
+        <template v-else-if="hostEnv.dockerInstalled">
+          <strong>检测到 Docker 已安装但服务未启动</strong>
+          <span class="deb-desc">请先启动 Docker 守护进程，方可将应用安装为 Docker 容器。</span>
+        </template>
+        <template v-else>
+          <strong>尚未检测到 Docker 引擎</strong>
+          <span class="deb-desc">可先通过双重确认安装 Docker CE + Compose v2，随后即可将全部应用一键装入 Docker 容器。</span>
+        </template>
+      </div>
+      <div v-if="!hostEnv.dockerRunning" class="deb-actions">
+        <el-button
+          size="small"
+          :type="hostEnv.dockerInstalled ? 'warning' : 'primary'"
+          class="apple-btn"
+          @click="openInstallForApp('docker')"
+        >
+          {{ hostEnv.dockerInstalled ? '修复并启动 Docker（双重确认）' : '一键安装 Docker 引擎' }}
+        </el-button>
+      </div>
+    </div>
+
     <!-- 分类筛选条 -->
     <div class="cat-strip">
       <button
@@ -80,8 +115,8 @@
               </div>
             </div>
           </div>
-          <span class="state-pill" :class="app.installed ? 'ok' : 'idle'">
-            {{ app.installed ? '已安装' : '未安装' }}
+          <span class="state-pill" :class="cardStateClass(app)">
+            {{ cardStateText(app) }}
           </span>
         </div>
 
@@ -101,13 +136,27 @@
               >
                 {{ m === 'docker' ? 'Docker 容器' : '宿主机原生' }}
               </el-tag>
+              <el-tag
+                v-if="hostEnv?.dockerRunning && app.deployModes.includes('docker')"
+                size="small"
+                effect="light"
+                type="success"
+              >
+                可装入 Docker
+              </el-tag>
             </span>
           </div>
           <div class="spec-row">
-            <span class="spec-k">默认端口</span>
+            <span class="spec-k">{{ app.noPort ? '服务类型' : '默认端口' }}</span>
             <span class="spec-v mono-val tabular-nums">{{ app.portsLabel }}</span>
           </div>
-          <div v-if="app.installed && app.installedInstances && app.installedInstances.length > 0" class="spec-row">
+          <div v-if="app.id === 'docker' && app.installedLabel" class="spec-row">
+            <span class="spec-k">引擎状态</span>
+            <span class="spec-v mono-val" :class="app.installed ? 'ok-txt' : 'warn-txt'">
+              {{ app.installedLabel }}
+            </span>
+          </div>
+          <div v-else-if="app.installed && app.installedInstances && app.installedInstances.length > 0" class="spec-row">
             <span class="spec-k">已检测到</span>
             <span class="spec-v mono-val ok-txt tabular-nums">
               {{ app.installedInstances.map((i) => `${i.deployMode}:${i.port}`).join(' / ') }}
@@ -122,7 +171,7 @@
             :class="app.installed ? 'apple-btn' : 'apple-btn primary-btn'"
             @click="openInstallWizard(app)"
           >
-            {{ app.installed ? '重新 / 额外实例安装' : '一键安装' }}
+            {{ cardPrimaryBtnText(app) }}
           </el-button>
           <el-button
             v-if="app.id === 'jenkins' && app.installed"
@@ -177,6 +226,18 @@
           <span class="mono-val">({{ settingsStore.maskHost(serverHost) }})</span>
         </div>
 
+        <div
+          v-if="installForm.deployMode === 'docker' && hostEnv && !hostEnv.dockerRunning"
+          class="docker-missing-inline"
+        >
+          <span>
+            {{ hostEnv.dockerInstalled ? '检测到 Docker 服务未启动，容器模式无法直接执行。' : '当前主机未安装 Docker，无法直接部署容器模式。' }}
+          </span>
+          <el-button size="small" type="warning" plain @click="openInstallForApp('docker')">
+            {{ hostEnv.dockerInstalled ? '修复并启动 Docker' : '先安装 Docker 引擎' }}
+          </el-button>
+        </div>
+
         <el-form label-width="118px" size="default">
           <el-form-item label="部署方式">
             <el-radio-group v-model="installForm.deployMode">
@@ -185,7 +246,7 @@
                 :key="m"
                 :label="m"
               >
-                {{ m === 'docker' ? 'Docker 容器（推荐）' : '宿主机原生服务' }}
+                {{ m === 'docker' ? (hostEnv?.dockerRunning ? 'Docker 容器（推荐）' : 'Docker 容器') : '宿主机原生服务' }}
               </el-radio-button>
             </el-radio-group>
           </el-form-item>
@@ -199,7 +260,7 @@
             </el-form-item>
           </template>
 
-          <el-form-item :label="activeApp.secondaryPort ? '主监听端口' : '映射端口'" required>
+          <el-form-item v-if="!activeApp.noPort" :label="activeApp.secondaryPort ? '主监听端口' : '映射端口'" required>
             <div class="port-row">
               <el-input-number v-model="installForm.port" :min="1" :max="65535" controls-position="right" />
               <template v-if="activeApp.secondaryPort">
@@ -225,7 +286,20 @@
             :required="f.required"
           >
             <div class="param-input-row">
+              <el-select
+                v-if="f.type === 'select'"
+                v-model="installForm.params[f.key]"
+                style="width: 100%;"
+              >
+                <el-option
+                  v-for="opt in f.options || []"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                />
+              </el-select>
               <el-input
+                v-else
                 v-model="installForm.params[f.key]"
                 :type="f.type === 'password' ? 'password' : 'text'"
                 :show-password="f.type === 'password'"
@@ -256,11 +330,15 @@
             <span class="sk">应用 / 模式</span>
             <span class="sv">{{ preflightResult.appName }} · {{ preflightResult.deployMode === 'docker' ? 'Docker' : '宿主机' }}</span>
           </div>
-          <div class="sum-item">
+          <div v-if="preflightResult.port > 0" class="sum-item">
             <span class="sk">监听端口</span>
             <span class="sv mono-val tabular-nums">
               {{ preflightResult.port }}{{ preflightResult.secondaryPort ? ` / ${preflightResult.secondaryPort}` : '' }}
             </span>
+          </div>
+          <div v-else class="sum-item">
+            <span class="sk">服务类型</span>
+            <span class="sv">系统引擎服务（无监听端口）</span>
           </div>
           <div class="sum-item">
             <span class="sk">下载来源</span>
@@ -295,7 +373,19 @@
         </el-collapse>
 
         <div v-if="!preflightResult.canProceed" class="blocker-alert">
-          预检存在红色阻塞项，请点击「返回修改参数」调整端口、容器名或部署方式后再试。
+          <div class="blocker-text">
+            预检存在红色阻塞项，请点击「返回修改参数」调整端口、容器名或部署方式后再试。
+          </div>
+          <el-button
+            v-if="preflightHasDockerBlocker"
+            size="small"
+            type="danger"
+            plain
+            style="margin-top: 8px;"
+            @click="openInstallForApp('docker')"
+          >
+            立即安装 Docker 引擎（双重确认）
+          </el-button>
         </div>
 
         <div v-else class="verify-gate">
@@ -326,7 +416,7 @@
           </div>
           <div class="final-meta mono-val">
             <span>方式：{{ preflightResult.deployMode === 'docker' ? 'Docker 容器' : '宿主机原生' }}</span>
-            <span>端口：{{ preflightResult.port }}{{ preflightResult.secondaryPort ? ` / ${preflightResult.secondaryPort}` : '' }}</span>
+            <span v-if="preflightResult.port > 0">端口：{{ preflightResult.port }}{{ preflightResult.secondaryPort ? ` / ${preflightResult.secondaryPort}` : '' }}</span>
             <span v-if="preflightResult.dataDir">数据目录：{{ preflightResult.dataDir }}</span>
           </div>
           <p class="final-source">
@@ -393,7 +483,7 @@
             {{ taskStateLabel(activeTask.status) }}
           </span>
           <span>部署：{{ activeTask.deployMode === 'docker' ? 'Docker' : '宿主机' }}</span>
-          <span>端口：{{ activeTask.port }}</span>
+          <span v-if="activeTask.port > 0">端口：{{ activeTask.port }}</span>
           <span>耗时：{{ formatDuration(activeTask.durationMs) }}</span>
         </div>
 
@@ -401,6 +491,24 @@
 
         <div v-if="activeTask.status === 'failed' && activeTask.error" class="task-err-bar">
           异常信息：{{ activeTask.error }}
+        </div>
+
+        <!-- Docker 引擎安装成功引导区 -->
+        <div v-if="activeTask.status === 'success' && activeTask.appId === 'docker'" class="jenkins-post-box">
+          <div class="jp-title">Docker 引擎已安装并启动成功</div>
+          <div class="field-help" style="margin-top: 0;">
+            侧栏的「Docker 容器管理」「镜像仓库」「Compose 编排栈」「数据卷」与「网络管理」已自动解锁，现在可将应用商店中所有支持容器的应用安装到 Docker 中。
+          </div>
+          <div class="jp-actions">
+            <el-button
+              size="small"
+              type="primary"
+              class="apple-btn primary-btn"
+              @click="taskModalVisible = false"
+            >
+              返回商店部署容器应用
+            </el-button>
+          </div>
         </div>
 
         <!-- Jenkins 安装成功后的快捷操作区 -->
@@ -455,6 +563,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import {
+  type AppStoreHostEnv,
   type AppStoreInstallTask,
   type AppStoreItem,
   type AppStorePreflightResult,
@@ -483,6 +592,7 @@ const emit = defineEmits<{
 const settingsStore = useSettingsStore()
 
 const catalog = ref<AppStoreItem[]>([])
+const hostEnv = ref<AppStoreHostEnv | null>(null)
 const recentTasks = ref<AppStoreInstallTask[]>([])
 const loading = ref(false)
 const activeCategory = ref('all')
@@ -556,6 +666,33 @@ const stepTwoDisabled = computed(() => {
   return countdown.value > 0
 })
 
+const preflightHasDockerBlocker = computed(() =>
+  Boolean(preflightResult.value?.checks?.some((c) => c.key === 'docker' && c.status === 'error'))
+)
+
+const cardStateClass = (app: AppStoreItem) => {
+  if (app.id === 'docker' && hostEnv.value?.dockerInstalled && !hostEnv.value.dockerRunning) {
+    return 'warn'
+  }
+  return app.installed ? 'ok' : 'idle'
+}
+
+const cardStateText = (app: AppStoreItem) => {
+  if (app.id === 'docker') {
+    if (app.installedLabel) return app.installedLabel
+    return app.installed ? '运行中' : '未安装'
+  }
+  return app.installed ? '已安装' : '未安装'
+}
+
+const cardPrimaryBtnText = (app: AppStoreItem) => {
+  if (app.id === 'docker') {
+    if (app.installed) return '更新配置 / 重装'
+    return hostEnv.value?.dockerInstalled ? '修复并启动 Docker' : '安装 Docker 引擎'
+  }
+  return app.installed ? '重新 / 额外实例安装' : '一键安装'
+}
+
 const clearCountdown = () => {
   if (countdownTimer !== null) {
     window.clearInterval(countdownTimer)
@@ -600,6 +737,7 @@ const fetchCatalog = async (force = false) => {
       getAppStoreTasks(props.serverId).catch(() => ({ data: [] as AppStoreInstallTask[] }))
     ])
     catalog.value = catRes.data || []
+    hostEnv.value = catRes.env || null
     recentTasks.value = taskRes.data || []
   } catch (err: any) {
     ElMessage.error(`加载应用商店目录失败: ${err.message}`)
@@ -620,12 +758,18 @@ const openInstallWizard = (app: AppStoreItem) => {
   for (const f of app.fields || []) {
     params[f.key] = f.defaultValue || ''
   }
+  let defaultMode: 'docker' | 'host' = app.recommendedMode || app.deployModes[0] || 'docker'
+  if (hostEnv.value?.dockerRunning && app.deployModes.includes('docker')) {
+    defaultMode = 'docker'
+  } else if (hostEnv.value && !hostEnv.value.dockerRunning && app.deployModes.includes('host')) {
+    defaultMode = 'host'
+  }
   installForm.value = {
-    deployMode: app.recommendedMode || app.deployModes[0] || 'docker',
+    deployMode: defaultMode,
     containerName: app.defaultContainerName,
     image: app.defaultImage,
-    port: app.defaultPort,
-    secondaryPort: app.secondaryPort || 0,
+    port: app.noPort ? 0 : app.defaultPort,
+    secondaryPort: app.noPort ? 0 : (app.secondaryPort || 0),
     dataDir: app.defaultDataDir,
     memoryLimit: app.defaultMemoryLimit || '',
     params
@@ -653,8 +797,8 @@ const runPreflight = async () => {
       deployMode: installForm.value.deployMode,
       containerName: installForm.value.containerName,
       image: installForm.value.image,
-      port: installForm.value.port,
-      secondaryPort: activeApp.value.secondaryPort ? installForm.value.secondaryPort : undefined,
+      port: activeApp.value.noPort ? 0 : installForm.value.port,
+      secondaryPort: !activeApp.value.noPort && activeApp.value.secondaryPort ? installForm.value.secondaryPort : undefined,
       dataDir: installForm.value.dataDir,
       memoryLimit: installForm.value.memoryLimit,
       params: installForm.value.params
@@ -685,8 +829,8 @@ const confirmExecuteInstall = async () => {
       deployMode: installForm.value.deployMode,
       containerName: installForm.value.containerName,
       image: installForm.value.image,
-      port: installForm.value.port,
-      secondaryPort: activeApp.value.secondaryPort ? installForm.value.secondaryPort : undefined,
+      port: activeApp.value.noPort ? 0 : installForm.value.port,
+      secondaryPort: !activeApp.value.noPort && activeApp.value.secondaryPort ? installForm.value.secondaryPort : undefined,
       dataDir: installForm.value.dataDir,
       memoryLimit: installForm.value.memoryLimit,
       params: installForm.value.params,
@@ -899,6 +1043,87 @@ defineExpose({
   gap: 7px;
 }
 
+.docker-env-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+}
+
+.docker-env-banner.ready {
+  background: var(--status-ok-bg);
+  border-color: var(--status-ok-border);
+}
+
+.docker-env-banner.stopped {
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+}
+
+.docker-env-banner.missing {
+  background: var(--accent-primary-soft);
+  border-color: var(--border-strong);
+}
+
+.deb-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ink-primary);
+}
+
+.deb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.docker-env-banner.ready .deb-dot { background: var(--status-ok); }
+.docker-env-banner.stopped .deb-dot { background: var(--status-warn); }
+.docker-env-banner.missing .deb-dot { background: var(--accent-primary); }
+
+.deb-ver {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.deb-desc {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.docker-missing-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  color: var(--ink-primary);
+  font-size: 12px;
+}
+
+.warn-txt {
+  color: var(--status-warn);
+  font-weight: 600;
+}
+
 .cat-chip {
   height: 29px;
   padding: 0 12px;
@@ -1063,6 +1288,12 @@ defineExpose({
   color: var(--ink-muted);
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
+}
+
+.state-pill.warn {
+  color: var(--status-warn);
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
 }
 
 .state-pill.running {

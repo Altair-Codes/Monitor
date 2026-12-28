@@ -27,10 +27,27 @@ const (
 	maxTaskLogBytes = 256 * 1024 // 单任务日志保留上限 256 KB
 )
 
+// HostEnvInfo 描述目标服务器容器引擎与系统包管理环境概要
+type HostEnvInfo struct {
+	DockerInstalled bool   `json:"dockerInstalled"`
+	DockerRunning   bool   `json:"dockerRunning"`
+	DockerVersion   string `json:"dockerVersion,omitempty"`
+	ComposeVersion  string `json:"composeVersion,omitempty"`
+	OSName          string `json:"osName,omitempty"`
+	PkgManager      string `json:"pkgManager,omitempty"`
+}
+
+// CatalogResponse 应用商店目录接口响应体（含宿主机 Docker 运行态）
+type CatalogResponse struct {
+	Items []CatalogAppStatus `json:"items"`
+	Env   HostEnvInfo        `json:"env"`
+}
+
 // CatalogAppStatus 描述单款应用在某台服务器上的实时状态
 type CatalogAppStatus struct {
 	AppTemplate
 	Installed          bool                      `json:"installed"`
+	InstalledLabel     string                    `json:"installedLabel,omitempty"`
 	InstalledInstances []detector.MiddlewareInfo `json:"installedInstances,omitempty"`
 }
 
@@ -203,21 +220,163 @@ func NewManager(pool *sshpool.Pool, det *detector.Detector, auditMgr *audit.Audi
 	}
 }
 
-// GetCatalogWithStatus 获取应用商店目录并关联当前服务器已检测到的服务实例
-func (m *Manager) GetCatalogWithStatus(cfg config.ServerConfig, force bool) ([]CatalogAppStatus, error) {
-	catalog := GetCatalog()
-	var detected []detector.MiddlewareInfo
-	if m.detector != nil {
-		if list, err := m.detector.DetectWithOptions(cfg, force); err == nil {
-			detected = list
+const hostEnvScript = `echo '===OS==='
+if [ -f /etc/os-release ]; then grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null || true; fi
+echo '===PKG==='
+if command -v apt-get >/dev/null 2>&1; then echo apt-get; elif command -v dnf >/dev/null 2>&1; then echo dnf; elif command -v yum >/dev/null 2>&1; then echo yum; else echo none; fi
+echo '===DOCKER==='
+if command -v docker >/dev/null 2>&1; then
+  if docker info >/dev/null 2>&1; then echo running; else echo stopped; fi
+else
+  echo missing
+fi
+echo '===DOCKER_VER==='
+if command -v docker >/dev/null 2>&1; then docker --version 2>/dev/null || true; fi
+echo '===COMPOSE_VER==='
+if command -v docker >/dev/null 2>&1; then
+  docker compose version --short 2>/dev/null || docker compose version 2>/dev/null || docker-compose --version 2>/dev/null || true
+elif command -v docker-compose >/dev/null 2>&1; then
+  docker-compose --version 2>/dev/null || true
+fi
+echo '===END==='`
+
+var reSemverToken = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?)`)
+
+func parseHostEnvOutput(out string) HostEnvInfo {
+	sections := make(map[string][]string)
+	cur := ""
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "===") && strings.HasSuffix(line, "===") {
+			cur = strings.Trim(line, "=")
+			sections[cur] = nil
+			continue
+		}
+		if cur != "" {
+			sections[cur] = append(sections[cur], line)
 		}
 	}
+
+	var env HostEnvInfo
+	for _, l := range sections["OS"] {
+		if strings.HasPrefix(l, "PRETTY_NAME=") {
+			env.OSName = strings.Trim(strings.TrimPrefix(l, "PRETTY_NAME="), "\"'")
+			break
+		}
+	}
+	if len(sections["PKG"]) > 0 {
+		env.PkgManager = strings.TrimSpace(sections["PKG"][0])
+	}
+	if len(sections["DOCKER"]) > 0 {
+		state := strings.TrimSpace(sections["DOCKER"][0])
+		env.DockerInstalled = state == "running" || state == "stopped"
+		env.DockerRunning = state == "running"
+	}
+	for _, l := range sections["DOCKER_VER"] {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if m := reSemverToken.FindStringSubmatch(l); len(m) >= 2 {
+			env.DockerVersion = m[1]
+		} else {
+			env.DockerVersion = l
+		}
+		break
+	}
+	for _, l := range sections["COMPOSE_VER"] {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if m := reSemverToken.FindStringSubmatch(l); len(m) >= 2 {
+			env.ComposeVersion = m[1]
+		} else {
+			env.ComposeVersion = l
+		}
+		break
+	}
+	return env
+}
+
+func (m *Manager) detectHostEnv(cfg config.ServerConfig, force bool) HostEnvInfo {
+	if m.pool == nil {
+		return HostEnvInfo{}
+	}
+	key := "appstore-env|" + sshpool.ServerCachePrefix(cfg)
+	val, err := m.pool.DoCoalesced(key, 15*time.Second, force, func() (any, error) {
+		out, err := m.pool.RunCommand(cfg, hostEnvScript, 10*time.Second)
+		if err != nil {
+			return HostEnvInfo{}, err
+		}
+		return parseHostEnvOutput(out), nil
+	})
+	if err != nil {
+		return HostEnvInfo{}
+	}
+	env, _ := val.(HostEnvInfo)
+	return env
+}
+
+// GetCatalogWithStatus 获取应用商店目录并关联当前服务器已检测到的服务实例与 Docker 环境状态
+func (m *Manager) GetCatalogWithStatus(cfg config.ServerConfig, force bool) (*CatalogResponse, error) {
+	catalog := GetCatalog()
+	var (
+		detected []detector.MiddlewareInfo
+		env      HostEnvInfo
+		wg       sync.WaitGroup
+	)
+	if m.detector != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if list, err := m.detector.DetectWithOptions(cfg, force); err == nil {
+				detected = list
+			}
+		}()
+	}
+	if m.pool != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			env = m.detectHostEnv(cfg, force)
+		}()
+	}
+	wg.Wait()
+
 	byType := make(map[string][]detector.MiddlewareInfo)
 	for _, mw := range detected {
-		byType[mw.Type] = append(byType[mw.Type], mw)
+		t := mw.Type
+		if t == "mysql" {
+			sigText := strings.ToLower(mw.Image + " " + mw.Process + " " + mw.Version + " " + mw.ContainerName)
+			if strings.Contains(sigText, "mariadb") {
+				t = "mariadb"
+			}
+		}
+		byType[t] = append(byType[t], mw)
 	}
+
 	out := make([]CatalogAppStatus, len(catalog))
 	for i, tpl := range catalog {
+		if tpl.ID == "docker" {
+			installedLabel := ""
+			if env.DockerRunning {
+				if env.DockerVersion != "" {
+					installedLabel = "运行中 · " + env.DockerVersion
+				} else {
+					installedLabel = "运行中"
+				}
+			} else if env.DockerInstalled {
+				installedLabel = "已安装但未启动"
+			}
+			out[i] = CatalogAppStatus{
+				AppTemplate:    tpl,
+				Installed:      env.DockerRunning,
+				InstalledLabel: installedLabel,
+			}
+			continue
+		}
 		insts := byType[tpl.ID]
 		out[i] = CatalogAppStatus{
 			AppTemplate:        tpl,
@@ -225,7 +384,7 @@ func (m *Manager) GetCatalogWithStatus(cfg config.ServerConfig, force bool) ([]C
 			InstalledInstances: insts,
 		}
 	}
-	return out, nil
+	return &CatalogResponse{Items: out, Env: env}, nil
 }
 
 func buildPreflightScript(plan *InstallPlan) string {
@@ -238,6 +397,8 @@ func buildPreflightScript(plan *InstallPlan) string {
 	b.WriteString("if [ -f /etc/os-release ]; then grep -E '^(PRETTY_NAME|ID|VERSION_ID)=' /etc/os-release 2>/dev/null || true; fi\n")
 	b.WriteString("echo '===PKG==='\n")
 	b.WriteString("if command -v apt-get >/dev/null 2>&1; then echo apt-get; elif command -v dnf >/dev/null 2>&1; then echo dnf; elif command -v yum >/dev/null 2>&1; then echo yum; else echo none; fi\n")
+	b.WriteString("echo '===USER==='\n")
+	b.WriteString("id -u 2>/dev/null || echo unknown\n")
 	b.WriteString("echo '===DOCKER==='\n")
 	b.WriteString("if command -v docker >/dev/null 2>&1; then if docker info >/dev/null 2>&1; then echo running; else echo stopped; fi; else echo missing; fi\n")
 	b.WriteString("echo '===CONTAINER==='\n")
@@ -307,6 +468,18 @@ func parsePreflightOutput(out string, plan *InstallPlan) PreflightResult {
 		res.PkgManager = strings.TrimSpace(sections["PKG"][0])
 	}
 	if plan.DeployMode == "host" {
+		uid := ""
+		if len(sections["USER"]) > 0 {
+			uid = strings.TrimSpace(sections["USER"][0])
+		}
+		if uid != "" && uid != "0" && uid != "unknown" {
+			res.Checks = append(res.Checks, PreflightCheck{
+				Key:    "user_priv",
+				Label:  "执行权限提醒",
+				Status: "warn",
+				Detail: fmt.Sprintf("当前 SSH 用户非 root（UID=%s），宿主机原生安装可能需要 root 或免密 sudo 权限。", uid),
+			})
+		}
 		if res.PkgManager == "" || res.PkgManager == "none" {
 			res.Checks = append(res.Checks, PreflightCheck{
 				Key:    "pkg",
@@ -339,6 +512,31 @@ func parsePreflightOutput(out string, plan *InstallPlan) PreflightResult {
 		dockerState = strings.TrimSpace(sections["DOCKER"][0])
 	}
 	res.DockerReady = dockerState == "running"
+	if plan.Template.NoPort && plan.Template.ID == "docker" {
+		switch dockerState {
+		case "running":
+			res.Checks = append(res.Checks, PreflightCheck{
+				Key:    "docker_state",
+				Label:  "Docker 当前状态",
+				Status: "warn",
+				Detail: "检测到 Docker 引擎已在运行中，本次操作将跳过重复下载，仅更新镜像加速配置（如已填写）并校验服务状态。",
+			})
+		case "stopped":
+			res.Checks = append(res.Checks, PreflightCheck{
+				Key:    "docker_state",
+				Label:  "Docker 当前状态",
+				Status: "warn",
+				Detail: "检测到 Docker 已安装但服务未启动，本次操作将尝试修复配置并启动 systemd docker 服务。",
+			})
+		default:
+			res.Checks = append(res.Checks, PreflightCheck{
+				Key:    "docker_state",
+				Label:  "Docker 当前状态",
+				Status: "pass",
+				Detail: "目标主机尚未安装 Docker，将按所选软件源安装 Docker CE 与 Compose v2。",
+			})
+		}
+	}
 	if plan.DeployMode == "docker" {
 		switch dockerState {
 		case "running":
@@ -430,9 +628,11 @@ func parsePreflightOutput(out string, plan *InstallPlan) PreflightResult {
 			})
 		}
 	}
-	checkPort("port_primary", "主监听端口检测", plan.Port)
-	if plan.SecondaryPort > 0 {
-		checkPort("port_secondary", "辅助监听端口检测", plan.SecondaryPort)
+	if !plan.Template.NoPort {
+		checkPort("port_primary", "主监听端口检测", plan.Port)
+		if plan.SecondaryPort > 0 {
+			checkPort("port_secondary", "辅助监听端口检测", plan.SecondaryPort)
+		}
 	}
 
 	// 4. 磁盘可用空间
@@ -607,7 +807,11 @@ func (m *Manager) StartInstall(cfg config.ServerConfig, req ExecuteInstallReques
 	m.mu.Unlock()
 
 	task.appendLog(fmt.Sprintf("=== 开始在 [%s] (%s) 安装 %s ===\n", cfg.Name, cfg.Host, plan.Template.Name))
-	task.appendLog(fmt.Sprintf("部署方式: %s | 端口: %d | 下载源: %s\n\n", plan.DeployMode, plan.Port, plan.DownloadSource))
+	if plan.Port > 0 {
+		task.appendLog(fmt.Sprintf("部署方式: %s | 端口: %d | 下载源: %s\n\n", plan.DeployMode, plan.Port, plan.DownloadSource))
+	} else {
+		task.appendLog(fmt.Sprintf("部署方式: %s | 下载源: %s\n\n", plan.DeployMode, plan.DownloadSource))
+	}
 
 	go m.runInstallTask(ctx, task, cfg, plan)
 
@@ -668,6 +872,9 @@ func (m *Manager) finishTask(task *installTask, cfg config.ServerConfig, plan *I
 	task.finishedAt = time.Now()
 	dur := task.finishedAt.Sub(task.startedAt)
 	target := fmt.Sprintf("%s (%s:%d)", plan.Template.Name, plan.DeployMode, plan.Port)
+	if plan.Port == 0 {
+		target = fmt.Sprintf("%s (%s)", plan.Template.Name, plan.DeployMode)
+	}
 	task.mu.Unlock()
 
 	if m.audit != nil {

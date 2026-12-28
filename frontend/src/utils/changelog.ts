@@ -20,7 +20,16 @@ export interface ReleaseNoteSection {
   items: ReleaseNoteItem[]
 }
 
+export interface ReleaseCardModel {
+  version: string
+  date?: string
+  title: string
+  items: ReleaseNoteItem[]
+}
+
 const SECTION_HEADING_RE = /^##\s+\[?v?(\d+\.\d+\.\d+(?:[-+][^\s\]]+)?)\]?(?:\s*\(([^)]+)\))?\s*$/
+const STANDALONE_BOLD_TITLE_RE = /^\*\*(.+?)\*\*$/
+const LAST_SEEN_ANNOUNCEMENT_KEY = 'monitor_last_seen_changelog_version'
 
 export function normalizeVer(v?: string): string {
   return (v || '').trim().replace(/^v/i, '')
@@ -148,6 +157,7 @@ export function parseReleaseBlocks(notes?: string): ReleaseNoteSection[] {
     kind: 'other',
     items: []
   }
+  let seenHeadingOrBullet = false
 
   const pushCurrentIfNotEmpty = () => {
     if (current.items.length > 0) {
@@ -159,8 +169,13 @@ export function parseReleaseBlocks(notes?: string): ReleaseNoteSection[] {
     const line = rawLine.trim()
     if (!line || line === '---') continue
 
+    if (!seenHeadingOrBullet && STANDALONE_BOLD_TITLE_RE.test(line)) {
+      continue
+    }
+
     const subMatch = line.match(/^#{2,4}\s+(.+)$/)
     if (subMatch) {
+      seenHeadingOrBullet = true
       pushCurrentIfNotEmpty()
       const heading = subMatch[1].trim()
       current = {
@@ -171,6 +186,7 @@ export function parseReleaseBlocks(notes?: string): ReleaseNoteSection[] {
       continue
     }
 
+    seenHeadingOrBullet = true
     const { lead, detail } = splitBulletLeadAndDetail(line)
     if (!lead && !detail) continue
     current.items.push({
@@ -182,6 +198,66 @@ export function parseReleaseBlocks(notes?: string): ReleaseNoteSection[] {
   pushCurrentIfNotEmpty()
 
   return sections
+}
+
+export function parseReleaseCard(entry: ChangelogReleaseEntry): ReleaseCardModel {
+  const raw = (entry.notes || '').trim()
+  let title = ''
+  let seenHeadingOrBullet = false
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line === '---') continue
+    if (/^#{2,4}\s+/.test(line) || /^[-*•]\s+/.test(line)) {
+      seenHeadingOrBullet = true
+      break
+    }
+    const titleMatch = line.match(STANDALONE_BOLD_TITLE_RE)
+    if (!seenHeadingOrBullet && titleMatch) {
+      title = titleMatch[1].trim()
+      break
+    }
+    seenHeadingOrBullet = true
+  }
+
+  const sections = parseReleaseBlocks(raw)
+  const items: ReleaseNoteItem[] = []
+  for (const sec of sections) {
+    items.push(...sec.items)
+  }
+
+  if (!title) {
+    const firstLead = items.find((item) => item.lead)?.lead
+    title = firstLead || sections[0]?.heading || `v${normalizeVer(entry.version)} 版本更新`
+  }
+
+  return {
+    version: normalizeVer(entry.version),
+    date: entry.date,
+    title,
+    items
+  }
+}
+
+export function markAnnouncementSeen(version?: string): void {
+  const ver = normalizeVer(version)
+  if (!ver || ver === 'dev' || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(LAST_SEEN_ANNOUNCEMENT_KEY, ver)
+  } catch {
+    // 忽略受限环境 localStorage 异常
+  }
+}
+
+export function shouldAutoOpenAnnouncement(version?: string): boolean {
+  const ver = normalizeVer(version)
+  if (!ver || ver === 'dev' || ver === '1.0.0' || typeof window === 'undefined') return false
+  try {
+    const lastSeen = normalizeVer(window.localStorage.getItem(LAST_SEEN_ANNOUNCEMENT_KEY) || '')
+    return lastSeen !== ver
+  } catch {
+    return false
+  }
 }
 
 export function mergeReleaseHistory(

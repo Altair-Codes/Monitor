@@ -320,3 +320,49 @@ tcp   LISTEN 0      50     0.0.0.0:8089   0.0.0.0:*
 		t.Fatalf("expected fallback host jenkins on 8089, got %+v", fallbackList)
 	}
 }
+
+func TestParseDetectOutputAppStoreNewSignaturesAndNoFalsePositive(t *testing.T) {
+	dockerRaw := `===PORTS===
+tcp LISTEN 0 128 0.0.0.0:3000 0.0.0.0:* users:(("docker-proxy",pid=501,fd=4))
+tcp LISTEN 0 128 0.0.0.0:9443 0.0.0.0:* users:(("docker-proxy",pid=502,fd=4))
+tcp LISTEN 0 128 0.0.0.0:9090 0.0.0.0:* users:(("docker-proxy",pid=503,fd=4))
+tcp LISTEN 0 128 0.0.0.0:3001 0.0.0.0:* users:(("docker-proxy",pid=504,fd=4))
+tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("docker-proxy",pid=505,fd=4))
+===DOCKER===
+111111111111	gitea	gitea/gitea:1.22	0.0.0.0:3000->3000/tcp, 0.0.0.0:2222->22/tcp	Up 1 day
+222222222222	portainer	portainer/portainer-ce:lts	0.0.0.0:9443->9443/tcp, 0.0.0.0:9000->9000/tcp	Up 1 day
+333333333333	grafana	grafana/grafana-oss:11.3.0	0.0.0.0:3300->3000/tcp	Up 1 day
+444444444444	prometheus	prom/prometheus:v2.55.1	0.0.0.0:9090->9090/tcp	Up 1 day
+555555555555	uptime-kuma	louislam/uptime-kuma:1	0.0.0.0:3001->3001/tcp	Up 1 day
+666666666666	caddy	caddy:2-alpine	0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp	Up 1 day
+===PROCS===
+===VERSIONS===
+===END===`
+
+	list := ParseDetectOutput(dockerRaw)
+	found := make(map[string]MiddlewareInfo)
+	for _, m := range list {
+		found[m.Type] = m
+	}
+	for _, typ := range []string{"gitea", "portainer", "grafana", "prometheus", "uptime-kuma", "caddy"} {
+		if _, ok := found[typ]; !ok {
+			t.Fatalf("expected docker service %q detected, got %+v", typ, list)
+		}
+	}
+
+	// 普通 node 进程监听 3000 不应误判为 gitea 或 grafana；prometheus 原生进程应可被识别
+	hostRaw := `===PORTS===
+tcp LISTEN 0 128 0.0.0.0:3000 0.0.0.0:* users:(("node",pid=810,fd=12))
+tcp LISTEN 0 128 0.0.0.0:9090 0.0.0.0:* users:(("prometheus",pid=811,fd=12))
+===DOCKER===
+===PROCS===
+ 810 node /usr/bin/node /srv/web/app.js
+ 811 prometheus /usr/local/bin/prometheus --config.file=/etc/prometheus/prometheus.yml
+===VERSIONS===
+===END===`
+
+	hostList := ParseDetectOutput(hostRaw)
+	if len(hostList) != 1 || hostList[0].Type != "prometheus" || hostList[0].DeployMode != "host" {
+		t.Fatalf("expected only host prometheus (no false positive for node on 3000), got %+v", hostList)
+	}
+}

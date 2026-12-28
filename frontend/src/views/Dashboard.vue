@@ -37,7 +37,7 @@
         <button
           type="button"
           class="version-pill tabular-nums"
-          title="检查版本更新与热更新中心"
+          title="查看版本更新公告与一键热更新"
           @click="showUpdateModal = true"
         >
           <AppIcon name="update" :size="13" />
@@ -1093,6 +1093,7 @@ import DesktopWindowControls from '../components/DesktopWindowControls.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { reorderSubsetIds, reorderGroupSections } from '../utils/reorder'
 import { handleDesktopHeaderMouseDown, handleDesktopHeaderDblClick } from '../utils/desktopWindow'
+import { markAnnouncementSeen, shouldAutoOpenAnnouncement } from '../utils/changelog'
 
 const router = useRouter()
 const serverStore = useServerStore()
@@ -1542,6 +1543,10 @@ const silentCheckUpdate = async () => {
     const h: any = await checkHealth()
     if (h?.version) {
       appVersion.value = h.frontendVersion || h.version
+      if (!isUnmounted && shouldAutoOpenAnnouncement(appVersion.value)) {
+        markAnnouncementSeen(appVersion.value)
+        showUpdateModal.value = true
+      }
     }
     const u: any = await checkUpdate()
     if (!isUnmounted && u?.data) {

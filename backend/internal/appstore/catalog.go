@@ -8,18 +8,26 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
+// AppParamOption 描述下拉选择参数的候选值
+type AppParamOption struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
 // AppParamField 描述应用安装表单中的可配置字段
 type AppParamField struct {
-	Key          string `json:"key"`
-	Label        string `json:"label"`
-	Type         string `json:"type"` // "text" | "password"
-	Required     bool   `json:"required"`
-	DefaultValue string `json:"defaultValue,omitempty"`
-	Placeholder  string `json:"placeholder,omitempty"`
-	HelpText     string `json:"helpText,omitempty"`
+	Key          string           `json:"key"`
+	Label        string           `json:"label"`
+	Type         string           `json:"type"` // "text" | "password" | "select"
+	Required     bool             `json:"required"`
+	DefaultValue string           `json:"defaultValue,omitempty"`
+	Placeholder  string           `json:"placeholder,omitempty"`
+	HelpText     string           `json:"helpText,omitempty"`
+	Options      []AppParamOption `json:"options,omitempty"`
 }
 
 // AppTemplate 描述应用商店中单个可一键安装应用的模板元信息
@@ -33,6 +41,7 @@ type AppTemplate struct {
 	DefaultImage         string          `json:"defaultImage"`
 	DeployModes          []string        `json:"deployModes"` // "docker" | "host"
 	RecommendedMode      string          `json:"recommendedMode"`
+	NoPort               bool            `json:"noPort,omitempty"`
 	DefaultPort          int             `json:"defaultPort"`
 	SecondaryPort        int             `json:"secondaryPort,omitempty"`
 	SecondaryPortLabel   string          `json:"secondaryPortLabel,omitempty"`
@@ -80,6 +89,51 @@ type InstallPlan struct {
 
 var catalogTemplates = []AppTemplate{
 	{
+		ID:                   "docker",
+		Name:                 "Docker 引擎",
+		Category:             "容器引擎",
+		Description:          "一键安装 Docker Engine (CE) 与 Compose v2 插件，完成后即可在本面板管理容器并支持将其他应用安装到 Docker 中。",
+		IconAbbr:             "DK",
+		Version:              "CE + Compose v2",
+		DefaultImage:         "",
+		DeployModes:          []string{"host"},
+		RecommendedMode:      "host",
+		NoPort:               true,
+		DefaultPort:          0,
+		DefaultContainerName: "",
+		DefaultDataDir:       "/var/lib/docker",
+		MinDiskMB:            2048,
+		MinMemMB:             512,
+		PortsLabel:           "系统引擎服务（无监听端口）",
+		Fields: []AppParamField{
+			{
+				Key:          "mirrorSource",
+				Label:        "安装软件源",
+				Type:         "select",
+				Required:     true,
+				DefaultValue: "aliyun",
+				HelpText:     "国内云服务器推荐阿里云或清华大学镜像源，海外主机可选择官方源。",
+				Options: []AppParamOption{
+					{Label: "阿里云镜像源（推荐）", Value: "aliyun"},
+					{Label: "清华大学镜像源", Value: "tsinghua"},
+					{Label: "Docker 官方源", Value: "official"},
+				},
+			},
+			{
+				Key:         "registryMirrors",
+				Label:       "镜像加速地址",
+				Type:        "text",
+				Required:    false,
+				Placeholder: "可选，多个地址用英文逗号分隔（如 https://docker.m.daocloud.io）",
+				HelpText:    "安装或修复时将备份并更新 /etc/docker/daemon.json 中的 registry-mirrors。",
+			},
+		},
+		PostInstallHints: []string{
+			"安装完成后本软件将自动解锁「Docker 容器管理」「镜像仓库」「Compose 编排栈」「数据卷」与「网络管理」。",
+			"若已安装但原服务处于停止状态，可执行本次安装以修复配置并启动 systemd docker 服务。",
+		},
+	},
+	{
 		ID:                   "jenkins",
 		Name:                 "Jenkins LTS",
 		Category:             "CI/CD 与构建",
@@ -101,6 +155,52 @@ var catalogTemplates = []AppTemplate{
 		PostInstallHints: []string{
 			"首次访问需输入初始管理员解锁密码，可在安装完成后直接点击「读取初始管理员密码」。",
 			"进入 Jenkins 后在「右上角用户 → Configure → API Token」创建令牌，即可在本软件内管理任务与实时构建日志。",
+		},
+	},
+	{
+		ID:                   "gitea",
+		Name:                 "Gitea",
+		Category:             "CI/CD 与构建",
+		Description:          "轻量级自托管 Git 代码托管与协作平台，资源占用极低，内置 Issue、PR 与 CI Actions。",
+		IconAbbr:             "GT",
+		Version:              "1.22",
+		DefaultImage:         "gitea/gitea:1.22",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          3000,
+		SecondaryPort:        2222,
+		SecondaryPortLabel:   "Git SSH 端口",
+		DefaultContainerName: "gitea",
+		DefaultDataDir:       "/opt/monitor-apps/gitea",
+		DefaultMemoryLimit:   "512m",
+		MinDiskMB:            1024,
+		MinMemMB:             256,
+		PortsLabel:           "Web 3000 / SSH 2222",
+		PostInstallHints: []string{
+			"首次访问 http://<主机IP>:<端口> 完成初始化向导，默认使用 SQLite 即可开箱使用。",
+		},
+	},
+	{
+		ID:                   "portainer",
+		Name:                 "Portainer CE",
+		Category:             "容器管理",
+		Description:          "轻量可视化 Docker 容器 Web 管理面板，支持容器、镜像、栈与网络图形化维护。",
+		IconAbbr:             "PT",
+		Version:              "CE LTS",
+		DefaultImage:         "portainer/portainer-ce:lts",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          9443,
+		SecondaryPort:        9000,
+		SecondaryPortLabel:   "HTTP 端口",
+		DefaultContainerName: "portainer",
+		DefaultDataDir:       "/opt/monitor-apps/portainer",
+		DefaultMemoryLimit:   "256m",
+		MinDiskMB:            512,
+		MinMemMB:             256,
+		PortsLabel:           "HTTPS 9443 / HTTP 9000",
+		PostInstallHints: []string{
+			"该容器挂载了宿主机 /var/run/docker.sock，请在安装后立即创建强管理员密码并限制公网访问。",
 		},
 	},
 	{
@@ -127,6 +227,29 @@ var catalogTemplates = []AppTemplate{
 		PostInstallHints: []string{"安装完成后请及时在防火墙中限制 3306 端口仅对可信内网开放。"},
 	},
 	{
+		ID:                   "mariadb",
+		Name:                 "MariaDB 11",
+		Category:             "数据库",
+		Description:          "高度兼容 MySQL 协议的开源关系型数据库，默认 utf8mb4 字符集并支持数据持久化。",
+		IconAbbr:             "MB",
+		Version:              "11",
+		DefaultImage:         "mariadb:11",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          3306,
+		DefaultContainerName: "mariadb11",
+		DefaultDataDir:       "/opt/monitor-apps/mariadb",
+		DefaultMemoryLimit:   "1g",
+		MinDiskMB:            2048,
+		MinMemMB:             768,
+		PortsLabel:           "MariaDB 3306",
+		Fields: []AppParamField{
+			{Key: "rootPassword", Label: "Root 初始密码", Type: "password", Required: true, Placeholder: "至少 6 位强密码"},
+			{Key: "database", Label: "默认数据库名", Type: "text", Required: false, DefaultValue: "app_db", Placeholder: "可选，启动时自动创建"},
+		},
+		PostInstallHints: []string{"安装完成后建议限制 3306 端口仅对可信内网开放。"},
+	},
+	{
 		ID:                   "postgresql",
 		Name:                 "PostgreSQL 16",
 		Category:             "数据库",
@@ -150,14 +273,60 @@ var catalogTemplates = []AppTemplate{
 		},
 	},
 	{
+		ID:                   "mongodb",
+		Name:                 "MongoDB 7",
+		Category:             "数据库",
+		Description:          "面向文档的 NoSQL 数据库，内置管理员鉴权与数据目录持久化映射。",
+		IconAbbr:             "MG",
+		Version:              "7",
+		DefaultImage:         "mongo:7",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          27017,
+		DefaultContainerName: "mongodb7",
+		DefaultDataDir:       "/opt/monitor-apps/mongodb",
+		DefaultMemoryLimit:   "1g",
+		MinDiskMB:            2048,
+		MinMemMB:             768,
+		PortsLabel:           "MongoDB 27017",
+		Fields: []AppParamField{
+			{Key: "rootUser", Label: "管理员账号", Type: "text", Required: true, DefaultValue: "admin"},
+			{Key: "rootPassword", Label: "管理员密码", Type: "password", Required: true, Placeholder: "至少 6 位强密码"},
+		},
+	},
+	{
+		ID:                   "clickhouse",
+		Name:                 "ClickHouse 24",
+		Category:             "数据库",
+		Description:          "高性能列式分析型数据库（OLAP），适合日志聚合、实时指标与海量报表查询。",
+		IconAbbr:             "CH",
+		Version:              "24-alpine",
+		DefaultImage:         "clickhouse/clickhouse-server:24-alpine",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          8123,
+		SecondaryPort:        9000,
+		SecondaryPortLabel:   "Native TCP 端口",
+		DefaultContainerName: "clickhouse",
+		DefaultDataDir:       "/opt/monitor-apps/clickhouse",
+		DefaultMemoryLimit:   "2g",
+		MinDiskMB:            2048,
+		MinMemMB:             1024,
+		PortsLabel:           "HTTP 8123 / Native 9000",
+		Fields: []AppParamField{
+			{Key: "username", Label: "管理员账号", Type: "text", Required: true, DefaultValue: "default"},
+			{Key: "password", Label: "管理员密码", Type: "password", Required: true, Placeholder: "至少 6 位强密码"},
+		},
+	},
+	{
 		ID:                   "redis",
 		Name:                 "Redis 7",
 		Category:             "键值缓存",
-		Description:          "高性能内存键值数据库，默认开启 AOF 持久化策略，支持可选访问密码。",
+		Description:          "高性能内存键值数据库，默认开启 AOF 持久化策略，支持可选访问密码与双模式部署。",
 		IconAbbr:             "RD",
 		Version:              "7-alpine",
 		DefaultImage:         "redis:7-alpine",
-		DeployModes:          []string{"docker"},
+		DeployModes:          []string{"docker", "host"},
 		RecommendedMode:      "docker",
 		DefaultPort:          6379,
 		DefaultContainerName: "redis7",
@@ -170,6 +339,27 @@ var catalogTemplates = []AppTemplate{
 			{Key: "password", Label: "访问密码", Type: "password", Required: false, Placeholder: "建议设置至少 6 位密码（留空则无密码）"},
 		},
 		PostInstallHints: []string{"如面向公网暴露，务必设置访问密码并在防火墙中收紧 6379 端口。"},
+	},
+	{
+		ID:                   "memcached",
+		Name:                 "Memcached",
+		Category:             "键值缓存",
+		Description:          "简洁高速的分布式内存对象缓存系统，适合会话与热数据加速。",
+		IconAbbr:             "MC",
+		Version:              "1.6-alpine",
+		DefaultImage:         "memcached:1.6-alpine",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          11211,
+		DefaultContainerName: "memcached",
+		DefaultDataDir:       "/opt/monitor-apps/memcached",
+		DefaultMemoryLimit:   "256m",
+		MinDiskMB:            256,
+		MinMemMB:             128,
+		PortsLabel:           "Memcached 11211",
+		Fields: []AppParamField{
+			{Key: "maxMemoryMB", Label: "缓存上限 (MB)", Type: "text", Required: true, DefaultValue: "128", Placeholder: "16~65536"},
+		},
 	},
 	{
 		ID:                   "nginx",
@@ -191,28 +381,64 @@ var catalogTemplates = []AppTemplate{
 		PostInstallHints: []string{"安装完成后可在「中间件与数据库 → Nginx 配置」中在线查看与校验站点配置。"},
 	},
 	{
-		ID:                   "minio",
-		Name:                 "MinIO 对象存储",
-		Category:             "对象存储",
-		Description:          "兼容 S3 协议的高性能私有对象存储服务，内置可视化 Web 管理控制台。",
-		IconAbbr:             "S3",
-		Version:              "latest",
-		DefaultImage:         "minio/minio:latest",
+		ID:                   "caddy",
+		Name:                 "Caddy 2",
+		Category:             "Web 与网关",
+		Description:          "现代化 Web 服务器与反向代理，内置自动 HTTPS 证书申请与简洁 Caddyfile 配置。",
+		IconAbbr:             "CD",
+		Version:              "2-alpine",
+		DefaultImage:         "caddy:2-alpine",
 		DeployModes:          []string{"docker"},
 		RecommendedMode:      "docker",
-		DefaultPort:          9000,
-		SecondaryPort:        9001,
-		SecondaryPortLabel:   "Web 控制台端口",
-		DefaultContainerName: "minio",
-		DefaultDataDir:       "/opt/monitor-apps/minio",
+		DefaultPort:          80,
+		SecondaryPort:        443,
+		SecondaryPortLabel:   "HTTPS 端口",
+		DefaultContainerName: "caddy",
+		DefaultDataDir:       "/opt/monitor-apps/caddy",
+		DefaultMemoryLimit:   "256m",
+		MinDiskMB:            512,
+		MinMemMB:             128,
+		PortsLabel:           "HTTP 80 / HTTPS 443",
+		PostInstallHints: []string{"默认配置文件已生成在数据目录下的 Caddyfile 中，修改后重启容器即可生效。"},
+	},
+	{
+		ID:                   "nacos",
+		Name:                 "Nacos 2（单机）",
+		Category:             "网关与注册中心",
+		Description:          "微服务服务发现与配置管理中心，以 standalone 模式快速开箱即用。",
+		IconAbbr:             "NC",
+		Version:              "v2.3.2",
+		DefaultImage:         "nacos/nacos-server:v2.3.2",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          8848,
+		SecondaryPort:        9848,
+		SecondaryPortLabel:   "gRPC 通信端口",
+		DefaultContainerName: "nacos",
+		DefaultDataDir:       "/opt/monitor-apps/nacos",
 		DefaultMemoryLimit:   "1g",
-		MinDiskMB:            2048,
-		MinMemMB:             512,
-		PortsLabel:           "API 9000 / 控制台 9001",
-		Fields: []AppParamField{
-			{Key: "rootUser", Label: "管理员账号", Type: "text", Required: true, DefaultValue: "minioadmin"},
-			{Key: "rootPassword", Label: "管理员密码", Type: "password", Required: true, Placeholder: "至少 8 位强密码"},
-		},
+		MinDiskMB:            1024,
+		MinMemMB:             768,
+		PortsLabel:           "HTTP 8848 / gRPC 9848",
+		PostInstallHints: []string{"控制台地址为 http://<主机IP>:<端口>/nacos，建议在反向代理后开启鉴权并限制公网访问。"},
+	},
+	{
+		ID:                   "zookeeper",
+		Name:                 "ZooKeeper 3.9",
+		Category:             "网关与注册中心",
+		Description:          "经典分布式协调、命名与配置同步服务，常用于 Dubbo、Hadoop 与 Kafka 生态。",
+		IconAbbr:             "ZK",
+		Version:              "3.9",
+		DefaultImage:         "zookeeper:3.9",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          2181,
+		DefaultContainerName: "zookeeper",
+		DefaultDataDir:       "/opt/monitor-apps/zookeeper",
+		DefaultMemoryLimit:   "512m",
+		MinDiskMB:            512,
+		MinMemMB:             256,
+		PortsLabel:           "Client 2181",
 	},
 	{
 		ID:                   "rabbitmq",
@@ -239,25 +465,155 @@ var catalogTemplates = []AppTemplate{
 		},
 	},
 	{
-		ID:                   "nacos",
-		Name:                 "Nacos 2（单机）",
-		Category:             "网关与注册中心",
-		Description:          "微服务服务发现与配置管理中心，以 standalone 模式快速开箱即用。",
-		IconAbbr:             "NC",
-		Version:              "v2.3.2",
-		DefaultImage:         "nacos/nacos-server:v2.3.2",
+		ID:                   "kafka",
+		Name:                 "Kafka 3.8（KRaft）",
+		Category:             "消息队列",
+		Description:          "无 ZooKeeper 依赖的单节点 KRaft 模式 Apache Kafka，开箱支持高吞吐事件流处理。",
+		IconAbbr:             "KF",
+		Version:              "3.8.0 (KRaft)",
+		DefaultImage:         "apache/kafka:3.8.0",
 		DeployModes:          []string{"docker"},
 		RecommendedMode:      "docker",
-		DefaultPort:          8848,
-		SecondaryPort:        9848,
-		SecondaryPortLabel:   "gRPC 通信端口",
-		DefaultContainerName: "nacos",
-		DefaultDataDir:       "/opt/monitor-apps/nacos",
+		DefaultPort:          9092,
+		DefaultContainerName: "kafka",
+		DefaultDataDir:       "/opt/monitor-apps/kafka",
+		DefaultMemoryLimit:   "2g",
+		MinDiskMB:            2048,
+		MinMemMB:             1024,
+		PortsLabel:           "Broker 9092",
+		Fields: []AppParamField{
+			{
+				Key:         "advertisedHost",
+				Label:       "对外通告地址",
+				Type:        "text",
+				Required:    false,
+				Placeholder: "服务器 IP 或域名（留空默认 localhost）",
+				HelpText:    "供外部客户端连接使用，仅允许字母、数字、点、下划线和中划线。",
+			},
+		},
+	},
+	{
+		ID:                   "elasticsearch",
+		Name:                 "Elasticsearch 8",
+		Category:             "搜索引擎",
+		Description:          "单节点分布式全文检索与日志分析引擎，支持自定义 JVM 堆内存与可选安全密码。",
+		IconAbbr:             "ES",
+		Version:              "8.15.3",
+		DefaultImage:         "elasticsearch:8.15.3",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          9200,
+		DefaultContainerName: "elasticsearch",
+		DefaultDataDir:       "/opt/monitor-apps/elasticsearch",
+		DefaultMemoryLimit:   "2g",
+		MinDiskMB:            4096,
+		MinMemMB:             2048,
+		PortsLabel:           "HTTP 9200",
+		Fields: []AppParamField{
+			{
+				Key:          "heapSize",
+				Label:        "JVM 堆内存",
+				Type:         "select",
+				Required:     true,
+				DefaultValue: "1g",
+				Options: []AppParamOption{
+					{Label: "512m（轻量测试）", Value: "512m"},
+					{Label: "1g（推荐默认）", Value: "1g"},
+					{Label: "2g（中等数据量）", Value: "2g"},
+					{Label: "4g（高负载场景）", Value: "4g"},
+				},
+			},
+			{
+				Key:         "elasticPassword",
+				Label:       "elastic 密码",
+				Type:        "password",
+				Required:    false,
+				Placeholder: "可选，至少 6 位；留空则关闭认证（仅限内网）",
+			},
+		},
+		PostInstallHints: []string{"如遇 vm.max_map_count 过低导致启动失败，请在宿主机配置 vm.max_map_count=262144。"},
+	},
+	{
+		ID:                   "minio",
+		Name:                 "MinIO 对象存储",
+		Category:             "对象存储",
+		Description:          "兼容 S3 协议的高性能私有对象存储服务，内置可视化 Web 管理控制台。",
+		IconAbbr:             "S3",
+		Version:              "latest",
+		DefaultImage:         "minio/minio:latest",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          9000,
+		SecondaryPort:        9001,
+		SecondaryPortLabel:   "Web 控制台端口",
+		DefaultContainerName: "minio",
+		DefaultDataDir:       "/opt/monitor-apps/minio",
 		DefaultMemoryLimit:   "1g",
+		MinDiskMB:            2048,
+		MinMemMB:             512,
+		PortsLabel:           "API 9000 / 控制台 9001",
+		Fields: []AppParamField{
+			{Key: "rootUser", Label: "管理员账号", Type: "text", Required: true, DefaultValue: "minioadmin"},
+			{Key: "rootPassword", Label: "管理员密码", Type: "password", Required: true, Placeholder: "至少 8 位强密码"},
+		},
+	},
+	{
+		ID:                   "prometheus",
+		Name:                 "Prometheus",
+		Category:             "监控与可观测",
+		Description:          "云原生时序指标采集与告警核心系统，启动时自动初始化基础 prometheus.yml 配置。",
+		IconAbbr:             "PM",
+		Version:              "v2.55.1",
+		DefaultImage:         "prom/prometheus:v2.55.1",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          9090,
+		DefaultContainerName: "prometheus",
+		DefaultDataDir:       "/opt/monitor-apps/prometheus",
+		DefaultMemoryLimit:   "1g",
+		MinDiskMB:            2048,
+		MinMemMB:             512,
+		PortsLabel:           "Web 9090",
+	},
+	{
+		ID:                   "grafana",
+		Name:                 "Grafana OSS",
+		Category:             "监控与可观测",
+		Description:          "开源可观测性仪表盘平台，可无缝对接 Prometheus、MySQL、PostgreSQL 等数据源。",
+		IconAbbr:             "GF",
+		Version:              "11.3.0",
+		DefaultImage:         "grafana/grafana-oss:11.3.0",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          3000,
+		DefaultContainerName: "grafana",
+		DefaultDataDir:       "/opt/monitor-apps/grafana",
+		DefaultMemoryLimit:   "512m",
 		MinDiskMB:            1024,
-		MinMemMB:             768,
-		PortsLabel:           "HTTP 8848 / gRPC 9848",
-		PostInstallHints: []string{"控制台地址为 http://<主机IP>:<端口>/nacos，建议在反向代理后开启鉴权并限制公网访问。"},
+		MinMemMB:             256,
+		PortsLabel:           "Web 3000",
+		Fields: []AppParamField{
+			{Key: "adminUser", Label: "管理员账号", Type: "text", Required: true, DefaultValue: "admin"},
+			{Key: "adminPassword", Label: "管理员密码", Type: "password", Required: true, Placeholder: "至少 6 位管理员密码"},
+		},
+	},
+	{
+		ID:                   "uptime-kuma",
+		Name:                 "Uptime Kuma",
+		Category:             "监控与可观测",
+		Description:          "简洁美观的自托管站点与端口可用性拨测面板，支持 HTTP/TCP/Ping 监控与多渠道通知。",
+		IconAbbr:             "UK",
+		Version:              "1",
+		DefaultImage:         "louislam/uptime-kuma:1",
+		DeployModes:          []string{"docker"},
+		RecommendedMode:      "docker",
+		DefaultPort:          3001,
+		DefaultContainerName: "uptime-kuma",
+		DefaultDataDir:       "/opt/monitor-apps/uptime-kuma",
+		DefaultMemoryLimit:   "512m",
+		MinDiskMB:            512,
+		MinMemMB:             256,
+		PortsLabel:           "Web 3001",
 	},
 }
 
@@ -270,7 +626,14 @@ func GetCatalog() []AppTemplate {
 			clone.DeployModes = append([]string(nil), tpl.DeployModes...)
 		}
 		if len(tpl.Fields) > 0 {
-			clone.Fields = append([]AppParamField(nil), tpl.Fields...)
+			clone.Fields = make([]AppParamField, len(tpl.Fields))
+			for j, f := range tpl.Fields {
+				fc := f
+				if len(f.Options) > 0 {
+					fc.Options = append([]AppParamOption(nil), f.Options...)
+				}
+				clone.Fields[j] = fc
+			}
 		}
 		if len(tpl.PostInstallHints) > 0 {
 			clone.PostInstallHints = append([]string(nil), tpl.PostInstallHints...)
@@ -292,10 +655,12 @@ func FindTemplate(id string) (AppTemplate, bool) {
 }
 
 var (
-	reContainerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
-	reImageRef      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,200}$`)
-	reMemLimit      = regexp.MustCompile(`^[1-9][0-9]{0,3}[mMgG]$`)
-	reSimpleIdent   = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+	reContainerName  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
+	reImageRef       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,200}$`)
+	reMemLimit       = regexp.MustCompile(`^[1-9][0-9]{0,3}[mMgG]$`)
+	reSimpleIdent    = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+	reAdvertisedHost = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+	reRegistryMirror = regexp.MustCompile(`^https?://[a-zA-Z0-9._:/-]+$`)
 )
 
 var forbiddenDataDirs = []string{
@@ -338,6 +703,29 @@ func validateDataDir(raw string) (string, error) {
 	return clean, nil
 }
 
+func parseAndValidateRegistryMirrors(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		m := strings.TrimSpace(part)
+		if m == "" {
+			continue
+		}
+		if len(m) > 200 || !reRegistryMirror.MatchString(m) || strings.Contains(m, "..") {
+			return nil, fmt.Errorf("镜像加速地址格式非法: %q（仅允许 http:// 或 https:// 开头的域名/地址）", m)
+		}
+		out = append(out, m)
+	}
+	if len(out) > 10 {
+		return nil, errors.New("镜像加速地址最多填写 10 个")
+	}
+	return out, nil
+}
+
 // ValidateAndBuildInstallPlan 严格校验所有安装参数并生成实际执行脚本与脱敏预览脚本
 func ValidateAndBuildInstallPlan(sshPort int, req InstallRequest) (*InstallPlan, error) {
 	tpl, ok := FindTemplate(req.AppID)
@@ -353,33 +741,37 @@ func ValidateAndBuildInstallPlan(sshPort int, req InstallRequest) (*InstallPlan,
 		return nil, fmt.Errorf("应用 %s 不支持部署方式: %s", tpl.Name, deployMode)
 	}
 
-	port := req.Port
-	if port == 0 {
-		port = tpl.DefaultPort
-	}
-	if port < 1 || port > 65535 {
-		return nil, errors.New("主端口必须在 1 到 65535 之间")
-	}
-	if port == 22 || (sshPort > 0 && port == sshPort) {
-		return nil, fmt.Errorf("主端口 %d 与 SSH 登录端口冲突，请更换其他端口", port)
-	}
+	port := 0
+	secondaryPort := 0
+	if !tpl.NoPort {
+		port = req.Port
+		if port == 0 {
+			port = tpl.DefaultPort
+		}
+		if port < 1 || port > 65535 {
+			return nil, errors.New("主端口必须在 1 到 65535 之间")
+		}
+		if port == 22 || (sshPort > 0 && port == sshPort) {
+			return nil, fmt.Errorf("主端口 %d 与 SSH 登录端口冲突，请更换其他端口", port)
+		}
 
-	secondaryPort := req.SecondaryPort
-	if tpl.SecondaryPort > 0 {
-		if secondaryPort == 0 {
-			secondaryPort = tpl.SecondaryPort
+		secondaryPort = req.SecondaryPort
+		if tpl.SecondaryPort > 0 {
+			if secondaryPort == 0 {
+				secondaryPort = tpl.SecondaryPort
+			}
+			if secondaryPort < 1 || secondaryPort > 65535 {
+				return nil, errors.New("辅助端口必须在 1 到 65535 之间")
+			}
+			if secondaryPort == 22 || (sshPort > 0 && secondaryPort == sshPort) {
+				return nil, fmt.Errorf("辅助端口 %d 与 SSH 登录端口冲突，请更换其他端口", secondaryPort)
+			}
+			if secondaryPort == port {
+				return nil, errors.New("主端口与辅助端口不能相同")
+			}
+		} else {
+			secondaryPort = 0
 		}
-		if secondaryPort < 1 || secondaryPort > 65535 {
-			return nil, errors.New("辅助端口必须在 1 到 65535 之间")
-		}
-		if secondaryPort == 22 || (sshPort > 0 && secondaryPort == sshPort) {
-			return nil, fmt.Errorf("辅助端口 %d 与 SSH 登录端口冲突，请更换其他端口", secondaryPort)
-		}
-		if secondaryPort == port {
-			return nil, errors.New("主端口与辅助端口不能相同")
-		}
-	} else {
-		secondaryPort = 0
 	}
 
 	containerName := strings.TrimSpace(req.ContainerName)
@@ -429,7 +821,18 @@ func ValidateAndBuildInstallPlan(sshPort int, req InstallRequest) (*InstallPlan,
 		if strings.ContainsRune(val, '\x00') || strings.ContainsAny(val, "\r\n") {
 			return nil, fmt.Errorf("参数「%s」包含非法换行或控制字符", f.Label)
 		}
-		if f.Type == "password" && val != "" {
+		if f.Type == "select" && val != "" {
+			allowed := false
+			for _, opt := range f.Options {
+				if opt.Value == val {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, fmt.Errorf("参数「%s」取值非法: %q", f.Label, val)
+			}
+		} else if f.Type == "password" && val != "" {
 			minLen := 6
 			if tpl.ID == "minio" && f.Key == "rootPassword" {
 				minLen = 8
@@ -438,10 +841,26 @@ func ValidateAndBuildInstallPlan(sshPort int, req InstallRequest) (*InstallPlan,
 				return nil, fmt.Errorf("「%s」长度至少为 %d 位", f.Label, minLen)
 			}
 			secrets = append(secrets, val)
-		} else if (f.Key == "database" || f.Key == "username" || f.Key == "rootUser") && val != "" {
+		} else if (f.Key == "database" || f.Key == "username" || f.Key == "rootUser" || f.Key == "adminUser") && val != "" {
 			if !reSimpleIdent.MatchString(val) {
 				return nil, fmt.Errorf("「%s」仅支持字母、数字、下划线、点和中划线", f.Label)
 			}
+		} else if f.Key == "registryMirrors" && val != "" {
+			mirrors, err := parseAndValidateRegistryMirrors(val)
+			if err != nil {
+				return nil, err
+			}
+			val = strings.Join(mirrors, ",")
+		} else if f.Key == "advertisedHost" && val != "" {
+			if !reAdvertisedHost.MatchString(val) {
+				return nil, errors.New("对外通告地址仅支持字母、数字、点、下划线和中划线（1-128 位）")
+			}
+		} else if f.Key == "maxMemoryMB" && val != "" {
+			mb, err := strconv.Atoi(val)
+			if err != nil || mb < 16 || mb > 65536 {
+				return nil, errors.New("缓存上限必须是 16 到 65536 之间的整数（单位 MB）")
+			}
+			val = strconv.Itoa(mb)
 		}
 		cleanParams[f.Key] = val
 	}
@@ -456,7 +875,7 @@ func ValidateAndBuildInstallPlan(sshPort int, req InstallRequest) (*InstallPlan,
 		execScript, previewScript = buildDockerInstallScripts(tpl, containerName, image, port, secondaryPort, dataDir, memLimit, cleanParams)
 		downloadSource = "Docker 镜像：" + image
 	} else {
-		execScript, previewScript, downloadSource = buildHostInstallScripts(tpl, port)
+		execScript, previewScript, downloadSource = buildHostInstallScripts(tpl, port, cleanParams)
 	}
 
 	plan := &InstallPlan{
@@ -536,6 +955,19 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 				"-p "+fmt.Sprintf("%d:50000", secondaryPort),
 				"-v "+shellQuote(dataDir+":/var/jenkins_home"),
 			)
+		case "gitea":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:3000", port),
+				"-p "+fmt.Sprintf("%d:22", secondaryPort),
+				"-v "+shellQuote(dataDir+":/data"),
+			)
+		case "portainer":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:9443", port),
+				"-p "+fmt.Sprintf("%d:9000", secondaryPort),
+				"-v /var/run/docker.sock:/var/run/docker.sock",
+				"-v "+shellQuote(dataDir+":/data"),
+			)
 		case "mysql":
 			runArgs = append(runArgs,
 				"-p "+fmt.Sprintf("%d:3306", port),
@@ -544,6 +976,15 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 			)
 			if db := valFor("database", false); db != "" {
 				runArgs = append(runArgs, "-e "+shellQuote("MYSQL_DATABASE="+db))
+			}
+		case "mariadb":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:3306", port),
+				"-v "+shellQuote(dataDir+":/var/lib/mysql"),
+				"-e "+shellQuote("MARIADB_ROOT_PASSWORD="+valFor("rootPassword", true)),
+			)
+			if db := valFor("database", false); db != "" {
+				runArgs = append(runArgs, "-e "+shellQuote("MARIADB_DATABASE="+db))
 			}
 		case "postgresql":
 			runArgs = append(runArgs,
@@ -555,10 +996,29 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 			if db := valFor("database", false); db != "" {
 				runArgs = append(runArgs, "-e "+shellQuote("POSTGRES_DB="+db))
 			}
+		case "mongodb":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:27017", port),
+				"-v "+shellQuote(dataDir+":/data/db"),
+				"-e "+shellQuote("MONGO_INITDB_ROOT_USERNAME="+valFor("rootUser", false)),
+				"-e "+shellQuote("MONGO_INITDB_ROOT_PASSWORD="+valFor("rootPassword", true)),
+			)
+		case "clickhouse":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:8123", port),
+				"-p "+fmt.Sprintf("%d:9000", secondaryPort),
+				"-v "+shellQuote(dataDir+":/var/lib/clickhouse"),
+				"-e "+shellQuote("CLICKHOUSE_USER="+valFor("username", false)),
+				"-e "+shellQuote("CLICKHOUSE_PASSWORD="+valFor("password", true)),
+			)
 		case "redis":
 			runArgs = append(runArgs,
 				"-p "+fmt.Sprintf("%d:6379", port),
 				"-v "+shellQuote(dataDir+":/data"),
+			)
+		case "memcached":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:11211", port),
 			)
 		case "nginx":
 			lines = append(lines, fmt.Sprintf("mkdir -p %s/html %s/conf.d", shellQuote(dataDir), shellQuote(dataDir)))
@@ -566,6 +1026,16 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 				"-p "+fmt.Sprintf("%d:80", port),
 				"-v "+shellQuote(dataDir+"/html:/usr/share/nginx/html"),
 				"-v "+shellQuote(dataDir+"/conf.d:/etc/nginx/conf.d"),
+			)
+		case "caddy":
+			lines = append(lines, fmt.Sprintf("mkdir -p %s/data %s/config", shellQuote(dataDir), shellQuote(dataDir)))
+			lines = append(lines, fmt.Sprintf("if [ ! -f %s/Caddyfile ]; then printf ':80 {\\n  respond \"Caddy is running\"\\n}\\n' > %s/Caddyfile; fi", shellQuote(dataDir), shellQuote(dataDir)))
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:80", port),
+				"-p "+fmt.Sprintf("%d:443", secondaryPort),
+				"-v "+shellQuote(dataDir+"/Caddyfile:/etc/caddy/Caddyfile"),
+				"-v "+shellQuote(dataDir+"/data:/data"),
+				"-v "+shellQuote(dataDir+"/config:/config"),
 			)
 		case "minio":
 			runArgs = append(runArgs,
@@ -583,6 +1053,28 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 				"-e "+shellQuote("RABBITMQ_DEFAULT_USER="+valFor("username", false)),
 				"-e "+shellQuote("RABBITMQ_DEFAULT_PASS="+valFor("password", true)),
 			)
+		case "kafka":
+			advHost := valFor("advertisedHost", false)
+			if advHost == "" {
+				advHost = "localhost"
+			}
+			lines = append(lines, fmt.Sprintf("chown -R 1000:1000 %s || true", shellQuote(dataDir)))
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:9092", port),
+				"-v "+shellQuote(dataDir+":/tmp/kraft-combined-logs"),
+				"-e KAFKA_NODE_ID=1",
+				"-e KAFKA_PROCESS_ROLES=broker,controller",
+				"-e KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093",
+				"-e "+shellQuote(fmt.Sprintf("KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://%s:%d", advHost, port)),
+				"-e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER",
+				"-e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+				"-e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093",
+				"-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1",
+				"-e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1",
+				"-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1",
+				"-e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0",
+				"-e KAFKA_LOG_DIRS=/tmp/kraft-combined-logs",
+			)
 		case "nacos":
 			runArgs = append(runArgs,
 				"-p "+fmt.Sprintf("%d:8848", port),
@@ -590,18 +1082,73 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 				"-v "+shellQuote(dataDir+":/home/nacos/logs"),
 				"-e MODE=standalone",
 			)
+		case "zookeeper":
+			lines = append(lines, fmt.Sprintf("mkdir -p %s/data %s/datalog", shellQuote(dataDir), shellQuote(dataDir)))
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:2181", port),
+				"-v "+shellQuote(dataDir+"/data:/data"),
+				"-v "+shellQuote(dataDir+"/datalog:/datalog"),
+			)
+		case "elasticsearch":
+			heap := valFor("heapSize", false)
+			if heap == "" {
+				heap = "1g"
+			}
+			lines = append(lines, fmt.Sprintf("chown -R 1000:1000 %s || true", shellQuote(dataDir)))
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:9200", port),
+				"-v "+shellQuote(dataDir+":/usr/share/elasticsearch/data"),
+				"-e discovery.type=single-node",
+				"-e "+shellQuote(fmt.Sprintf("ES_JAVA_OPTS=-Xms%s -Xmx%s", heap, heap)),
+			)
+			if pw := valFor("elasticPassword", true); pw != "" {
+				runArgs = append(runArgs,
+					"-e "+shellQuote("ELASTIC_PASSWORD="+pw),
+					"-e xpack.security.enabled=true",
+					"-e xpack.security.http.ssl.enabled=false",
+				)
+			} else {
+				runArgs = append(runArgs, "-e xpack.security.enabled=false")
+			}
+		case "prometheus":
+			lines = append(lines, fmt.Sprintf("mkdir -p %s/data && chown -R 65534:65534 %s/data || true", shellQuote(dataDir), shellQuote(dataDir)))
+			lines = append(lines, fmt.Sprintf("if [ ! -f %s/prometheus.yml ]; then printf 'global:\\n  scrape_interval: 15s\\nscrape_configs:\\n  - job_name: prometheus\\n    static_configs:\\n      - targets: [\"localhost:9090\"]\\n' > %s/prometheus.yml; fi", shellQuote(dataDir), shellQuote(dataDir)))
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:9090", port),
+				"-v "+shellQuote(dataDir+"/prometheus.yml:/etc/prometheus/prometheus.yml:ro"),
+				"-v "+shellQuote(dataDir+"/data:/prometheus"),
+			)
+		case "grafana":
+			lines = append(lines, fmt.Sprintf("chown -R 472:472 %s || true", shellQuote(dataDir)))
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:3000", port),
+				"-v "+shellQuote(dataDir+":/var/lib/grafana"),
+				"-e "+shellQuote("GF_SECURITY_ADMIN_USER="+valFor("adminUser", false)),
+				"-e "+shellQuote("GF_SECURITY_ADMIN_PASSWORD="+valFor("adminPassword", true)),
+			)
+		case "uptime-kuma":
+			runArgs = append(runArgs,
+				"-p "+fmt.Sprintf("%d:3001", port),
+				"-v "+shellQuote(dataDir+":/app/data"),
+			)
 		}
 
 		runArgs = append(runArgs, shellQuote(image))
 
 		switch tpl.ID {
-		case "mysql":
+		case "mysql", "mariadb":
 			runArgs = append(runArgs, "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci")
 		case "redis":
 			runArgs = append(runArgs, "redis-server", "--appendonly", "yes")
 			if pw := valFor("password", true); pw != "" {
 				runArgs = append(runArgs, "--requirepass", shellQuote(pw))
 			}
+		case "memcached":
+			mb := valFor("maxMemoryMB", false)
+			if mb == "" {
+				mb = "128"
+			}
+			runArgs = append(runArgs, "memcached", "-m", mb)
 		case "minio":
 			runArgs = append(runArgs, "server", "/data", "--console-address", ":9001")
 		}
@@ -622,8 +1169,130 @@ func buildDockerInstallScripts(tpl AppTemplate, containerName, image string, por
 	return render(false), render(true)
 }
 
-func buildHostInstallScripts(tpl AppTemplate, port int) (string, string, string) {
+func buildDockerHostInstallScript(params map[string]string) (string, string) {
+	mirror := params["mirrorSource"]
+	if mirror == "" {
+		mirror = "aliyun"
+	}
+	var (
+		debBase     string
+		rpmRepoBase string
+		sourceLabel string
+	)
+	switch mirror {
+	case "tsinghua":
+		debBase = "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux"
+		rpmRepoBase = "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux"
+		sourceLabel = "清华大学 Docker CE 镜像源 (mirrors.tuna.tsinghua.edu.cn)"
+	case "official":
+		debBase = "https://download.docker.com/linux"
+		rpmRepoBase = "https://download.docker.com/linux"
+		sourceLabel = "Docker 官方软件源 (download.docker.com)"
+	default:
+		mirror = "aliyun"
+		debBase = "https://mirrors.aliyun.com/docker-ce/linux"
+		rpmRepoBase = "https://mirrors.aliyun.com/docker-ce/linux"
+		sourceLabel = "阿里云 Docker CE 镜像源 (mirrors.aliyun.com)"
+	}
+
+	var mirrors []string
+	if raw := strings.TrimSpace(params["registryMirrors"]); raw != "" {
+		for _, p := range strings.Split(raw, ",") {
+			if m := strings.TrimSpace(p); m != "" {
+				mirrors = append(mirrors, m)
+			}
+		}
+	}
+	if len(mirrors) > 0 {
+		sourceLabel += fmt.Sprintf(" + %d 个镜像加速地址", len(mirrors))
+	}
+
+	var b strings.Builder
+	b.WriteString("set -euo pipefail\n")
+	b.WriteString("echo '[1/4] 检测系统环境与已有 Docker 状态...'\n")
+	b.WriteString("OS_ID=unknown\n")
+	b.WriteString("if [ -f /etc/os-release ]; then . /etc/os-release; OS_ID=\"${ID:-unknown}\"; fi\n")
+	b.WriteString("if command -v docker >/dev/null 2>&1; then\n")
+	b.WriteString("  echo '[2/4] 检测到系统已安装 Docker，跳过重复下载安装，仅应用配置并尝试启动服务...'\n")
+	b.WriteString("elif command -v apt-get >/dev/null 2>&1; then\n")
+	b.WriteString("  export DEBIAN_FRONTEND=noninteractive\n")
+	b.WriteString("  echo '[2/4] 使用 apt-get 安装 Docker CE 与 Compose v2...'\n")
+	b.WriteString("  apt-get update -y\n")
+	b.WriteString("  apt-get install -y ca-certificates curl gnupg\n")
+	b.WriteString("  mkdir -p /etc/apt/keyrings\n")
+	b.WriteString("  DISTRO=ubuntu\n")
+	b.WriteString("  case \"$OS_ID\" in debian) DISTRO=debian;; ubuntu) DISTRO=ubuntu;; esac\n")
+	b.WriteString(fmt.Sprintf("  curl -fsSL %s/\"$DISTRO\"/gpg | gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg\n", shellQuote(debBase)))
+	b.WriteString("  chmod a+r /etc/apt/keyrings/docker.gpg\n")
+	b.WriteString("  CODENAME=\"${VERSION_CODENAME:-$(lsb_release -cs 2>/dev/null || echo bookworm)}\"\n")
+	b.WriteString(fmt.Sprintf("  echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] %s/$DISTRO $CODENAME stable\" > /etc/apt/sources.list.d/docker.list\n", debBase))
+	b.WriteString("  apt-get update -y\n")
+	b.WriteString("  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin\n")
+	b.WriteString("elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then\n")
+	b.WriteString("  PM=yum; command -v dnf >/dev/null 2>&1 && PM=dnf\n")
+	b.WriteString("  echo \"[2/4] 使用 $PM 安装 Docker CE 与 Compose v2...\"\n")
+	b.WriteString("  $PM install -y yum-utils ca-certificates curl || $PM install -y dnf-plugins-core ca-certificates curl\n")
+	b.WriteString("  RPM_DISTRO=centos\n")
+	b.WriteString("  case \"$OS_ID\" in fedora) RPM_DISTRO=fedora;; rhel) RPM_DISTRO=rhel;; esac\n")
+	b.WriteString(fmt.Sprintf("  REPO_URL=%s/\"$RPM_DISTRO\"/docker-ce.repo\n", shellQuote(rpmRepoBase)))
+	b.WriteString("  if command -v yum-config-manager >/dev/null 2>&1; then yum-config-manager --add-repo \"$REPO_URL\"; else curl -fsSL \"$REPO_URL\" -o /etc/yum.repos.d/docker-ce.repo; fi\n")
+	b.WriteString("  $PM install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin || $PM install -y docker-ce docker-ce-cli containerd.io\n")
+	b.WriteString("else\n")
+	b.WriteString("  echo '错误: 未检测到 apt-get / dnf / yum 包管理器，无法自动安装 Docker。' >&2\n")
+	b.WriteString("  exit 1\n")
+	b.WriteString("fi\n")
+
+	if len(mirrors) > 0 {
+		mirrorsJSONBytes, _ := json.Marshal(mirrors)
+		mirrorsJSON := string(mirrorsJSONBytes)
+		b.WriteString("echo '[3/4] 备份并配置 /etc/docker/daemon.json 镜像加速地址...'\n")
+		b.WriteString("mkdir -p /etc/docker\n")
+		b.WriteString("if [ -f /etc/docker/daemon.json ]; then cp /etc/docker/daemon.json \"/etc/docker/daemon.json.bak.$(date +%Y%m%d%H%M%S)\"; fi\n")
+		b.WriteString(fmt.Sprintf("MIRRORS_JSON=%s\n", shellQuote(mirrorsJSON)))
+		b.WriteString(`if command -v python3 >/dev/null 2>&1; then
+  MIRRORS_JSON="$MIRRORS_JSON" python3 - <<'PY'
+import json, os, pathlib
+p = pathlib.Path('/etc/docker/daemon.json')
+data = {}
+if p.exists() and p.read_text(encoding='utf-8').strip():
+    data = json.loads(p.read_text(encoding='utf-8'))
+data['registry-mirrors'] = json.loads(os.environ['MIRRORS_JSON'])
+p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+PY
+elif [ ! -s /etc/docker/daemon.json ]; then
+  printf '{\n  "registry-mirrors": %s\n}\n' "$MIRRORS_JSON" > /etc/docker/daemon.json
+else
+  echo '警告: 未检测到 python3 且 /etc/docker/daemon.json 已存在内容，为避免覆盖现有配置已跳过自动合并，请手动添加 registry-mirrors。' >&2
+fi
+`)
+	} else {
+		b.WriteString("echo '[3/4] 无需修改镜像加速配置，准备启动 Docker 服务...'\n")
+	}
+
+	b.WriteString("if command -v systemctl >/dev/null 2>&1; then\n")
+	b.WriteString("  systemctl daemon-reload || true\n")
+	b.WriteString("  systemctl enable --now docker\n")
+	if len(mirrors) > 0 {
+		b.WriteString("  systemctl restart docker\n")
+	}
+	b.WriteString("  sleep 2\n")
+	b.WriteString("  systemctl is-active docker\n")
+	b.WriteString("else\n")
+	b.WriteString("  echo '警告: 当前系统无 systemctl，请手动启动 dockerd。'\n")
+	b.WriteString("fi\n")
+	b.WriteString("echo '[4/4] 校验 Docker 与 Compose 版本...'\n")
+	b.WriteString("docker --version\n")
+	b.WriteString("(docker compose version 2>/dev/null || docker-compose --version 2>/dev/null || echo '未检测到 Compose 插件')\n")
+	b.WriteString("echo 'INSTALL_COMPLETE_OK'\n")
+
+	return b.String(), sourceLabel
+}
+
+func buildHostInstallScripts(tpl AppTemplate, port int, params map[string]string) (string, string, string) {
 	switch tpl.ID {
+	case "docker":
+		script, src := buildDockerHostInstallScript(params)
+		return script, script, src
 	case "jenkins":
 		script := fmt.Sprintf(`set -euo pipefail
 echo '[1/4] 识别系统包管理器与环境...'
@@ -690,6 +1359,55 @@ echo '[3/3] 校验 Nginx 版本（默认端口 80，如需切换端口 %d 请在
 nginx -v 2>&1 || true
 echo 'INSTALL_COMPLETE_OK'`, port)
 		return script, script, "系统官方包管理器软件源 (apt/dnf/yum)"
+	case "redis":
+		render := func(maskSecrets bool) string {
+			pw := params["password"]
+			if maskSecrets && pw != "" {
+				pw = "******"
+			}
+			var b strings.Builder
+			b.WriteString("set -euo pipefail\n")
+			b.WriteString("echo '[1/4] 识别系统包管理器并安装 Redis...'\n")
+			b.WriteString("SVC=redis-server\n")
+			b.WriteString("CONF=/etc/redis/redis.conf\n")
+			b.WriteString("if command -v apt-get >/dev/null 2>&1; then\n")
+			b.WriteString("  export DEBIAN_FRONTEND=noninteractive\n")
+			b.WriteString("  apt-get update -y\n")
+			b.WriteString("  apt-get install -y redis-server\n")
+			b.WriteString("elif command -v dnf >/dev/null 2>&1; then\n")
+			b.WriteString("  dnf install -y redis\n")
+			b.WriteString("  SVC=redis; CONF=/etc/redis/redis.conf; [ -f /etc/redis.conf ] && CONF=/etc/redis.conf\n")
+			b.WriteString("elif command -v yum >/dev/null 2>&1; then\n")
+			b.WriteString("  yum install -y epel-release || true\n")
+			b.WriteString("  yum install -y redis\n")
+			b.WriteString("  SVC=redis; CONF=/etc/redis/redis.conf; [ -f /etc/redis.conf ] && CONF=/etc/redis.conf\n")
+			b.WriteString("else\n")
+			b.WriteString("  echo '错误: 未检测到 apt-get / dnf / yum 包管理器。' >&2\n")
+			b.WriteString("  exit 1\n")
+			b.WriteString("fi\n")
+			b.WriteString(fmt.Sprintf("echo '[2/4] 调整监听端口 (%d) 与持久化参数...'\n", port))
+			b.WriteString("if [ -f \"$CONF\" ]; then\n")
+			b.WriteString("  cp \"$CONF\" \"${CONF}.bak.$(date +%Y%m%d%H%M%S)\"\n")
+			b.WriteString(fmt.Sprintf("  sed -i -E 's/^port[[:space:]]+[0-9]+/port %d/' \"$CONF\" || true\n", port))
+			b.WriteString("  sed -i -E 's/^appendonly[[:space:]]+no/appendonly yes/' \"$CONF\" || true\n")
+			if pw != "" {
+				escapedRedisPw := strings.ReplaceAll(strings.ReplaceAll(pw, `\`, `\\`), `'`, `\'`)
+				b.WriteString("  sed -i -E '/^[[:space:]]*requirepass[[:space:]]+/d' \"$CONF\" || true\n")
+				b.WriteString(fmt.Sprintf("  printf \"\\nrequirepass '%%s'\\n\" %s >> \"$CONF\"\n", shellQuote(escapedRedisPw)))
+			}
+			b.WriteString("fi\n")
+			b.WriteString("echo '[3/4] 启用并启动 Redis 服务...'\n")
+			b.WriteString("if command -v systemctl >/dev/null 2>&1; then\n")
+			b.WriteString("  systemctl enable --now \"$SVC\"\n")
+			b.WriteString("  systemctl restart \"$SVC\"\n")
+			b.WriteString("  systemctl is-active \"$SVC\"\n")
+			b.WriteString("fi\n")
+			b.WriteString("echo '[4/4] 校验 Redis 版本...'\n")
+			b.WriteString("redis-server -v 2>&1 || true\n")
+			b.WriteString("echo 'INSTALL_COMPLETE_OK'\n")
+			return b.String()
+		}
+		return render(false), render(true), "系统官方包管理器软件源 (apt/dnf/yum)"
 	default:
 		msg := "echo '不支持该应用的宿主机原生安装模式' >&2; exit 1"
 		return msg, msg, "不支持"

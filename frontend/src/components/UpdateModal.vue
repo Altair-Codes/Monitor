@@ -1,31 +1,45 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="版本与热更新中心"
-    width="620px"
+    width="680px"
+    align-center
     destroy-on-close
+    :show-close="false"
     class="update-center-dialog"
+    @closed="handleDialogClosed"
   >
-    <div v-loading="loadingInfo" class="update-body">
-      <!-- 当前运行版本摘要（统一单行版本标识） -->
-      <div class="version-summary-grid">
-        <div class="summary-cell">
-          <span class="cell-label">当前版本</span>
-          <span class="cell-val tabular-nums">
-            v{{ info?.frontendVersion || info?.version || '1.0.0' }}
-            <span v-if="info?.hasWebOverride" class="override-badge">热更新覆盖中</span>
+    <template #header>
+      <div class="announce-modal-header">
+        <div class="header-left">
+          <span class="header-icon">
+            <AppIcon name="announcement" :size="18" :stroke-width="1.9" />
           </span>
+          <span class="header-title">版本更新公告</span>
+          <span class="header-pill pill-current tabular-nums">当前 v{{ currentDisplayVersion }}</span>
+          <span class="header-pill pill-total tabular-nums">共 {{ displayReleaseCards.length }} 版</span>
         </div>
-        <div class="summary-cell">
-          <span class="cell-label">运行平台</span>
-          <span class="cell-val mono-text">{{ info?.platform || '-' }}</span>
-        </div>
-        <div class="summary-cell">
-          <span class="cell-label">发布源</span>
-          <span class="cell-val mono-text">{{ info?.repo || 'Altair-Codes/Monitor' }}</span>
+        <div class="header-right">
+          <el-button
+            size="small"
+            class="header-check-btn"
+            :loading="checking"
+            @click="handleCheck(true)"
+          >
+            {{ checking ? '检查中' : '检查更新' }}
+          </el-button>
+          <button
+            type="button"
+            class="header-close-btn"
+            aria-label="关闭版本更新公告"
+            @click="handleAcknowledge"
+          >
+            <AppIcon name="close" :size="14" :stroke-width="2" />
+          </button>
         </div>
       </div>
+    </template>
 
+    <div v-loading="loadingInfo" class="update-body">
       <!-- Windows 桌面外壳版本落后提示（热更新无法替换 Monitor.exe） -->
       <div v-if="winShellOutdatedText" class="inline-alert inline-alert-warn">
         <AppIcon name="warning" :size="16" />
@@ -45,7 +59,7 @@
         </div>
       </div>
 
-      <!-- 检查状态提示区 -->
+      <!-- 检查失败提示 -->
       <div v-if="checkError" class="inline-alert inline-alert-error">
         <AppIcon name="warning" :size="16" />
         <div class="alert-text">
@@ -55,185 +69,97 @@
         <el-button size="small" :loading="checking" @click="handleCheck(true)">重试</el-button>
       </div>
 
-      <div v-else-if="checkResult" class="release-card">
-        <div class="release-head">
-          <div class="release-title-group">
-            <span class="release-badge" :class="hasAnyUpdate ? 'badge-new' : 'badge-latest'">
-              {{ hasAnyUpdate ? `发现新版本 v${latestUnifiedVersion}` : `当前已是最新版本 v${currentDisplayVersion}` }}
-            </span>
-            <span v-if="checkResult.publishedAt" class="release-time tabular-nums">
-              {{ formatTime(checkResult.publishedAt) }}
-            </span>
+      <!-- 发现新版本时固定在顶部的热更新操作条 -->
+      <div v-else-if="hasAnyUpdate" class="hot-update-bar">
+        <div class="hub-info">
+          <div class="hub-title">
+            发现新版本 v{{ latestUnifiedVersion }}
+            <span v-if="primaryPackageSize" class="hub-size tabular-nums">· {{ primaryPackageSize }}</span>
           </div>
-          <el-button size="small" :loading="checking" @click="handleCheck(true)">重新检测</el-button>
-        </div>
-
-        <!-- 版本升级公告（发现更新时展示新版本更新内容，已最新时展示当前版本更新说明） -->
-        <div v-if="primaryAnnouncement" class="announcement-box" :class="{ 'is-upgrade': hasAnyUpdate }">
-          <div class="announcement-header">
-            <span class="announcement-title">
-              {{ hasAnyUpdate ? `v${primaryAnnouncement.version} 升级公告 · 本次更新内容` : `v${primaryAnnouncement.version} 版本更新公告` }}
-            </span>
-            <span v-if="primaryAnnouncement.date" class="announcement-date tabular-nums">
-              {{ formatTime(primaryAnnouncement.date) }}
-            </span>
-          </div>
-
-          <div class="announcement-sections">
-            <div
-              v-for="(sec, sIdx) in primarySections"
-              :key="`${sec.heading}-${sIdx}`"
-              class="note-section"
-            >
-              <div class="note-section-heading">
-                <span class="note-kind-pill" :class="`kind-${sec.kind}`">{{ sec.heading }}</span>
-              </div>
-              <ul class="note-list">
-                <li v-for="(item, iIdx) in sec.items" :key="iIdx" class="note-list-item">
-                  <strong v-if="item.lead" class="note-lead">{{ item.lead }}：</strong>
-                  <span class="note-detail">{{ item.detail }}</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <div v-if="hasAnyUpdate && intermediateReleases.length > 0" class="intermediate-wrap">
-            <div class="intermediate-title">
-              跨越升级同步包含以下前置版本改动（{{ intermediateReleases.length }} 个版本）：
-            </div>
-            <div
-              v-for="rel in intermediateReleases"
-              :key="rel.version"
-              class="intermediate-item"
-            >
-              <div class="intermediate-ver-row">
-                <span class="ver-mini-pill tabular-nums">v{{ rel.version }}</span>
-                <span v-if="rel.date" class="announcement-date tabular-nums">{{ formatTime(rel.date) }}</span>
-              </div>
-              <ul class="note-list compact">
-                <template v-for="(sec, secIdx) in parseReleaseBlocks(rel.notes)" :key="secIdx">
-                  <li v-for="(item, itemIdx) in sec.items" :key="`${secIdx}-${itemIdx}`" class="note-list-item">
-                    <strong v-if="item.lead" class="note-lead">{{ item.lead }}：</strong>
-                    <span class="note-detail">{{ item.detail }}</span>
-                  </li>
-                </template>
-              </ul>
-            </div>
+          <div class="hub-desc">
+            {{ applyingTarget !== '' ? '正在从 GitHub 下载更新包并校验，请耐心等待...' : '自动校验 SHA256 并一次性完成热更新生效' }}
           </div>
         </div>
-
-        <!-- 统一的一键热更新动作区（不区分核心/前端） -->
-        <div v-if="hasAnyUpdate" class="tracks-box">
-          <div class="track-row track-row-primary">
-            <div class="track-info">
-              <div class="track-title">立即升级至 v{{ latestUnifiedVersion }}</div>
-              <div class="track-desc">
-                <template v-if="applyingTarget !== ''">
-                  正在从 GitHub 下载更新包并校验，请耐心等待...
-                </template>
-                <template v-else>
-                  自动校验 SHA256 并一次性完成热更新生效
-                </template>
-                <span v-if="primaryPackageSize">
-                  · {{ primaryPackageSize }}
-                </span>
-              </div>
-            </div>
-            <el-button
-              type="primary"
-              size="small"
-              :loading="applyingTarget !== ''"
-              :disabled="applyingTarget !== ''"
-              @click="handleOneClickUpdate"
-            >
-              {{ applyingTarget !== '' ? '正在下载更新...' : '一键热更新' }}
-            </el-button>
-          </div>
-        </div>
-      </div>
-
-      <div v-else class="check-prompt-box">
-        <div class="prompt-text">
-          {{ checking ? '正在自动检查 GitHub Releases 最新版本...' : '点击下方按钮从 GitHub Releases 检查最新版本。' }}
-        </div>
-        <el-button type="primary" :loading="checking" @click="handleCheck(true)">
-          <AppIcon name="update" :size="15" style="margin-right: 6px;" />
-          {{ checking ? '正在检查...' : '立即检查更新' }}
+        <el-button
+          type="primary"
+          size="small"
+          class="hub-action-btn"
+          :loading="applyingTarget !== ''"
+          :disabled="applyingTarget !== ''"
+          @click="handleOneClickUpdate"
+        >
+          {{ applyingTarget !== '' ? '正在下载更新...' : '一键热更新' }}
         </el-button>
       </div>
 
-      <!-- 本地当前版本兜底公告（检查前或离线状态下依然可见本次更新内容） -->
-      <div v-if="!checkResult && currentEmbeddedRelease" class="announcement-box">
-        <div class="announcement-header">
-          <span class="announcement-title">v{{ currentEmbeddedRelease.version }} 版本更新公告</span>
-          <span v-if="currentEmbeddedRelease.date" class="announcement-date tabular-nums">
-            {{ formatTime(currentEmbeddedRelease.date) }}
+      <!-- 已是最新或离线浏览时的轻量运行态信息条 -->
+      <div v-else-if="info || checkResult" class="status-strip tabular-nums">
+        <div class="status-strip-left">
+          <span class="status-dot" />
+          <span class="status-text">
+            {{ checkResult ? '当前已是最新版本' : '已加载本地全量版本公告' }}
           </span>
+          <span v-if="info?.hasWebOverride" class="override-badge">热更新覆盖中</span>
         </div>
-        <div class="announcement-sections">
-          <div
-            v-for="(sec, sIdx) in parseReleaseBlocks(currentEmbeddedRelease.notes)"
-            :key="`local-${sec.heading}-${sIdx}`"
-            class="note-section"
-          >
-            <div class="note-section-heading">
-              <span class="note-kind-pill" :class="`kind-${sec.kind}`">{{ sec.heading }}</span>
-            </div>
-            <ul class="note-list">
-              <li v-for="(item, iIdx) in sec.items" :key="iIdx" class="note-list-item">
-                <strong v-if="item.lead" class="note-lead">{{ item.lead }}：</strong>
-                <span class="note-detail">{{ item.detail }}</span>
-              </li>
-            </ul>
-          </div>
-        </div>
+        <span class="status-meta mono-text">{{ info?.platform || '-' }}</span>
       </div>
 
-      <!-- 往期版本更新记录折叠查看 -->
-      <el-collapse v-if="pastReleases.length > 0" class="history-collapse">
-        <el-collapse-item :title="`往期版本更新记录（共 ${pastReleases.length} 个版本）`" name="history">
-          <div class="history-list">
-            <div v-for="rel in pastReleases" :key="rel.version" class="history-entry">
-              <div class="history-entry-head">
-                <span class="ver-mini-pill tabular-nums">v{{ rel.version }}</span>
-                <span v-if="rel.date" class="announcement-date tabular-nums">{{ formatTime(rel.date) }}</span>
-                <span
-                  v-if="normalizeVersion(rel.version) === normalizeVersion(currentDisplayVersion)"
-                  class="current-tag"
-                >
-                  当前运行
-                </span>
-              </div>
-              <ul class="note-list compact">
-                <template v-for="(sec, sIdx) in parseReleaseBlocks(rel.notes)" :key="sIdx">
-                  <li v-for="(item, iIdx) in sec.items" :key="`${sIdx}-${iIdx}`" class="note-list-item">
-                    <strong v-if="item.lead" class="note-lead">{{ item.lead }}：</strong>
-                    <span class="note-detail">{{ item.detail }}</span>
-                  </li>
-                </template>
-              </ul>
+      <!-- 全版本卡片时间线 -->
+      <div class="timeline-scroll">
+        <article
+          v-for="card in displayReleaseCards"
+          :key="card.version"
+          class="release-timeline-card"
+          :class="{
+            'is-current': card.isCurrent,
+            'is-pending': card.isPendingUpgrade
+          }"
+        >
+          <div class="rtc-head">
+            <div class="rtc-head-left">
+              <span class="rtc-version tabular-nums">v{{ card.version }}</span>
+              <span v-if="card.isPendingUpgrade" class="rtc-badge badge-pending">
+                最新版本 · 可热更新
+              </span>
+              <span v-else-if="card.isCurrent" class="rtc-badge badge-current">
+                当前版本
+              </span>
             </div>
+            <span v-if="card.date" class="rtc-date tabular-nums">{{ formatDateYMD(card.date) }}</span>
           </div>
-        </el-collapse-item>
-      </el-collapse>
+
+          <h3 class="rtc-title">{{ card.title }}</h3>
+
+          <ul v-if="card.items.length > 0" class="rtc-list">
+            <li v-for="(item, idx) in card.items" :key="idx" class="rtc-item">
+              <strong v-if="item.lead" class="rtc-lead">{{ item.lead }}：</strong>
+              <span class="rtc-detail">{{ item.detail }}</span>
+            </li>
+          </ul>
+        </article>
+      </div>
     </div>
 
     <template #footer>
       <div class="update-footer">
-        <el-button
-          v-if="info?.hasWebOverride"
-          size="small"
-          type="warning"
-          plain
-          :loading="rollingBack"
-          @click="handleRollback"
-        >
-          回退至内置前端
-        </el-button>
-        <div class="footer-right">
-          <el-button @click="visible = false">关闭</el-button>
-          <el-button v-if="!checkResult && !checkError" type="primary" :loading="checking" @click="handleCheck(true)">检查更新</el-button>
+        <div class="footer-left">
+          <span class="footer-note">
+            每次发版均会自动记录核心升级与修复明细 · {{ info?.repo || 'Altair-Codes/Monitor' }}
+          </span>
+          <el-button
+            v-if="info?.hasWebOverride"
+            size="small"
+            type="warning"
+            plain
+            :loading="rollingBack"
+            @click="handleRollback"
+          >
+            回退至内置前端
+          </el-button>
         </div>
+        <el-button type="primary" class="ack-btn" @click="handleAcknowledge">
+          知道了
+        </el-button>
       </div>
     </template>
   </el-dialog>
@@ -254,12 +180,18 @@ import {
   type UpdateApplyResult
 } from '../api'
 import {
-  findEmbeddedRelease,
   isBoilerplateReleaseNotes,
+  markAnnouncementSeen,
   mergeReleaseHistory,
-  parseReleaseBlocks,
-  type ChangelogReleaseEntry
+  parseReleaseCard,
+  type ChangelogReleaseEntry,
+  type ReleaseCardModel
 } from '../utils/changelog'
+
+interface DisplayReleaseCard extends ReleaseCardModel {
+  isCurrent: boolean
+  isPendingUpgrade: boolean
+}
 
 const props = defineProps<{
   modelValue: boolean
@@ -342,13 +274,19 @@ const primaryPackageSize = computed(() => {
 
 const latestUnifiedVersion = computed(() => {
   if (checkResult.value?.hasCoreUpdate) {
-    return checkResult.value.latestVersion
+    return normalizeVersion(checkResult.value.latestVersion)
   }
-  return checkResult.value?.latestFrontendVersion || checkResult.value?.latestVersion || ''
+  return normalizeVersion(checkResult.value?.latestFrontendVersion || checkResult.value?.latestVersion || '')
 })
 
 const currentDisplayVersion = computed(() => {
-  return normalizeVersion(info.value?.frontendVersion || info.value?.version || checkResult.value?.currentFrontendVersion || checkResult.value?.currentVersion || '1.0.0')
+  return normalizeVersion(
+    info.value?.frontendVersion ||
+      info.value?.version ||
+      checkResult.value?.currentFrontendVersion ||
+      checkResult.value?.currentVersion ||
+      '1.0.0'
+  )
 })
 
 const mergedHistory = computed<ChangelogReleaseEntry[]>(() => {
@@ -357,7 +295,7 @@ const mergedHistory = computed<ChangelogReleaseEntry[]>(() => {
     remoteList.push(...checkResult.value.recentReleases)
   } else if (checkResult.value?.latestVersion && checkResult.value?.releaseNotes) {
     remoteList.push({
-      version: normalizeVersion(latestUnifiedVersion.value || checkResult.value.latestVersion),
+      version: latestUnifiedVersion.value || normalizeVersion(checkResult.value.latestVersion),
       date: checkResult.value.publishedAt,
       notes: checkResult.value.releaseNotes
     })
@@ -365,66 +303,56 @@ const mergedHistory = computed<ChangelogReleaseEntry[]>(() => {
   return mergeReleaseHistory(remoteList)
 })
 
-const currentEmbeddedRelease = computed<ChangelogReleaseEntry | null>(() => {
-  const found = findEmbeddedRelease(currentDisplayVersion.value)
-  if (found) return found
-  return mergedHistory.value[0] || null
-})
+const displayReleaseCards = computed<DisplayReleaseCard[]>(() => {
+  const currVer = currentDisplayVersion.value
+  const pendingVer = hasAnyUpdate.value ? latestUnifiedVersion.value : ''
+  const list: ChangelogReleaseEntry[] = [...mergedHistory.value]
 
-const primaryAnnouncement = computed<ChangelogReleaseEntry | null>(() => {
-  if (!checkResult.value) return currentEmbeddedRelease.value
-
-  if (hasAnyUpdate.value) {
-    const targetVer = normalizeVersion(latestUnifiedVersion.value || checkResult.value.latestVersion)
-    const rawRemote = checkResult.value.releaseNotes
-    const fromHistory = mergedHistory.value.find((r) => normalizeVersion(r.version) === targetVer)
+  if (pendingVer && !list.some((item) => normalizeVersion(item.version) === pendingVer)) {
+    const rawRemote = checkResult.value?.releaseNotes || ''
     const notes = !isBoilerplateReleaseNotes(rawRemote)
       ? rawRemote
-      : (fromHistory?.notes || rawRemote || '')
-    if (!notes.trim()) return null
-    return {
-      version: targetVer,
-      date: checkResult.value.publishedAt || fromHistory?.date,
+      : (rawRemote || `### 版本更新\n- 检测到新版本 v${pendingVer}，点击上方「一键热更新」即可升级。`)
+    list.unshift({
+      version: pendingVer,
+      date: checkResult.value?.publishedAt,
       notes
-    }
+    })
   }
 
-  const currVer = currentDisplayVersion.value
-  const fromHistory = mergedHistory.value.find((r) => normalizeVersion(r.version) === currVer)
-  const rawRemote = checkResult.value.releaseNotes
-  const remoteMatchesCurrent = normalizeVersion(checkResult.value.latestVersion) === currVer
-  const notes =
-    (remoteMatchesCurrent && !isBoilerplateReleaseNotes(rawRemote) ? rawRemote : '') ||
-    fromHistory?.notes ||
-    (!isBoilerplateReleaseNotes(rawRemote) ? rawRemote : '') ||
-    ''
-  if (!notes.trim()) return null
-  return {
-    version: currVer,
-    date: fromHistory?.date || (remoteMatchesCurrent ? checkResult.value.publishedAt : undefined),
-    notes
-  }
+  return list
+    .sort((a, b) => compareSemver(b.version, a.version))
+    .map((entry) => {
+      const card = parseReleaseCard(entry)
+      return {
+        ...card,
+        isCurrent: normalizeVersion(card.version) === currVer,
+        isPendingUpgrade: Boolean(pendingVer && normalizeVersion(card.version) === pendingVer)
+      }
+    })
 })
 
-const primarySections = computed(() => parseReleaseBlocks(primaryAnnouncement.value?.notes))
+const formatDateYMD = (raw?: string) => {
+  const s = (raw || '').trim()
+  if (!s) return ''
+  const ymd = s.match(/^(\d{4}-\d{2}-\d{2})/)
+  if (ymd) return ymd[1]
+  const d = new Date(s)
+  if (isNaN(d.getTime())) return s
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
 
-const intermediateReleases = computed<ChangelogReleaseEntry[]>(() => {
-  if (!hasAnyUpdate.value) return []
-  const currVer = currentDisplayVersion.value
-  const targetVer = normalizeVersion(primaryAnnouncement.value?.version || latestUnifiedVersion.value)
-  return mergedHistory.value.filter((item) => {
-    const ver = normalizeVerSafe(item.version)
-    return compareSemver(ver, currVer) > 0 && compareSemver(ver, targetVer) < 0
-  })
-})
+const handleAcknowledge = () => {
+  markAnnouncementSeen(currentDisplayVersion.value)
+  visible.value = false
+}
 
-const normalizeVerSafe = (v: string) => normalizeVersion(v)
-
-const pastReleases = computed<ChangelogReleaseEntry[]>(() => {
-  const primaryVer = normalizeVersion(primaryAnnouncement.value?.version || '')
-  return mergedHistory.value
-    .filter((item) => normalizeVersion(item.version) !== primaryVer)
-})
+const handleDialogClosed = () => {
+  markAnnouncementSeen(currentDisplayVersion.value)
+}
 
 const handleOneClickUpdate = () => {
   if (checkResult.value?.hasCoreUpdate) {
@@ -432,12 +360,6 @@ const handleOneClickUpdate = () => {
   } else {
     handleApply('frontend')
   }
-}
-
-const formatTime = (iso: string) => {
-  const d = new Date(iso)
-  if (isNaN(d.getTime())) return iso
-  return d.toLocaleDateString()
 }
 
 const loadInfo = async () => {
@@ -548,61 +470,106 @@ watch(
 </script>
 
 <style scoped>
+:deep(.update-center-dialog) {
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.announce-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-right: 2px;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.header-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-primary);
+}
+
+.header-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+}
+
+.header-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.pill-current {
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--border-strong);
+}
+
+.pill-total {
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.header-check-btn {
+  border-radius: 8px;
+}
+
+.header-close-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.header-close-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover, var(--bg-surface));
+}
+
 .update-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.version-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  padding: 14px;
-  background: var(--bg-subtle);
-  border-radius: var(--radius-md);
-}
-
-.summary-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.cell-label {
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-
-.cell-val {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.mono-text {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.override-badge {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--accent-primary);
-  background: var(--accent-primary-soft);
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
+  gap: 12px;
 }
 
 .inline-alert {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 11px 13px;
   border-radius: var(--radius-md);
 }
 
@@ -626,349 +593,263 @@ watch(
   text-decoration: underline;
 }
 
+.alert-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .alert-title {
   font-size: 13px;
   font-weight: 600;
 }
 
 .alert-desc {
-  font-size: 12.5px;
-  margin-top: 2px;
-  word-break: break-all;
-}
-
-.release-card {
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.release-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.release-title-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.release-badge {
   font-size: 12px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: var(--radius-pill);
+  margin-top: 2px;
+  word-break: break-word;
 }
 
-.badge-new {
+.hot-update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
   background: var(--accent-primary-soft);
+  border: 1px solid var(--border-strong);
+}
+
+.hub-info {
+  min-width: 0;
+}
+
+.hub-title {
+  font-size: 13.5px;
+  font-weight: 700;
   color: var(--accent-primary);
 }
 
-.badge-latest {
-  background: var(--status-ok-bg);
-  color: var(--status-ok);
-}
-
-.release-time {
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-
-.release-notes {
-  font-size: 13px;
-  line-height: 1.6;
+.hub-size {
+  font-weight: 500;
   color: var(--ink-secondary);
-  background: var(--bg-subtle);
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  white-space: pre-wrap;
-  max-height: 160px;
-  overflow-y: auto;
 }
 
-.announcement-box {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
+.hub-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-secondary);
 }
 
-.announcement-box.is-upgrade {
-  border-color: rgba(59, 130, 246, 0.34);
-  background: linear-gradient(180deg, var(--accent-primary-soft) 0%, var(--bg-subtle) 100%);
+.hub-action-btn {
+  flex-shrink: 0;
+  border-radius: 8px;
 }
 
-.announcement-header {
+.status-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
 }
 
-.announcement-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-primary);
+.status-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 
-.announcement-date {
-  font-size: 11.5px;
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-ok);
+  flex-shrink: 0;
+}
+
+.status-text {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.status-meta {
   color: var(--ink-muted);
+  font-size: 11.5px;
 }
 
-.announcement-sections {
+.override-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+}
+
+.mono-text {
+  font-family: var(--font-mono);
+}
+
+.timeline-scroll {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-height: 220px;
+  gap: 12px;
+  max-height: 54vh;
   overflow-y: auto;
   padding-right: 4px;
 }
 
-.note-section {
+.release-timeline-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.note-section-heading {
-  display: flex;
-  align-items: center;
-}
-
-.note-kind-pill {
-  display: inline-flex;
-  align-items: center;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  color: var(--ink-secondary);
+  gap: 8px;
+  padding: 15px 17px;
+  border-radius: 13px;
+  background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
 }
 
-.note-kind-pill.kind-feat {
-  color: var(--accent-primary);
-  background: var(--accent-primary-soft);
-  border-color: rgba(59, 130, 246, 0.32);
-}
-
-.note-kind-pill.kind-security {
-  color: var(--status-warn);
-  background: var(--status-warn-bg);
-  border-color: var(--status-warn-border);
-}
-
-.note-kind-pill.kind-fix,
-.note-kind-pill.kind-perf {
-  color: var(--status-ok);
+.release-timeline-card.is-current {
   background: var(--status-ok-bg);
   border-color: var(--status-ok-border);
 }
 
-.note-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-left: 2px;
+.release-timeline-card.is-pending {
+  background: var(--accent-primary-soft);
+  border-color: var(--border-strong);
 }
 
-.note-list.compact {
-  gap: 3px;
-}
-
-.note-list-item {
-  position: relative;
-  padding-left: 12px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--ink-secondary);
-}
-
-.note-list-item::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 7.5px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent-primary);
-  opacity: 0.78;
-}
-
-.note-lead {
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-
-.note-detail {
-  color: var(--ink-secondary);
-}
-
-.intermediate-wrap {
-  margin-top: 2px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border-hairline);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.intermediate-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.intermediate-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.intermediate-ver-row {
+.rtc-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-.ver-mini-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  color: var(--ink-primary);
-}
-
-.current-tag {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: var(--status-ok-bg);
-  color: var(--status-ok);
-}
-
-.history-collapse {
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  border: 1px solid var(--border-hairline);
-}
-
-.history-collapse :deep(.el-collapse-item__header) {
-  padding: 0 12px;
-  height: 38px;
-  font-size: 12.5px;
-  font-weight: 600;
-  background: var(--bg-subtle);
-  color: var(--ink-secondary);
-}
-
-.history-collapse :deep(.el-collapse-item__content) {
-  padding: 10px 12px 12px;
-}
-
-.history-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: 260px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-.history-entry {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-bottom: 10px;
-  border-bottom: 1px dashed var(--border-hairline);
-}
-
-.history-entry:last-child {
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-.history-entry-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tracks-box {
-  display: flex;
-  flex-direction: column;
+  justify-content: space-between;
   gap: 10px;
 }
 
-.track-row {
+.rtc-head-left {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  background: var(--bg-subtle);
-  border-radius: var(--radius-sm);
+  gap: 8px;
+  min-width: 0;
 }
 
-.track-row-primary {
-  border: 1px solid var(--accent-primary-soft);
-  background: var(--bg-subtle);
-}
-
-.track-title {
+.rtc-version {
   font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+
+.release-timeline-card.is-current .rtc-version {
+  color: var(--status-ok);
+}
+
+.rtc-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
   font-weight: 600;
+  line-height: 1;
+}
+
+.badge-current {
+  color: var(--status-ok);
+  background: var(--bg-surface);
+  border: 1px solid var(--status-ok-border);
+}
+
+.badge-pending {
+  color: var(--accent-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+}
+
+.rtc-date {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.rtc-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.5;
   color: var(--ink-primary);
 }
 
-.track-desc {
-  font-size: 12px;
-  color: var(--ink-muted);
-  margin-top: 2px;
-}
-
-.check-prompt-box {
+.rtc-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 24px 16px;
-  background: var(--bg-subtle);
-  border-radius: var(--radius-md);
-  text-align: center;
+  gap: 7px;
 }
 
-.prompt-text {
-  font-size: 13px;
+.rtc-item {
+  position: relative;
+  padding-left: 13px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.rtc-item::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  opacity: 0.85;
+}
+
+.rtc-lead {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.rtc-detail {
   color: var(--ink-secondary);
 }
 
 .update-footer {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   width: 100%;
 }
 
-.footer-right {
+.footer-left {
   display: flex;
-  gap: 8px;
-  margin-left: auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.footer-note {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.ack-btn {
+  min-width: 78px;
+  border-radius: 9px;
+  flex-shrink: 0;
 }
 </style>

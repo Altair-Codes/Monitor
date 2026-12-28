@@ -227,12 +227,12 @@ func registerJenkinsAndAppStoreRoutes(api *gin.RouterGroup, app *ServerApp) {
 				return
 			}
 			force := c.Query("force") == "1"
-			items, err := app.AppStore.GetCatalogWithStatus(cfg, force)
+			resp, err := app.AppStore.GetCatalogWithStatus(cfg, force)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"data": items})
+			c.JSON(http.StatusOK, gin.H{"data": resp.Items, "env": resp.Env})
 		})
 
 		storeGroup.POST("/preflight", func(c *gin.Context) {

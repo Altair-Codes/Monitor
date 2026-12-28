@@ -59,7 +59,7 @@
         <button
           type="button"
           class="version-pill tabular-nums"
-          title="检查版本与热更新中心"
+          title="查看版本更新公告与一键热更新"
           @click="showUpdateModal = true"
         >
           <AppIcon name="update" :size="13" />
@@ -313,10 +313,15 @@
               <AppIcon name="container" :size="36" />
             </div>
             <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
-            <div class="no-docker-desc">当前服务器为原生宿主机部署，无需管理容器。您可以前往「中间件与数据库」查看宿主机服务探测结果。</div>
-            <el-button type="primary" size="small" class="apple-btn primary-btn" @click="activeTab = 'middlewares'">
-              前往查看中间件雷达
-            </el-button>
+            <div class="no-docker-desc">当前服务器为原生宿主机部署，无需管理容器。您可以前往应用商店通过双重确认安装 Docker 引擎，或查看宿主机服务探测结果。</div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;">
+              <el-button type="primary" size="small" class="apple-btn primary-btn" @click="openAppStoreInstallApp('docker')">
+                前往应用商店安装 Docker
+              </el-button>
+              <el-button size="small" class="apple-btn" @click="activeTab = 'middlewares'">
+                前往查看中间件雷达
+              </el-button>
+            </div>
           </div>
 
           <div v-else>
@@ -919,6 +924,10 @@
           <div v-if="!isDockerInstalled" class="no-docker-card">
             <div class="no-docker-icon"><AppIcon name="layers" :size="36" /></div>
             <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
+            <div class="no-docker-desc">安装 Docker CE + Compose v2 后即可管理 Compose 编排栈。</div>
+            <el-button type="primary" size="small" class="apple-btn primary-btn" @click="openAppStoreInstallApp('docker')">
+              前往应用商店安装 Docker
+            </el-button>
           </div>
 
           <template v-else>
@@ -1077,6 +1086,10 @@
           <div v-if="!isDockerInstalled" class="no-docker-card">
             <div class="no-docker-icon"><AppIcon name="volume" :size="36" /></div>
             <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
+            <div class="no-docker-desc">安装 Docker 引擎后即可查看并安全清理持久化数据卷。</div>
+            <el-button type="primary" size="small" class="apple-btn primary-btn" @click="openAppStoreInstallApp('docker')">
+              前往应用商店安装 Docker
+            </el-button>
           </div>
 
           <template v-else>
@@ -1179,6 +1192,10 @@
           <div v-if="!isDockerInstalled" class="no-docker-card">
             <div class="no-docker-icon"><AppIcon name="network" :size="36" /></div>
             <div class="no-docker-title">该服务器未检测到 Docker 环境</div>
+            <div class="no-docker-desc">安装 Docker 引擎后即可管理虚拟网络与容器连接拓扑。</div>
+            <el-button type="primary" size="small" class="apple-btn primary-btn" @click="openAppStoreInstallApp('docker')">
+              前往应用商店安装 Docker
+            </el-button>
           </div>
 
           <template v-else>
@@ -1980,6 +1997,7 @@ import JenkinsPanel from '../components/JenkinsPanel.vue'
 import { parseSearchTerms, matchesAnyTerm } from '../utils/searchMatcher'
 import { transferState } from '../utils/transferStore'
 import { handleDesktopHeaderMouseDown, handleDesktopHeaderDblClick } from '../utils/desktopWindow'
+import { markAnnouncementSeen, shouldAutoOpenAnnouncement } from '../utils/changelog'
 
 const handleHeaderMouseDown = handleDesktopHeaderMouseDown
 const handleHeaderDblClick = handleDesktopHeaderDblClick
@@ -2566,6 +2584,10 @@ const silentCheckUpdate = async () => {
     const h: any = await checkHealth()
     if (h?.version) {
       appVersion.value = h.frontendVersion || h.version
+      if (!isUnmounted && shouldAutoOpenAnnouncement(appVersion.value)) {
+        markAnnouncementSeen(appVersion.value)
+        showUpdateModal.value = true
+      }
     }
     const u: any = await checkUpdate()
     if (!isUnmounted && u?.data) {
@@ -2814,6 +2836,7 @@ const getServiceAbbr = (type: string) => {
     case 'mysql': return 'MY'
     case 'postgresql': return 'PG'
     case 'redis': return 'RD'
+    case 'memcached': return 'MC'
     case 'rabbitmq': return 'MQ'
     case 'elasticsearch': return 'ES'
     case 'kafka': return 'KF'
@@ -2822,10 +2845,16 @@ const getServiceAbbr = (type: string) => {
     case 'nacos': return 'NC'
     case 'zookeeper': return 'ZK'
     case 'nginx': return 'NX'
+    case 'caddy': return 'CD'
     case 'minio': return 'S3'
     case 'clickhouse': return 'CH'
     case 'sqlserver': return 'MS'
     case 'jenkins': return 'JK'
+    case 'gitea': return 'GT'
+    case 'portainer': return 'PT'
+    case 'prometheus': return 'PM'
+    case 'grafana': return 'GF'
+    case 'uptime-kuma': return 'UK'
     default: return 'SV'
   }
 }
@@ -2834,15 +2863,23 @@ const detectedJenkinsService = computed<MiddlewareItem | null>(() => {
   return middlewares.value.find((m) => m.type === 'jenkins') || null
 })
 
-const openAppStoreInstallJenkins = async () => {
+const openAppStoreInstallApp = async (appId: string) => {
   appStoreTabActivated.value = true
   activeTab.value = 'appstore'
   await nextTick()
-  appStorePanelRef.value?.openInstallForApp('jenkins')
+  appStorePanelRef.value?.openInstallForApp(appId)
 }
 
-const handleAppStoreInstalled = () => {
+const openAppStoreInstallJenkins = () => openAppStoreInstallApp('jenkins')
+
+const handleAppStoreInstalled = (payload?: { appId: string; deployMode: 'docker' | 'host'; containerName?: string; port: number }) => {
   fetchMiddlewares(true)
+  if (payload?.appId === 'docker') {
+    isDockerInstalled.value = true
+    fetchMetrics(true)
+    fetchContainers(false, true)
+    return
+  }
   if (isDockerInstalled.value) {
     fetchContainers(autoTelemetry.value, true)
   }

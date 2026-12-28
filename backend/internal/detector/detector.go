@@ -190,6 +190,60 @@ var Signatures = []ServiceSignature{
 		ProcessKeys: []string{"jenkins.war", "jenkins"},
 		ImageKeys:   []string{"jenkins"},
 	},
+	{
+		Type:        "gitea",
+		Name:        "Gitea",
+		Category:    "CI/CD 与构建",
+		DefaultPort: 3000,
+		KnownPorts:  []int{3000, 2222},
+		ProcessKeys: []string{"gitea"},
+		ImageKeys:   []string{"gitea"},
+	},
+	{
+		Type:        "portainer",
+		Name:        "Portainer",
+		Category:    "容器管理",
+		DefaultPort: 9443,
+		KnownPorts:  []int{9443, 9000},
+		ProcessKeys: []string{"portainer"},
+		ImageKeys:   []string{"portainer"},
+	},
+	{
+		Type:        "caddy",
+		Name:        "Caddy",
+		Category:    "Web 与反向代理",
+		DefaultPort: 80,
+		KnownPorts:  []int{80, 443},
+		ProcessKeys: []string{"caddy"},
+		ImageKeys:   []string{"caddy"},
+	},
+	{
+		Type:        "prometheus",
+		Name:        "Prometheus",
+		Category:    "监控与可观测",
+		DefaultPort: 9090,
+		KnownPorts:  []int{9090},
+		ProcessKeys: []string{"prometheus"},
+		ImageKeys:   []string{"prometheus"},
+	},
+	{
+		Type:        "grafana",
+		Name:        "Grafana",
+		Category:    "监控与可观测",
+		DefaultPort: 3000,
+		KnownPorts:  []int{3000},
+		ProcessKeys: []string{"grafana-server", "grafana"},
+		ImageKeys:   []string{"grafana"},
+	},
+	{
+		Type:        "uptime-kuma",
+		Name:        "Uptime Kuma",
+		Category:    "监控与可观测",
+		DefaultPort: 3001,
+		KnownPorts:  []int{3001},
+		ProcessKeys: []string{"uptime-kuma"},
+		ImageKeys:   []string{"uptime-kuma"},
+	},
 }
 
 type Detector struct {
@@ -209,7 +263,7 @@ if command -v docker >/dev/null 2>&1; then
   docker ps --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}' 2>/dev/null
 fi
 echo "===PROCS==="
-PROCS_OUT=$(ps -eww -o pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|tengine|memcached|minio|sqlservr|clickhouse|jenkins|/www/server/)" | grep -vE "(grep|BT-Panel|BT-Task|/www/server/panel/pyenv)" 2>/dev/null || true)
+PROCS_OUT=$(ps -eww -o pid,comm,args 2>/dev/null | grep -E "(mysqld|mariadbd|postgres|redis-server|mongod|elasticsearch|beam\.smp|rabbitmq|kafka|rocketmq|mqnamesrv|mqbroker|nacos|zookeeper|nginx|openresty|tengine|memcached|minio|sqlservr|clickhouse|jenkins|gitea|portainer|caddy|prometheus|grafana|/www/server/)" | grep -vE "(grep|BT-Panel|BT-Task|/www/server/panel/pyenv)" 2>/dev/null || true)
 printf '%s\n' "$PROCS_OUT"
 echo "===PROC_EXES==="
 printf '%s\n' "$PROCS_OUT" | awk '{print $1}' | grep -E '^[0-9]+$' | head -n 80 | while IFS= read -r p; do
@@ -362,7 +416,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 		serviceSource, installDir := resolveServiceSource(pids, pidCmdMap, pidExeMap)
 
 		// 过滤 Docker 端口转发代理进程与监控采集器 (如 postgres_export, node_exporter)
-		if strings.Contains(lowerProc, "docker") || strings.Contains(lowerProc, "export") || lowerProc == "alertmanager" || lowerProc == "prometheus" {
+		if strings.Contains(lowerProc, "docker") || strings.Contains(lowerProc, "export") || lowerProc == "alertmanager" {
 			continue
 		}
 
@@ -461,7 +515,7 @@ func ParseDetectOutput(out string) []MiddlewareInfo {
 			}
 
 			// 非专属通用端口必须进程名严格匹配，避免端口误判
-			isGenericPort := lp.Port == 8080 || lp.Port == 8081 || lp.Port == 9000 || lp.Port == 9001 || lp.Port == 9093 || lp.Port == 9095 || lp.Port == 50000
+			isGenericPort := lp.Port == 80 || lp.Port == 443 || lp.Port == 3000 || lp.Port == 3001 || lp.Port == 8080 || lp.Port == 8081 || lp.Port == 9000 || lp.Port == 9001 || lp.Port == 9090 || lp.Port == 9093 || lp.Port == 9095 || lp.Port == 9443 || lp.Port == 50000
 			if isGenericPort && !procMatched {
 				continue
 			}

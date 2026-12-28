@@ -1638,14 +1638,29 @@ export const getJenkinsBuildConsole = (
   ) as unknown as Promise<{ data: JenkinsConsoleChunk }>
 
 // ---- 服务器应用商店与双重确认安装 ----
+export interface AppStoreParamOption {
+  label: string
+  value: string
+}
+
 export interface AppStoreParamField {
   key: string
   label: string
-  type: 'text' | 'password'
+  type: 'text' | 'password' | 'select'
   required: boolean
   defaultValue?: string
   placeholder?: string
   helpText?: string
+  options?: AppStoreParamOption[]
+}
+
+export interface AppStoreHostEnv {
+  dockerInstalled: boolean
+  dockerRunning: boolean
+  dockerVersion?: string
+  composeVersion?: string
+  osName?: string
+  pkgManager?: string
 }
 
 export interface AppStoreItem {
@@ -1658,6 +1673,7 @@ export interface AppStoreItem {
   defaultImage: string
   deployModes: Array<'docker' | 'host'>
   recommendedMode: 'docker' | 'host'
+  noPort?: boolean
   defaultPort: number
   secondaryPort?: number
   secondaryPortLabel?: string
@@ -1670,6 +1686,7 @@ export interface AppStoreItem {
   fields?: AppStoreParamField[]
   postInstallHints?: string[]
   installed: boolean
+  installedLabel?: string
   installedInstances?: MiddlewareItem[]
 }
 
@@ -1736,11 +1753,11 @@ export interface AppStoreInstallTask {
 export const getAppStoreCatalog = (
   serverId: string,
   force = false
-): Promise<{ data: AppStoreItem[] }> =>
+): Promise<{ data: AppStoreItem[]; env?: AppStoreHostEnv }> =>
   apiClient.get(
     `/api/servers/${encodeURIComponent(serverId)}/appstore/catalog${force ? '?force=1' : ''}`,
     { timeout: 20000 }
-  ) as unknown as Promise<{ data: AppStoreItem[] }>
+  ) as unknown as Promise<{ data: AppStoreItem[]; env?: AppStoreHostEnv }>
 
 export const preflightAppStoreInstall = (
   serverId: string,
