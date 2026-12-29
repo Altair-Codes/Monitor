@@ -1953,12 +1953,21 @@ onBeforeUnmount(() => {
 
 /* 大盘工具条与视图切换 */
 .dashboard-toolbar {
+  position: sticky;
+  top: 52px;
+  z-index: 40;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-toolbar);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid var(--border-hairline);
 }
 
 .toolbar-filters {

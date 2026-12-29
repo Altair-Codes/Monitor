@@ -208,10 +208,11 @@
         </button>
       </div>
 
-      <div class="surface-box table-wrap">
+      <div class="surface-box table-wrap ports-table-wrap">
         <el-table
           v-loading="loading && !report"
           :data="filteredListeningPorts"
+          height="100%"
           style="width: 100%;"
           stripe
           :empty-text="loading ? '正在嗅探服务器端口...' : '暂无符合条件的监听端口'"
@@ -380,10 +381,11 @@
         </el-select>
       </div>
 
-      <div class="surface-box table-wrap">
+      <div class="surface-box table-wrap ports-table-wrap">
         <el-table
           v-loading="loading && !report"
           :data="filteredInboundConnections"
+          height="100%"
           style="width: 100%;"
           stripe
           empty-text="暂无匹配的入站连接"
@@ -490,10 +492,11 @@
       </div>
 
       <!-- 出站汇总表格 -->
-      <div v-if="outboundMode === 'agg'" class="surface-box table-wrap">
+      <div v-if="outboundMode === 'agg'" class="surface-box table-wrap ports-table-wrap">
         <el-table
           v-loading="loading && !report"
           :data="filteredOutboundTargets"
+          height="100%"
           style="width: 100%;"
           stripe
           empty-text="暂无匹配的出站目标端口"
@@ -552,10 +555,11 @@
       </div>
 
       <!-- 实时出站明细表格 -->
-      <div v-else class="surface-box table-wrap">
+      <div v-else class="surface-box table-wrap ports-table-wrap">
         <el-table
           v-loading="loading && !report"
           :data="filteredOutboundConnections"
+          height="100%"
           style="width: 100%;"
           stripe
           empty-text="暂无匹配的出站连接明细"
@@ -610,7 +614,7 @@
     </div>
 
     <!-- 4. 防火墙与出入站策略 -->
-    <div v-else class="tab-body">
+    <div v-else class="tab-body firewall-tab-scroll">
       <div v-if="report?.firewall" class="fw-overview-card">
         <div class="fw-ov-head">
           <div class="fw-ov-title">
@@ -1568,13 +1572,20 @@ defineExpose({
   width: 100%;
   max-width: none;
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .panel-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .panel-title {
@@ -1593,6 +1604,34 @@ defineExpose({
 
 .table-wrap {
   padding: 6px 10px;
+}
+
+.tab-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.firewall-tab-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  padding-bottom: 12px;
+}
+
+.ports-table-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ports-table-wrap :deep(.el-table) {
+  flex: 1;
+  min-height: 0;
 }
 
 .apple-btn {
@@ -1649,15 +1688,16 @@ defineExpose({
 .summary-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .summary-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
-  padding: 14px 16px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1728,11 +1768,12 @@ defineExpose({
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 14px;
-  margin-bottom: 14px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
+  flex-shrink: 0;
 }
 
 .state-strip-title {
@@ -1788,7 +1829,8 @@ defineExpose({
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .subtab-group {
@@ -1826,7 +1868,8 @@ defineExpose({
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .chip-btn {

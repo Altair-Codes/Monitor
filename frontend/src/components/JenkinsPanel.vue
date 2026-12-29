@@ -307,6 +307,7 @@
         <div class="jobs-table-wrap" v-loading="overviewLoading">
           <el-table
             :data="filteredJobs"
+            height="100%"
             size="small"
             stripe
             style="width: 100%;"
@@ -1275,7 +1276,11 @@ defineExpose({
 .jenkins-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .guide-banner {
@@ -1352,6 +1357,7 @@ defineExpose({
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
+  flex-shrink: 0;
 }
 
 .jk-header-left,
@@ -1488,12 +1494,16 @@ defineExpose({
   display: grid;
   grid-template-columns: 272px minmax(0, 1fr);
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 @media (max-width: 980px) {
   .jk-workspace {
     grid-template-columns: 1fr;
+    overflow-y: auto;
   }
 }
 
@@ -1501,6 +1511,9 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .side-card {
@@ -1707,6 +1720,9 @@ defineExpose({
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
 }
 
 .error-banner {
@@ -1737,6 +1753,7 @@ defineExpose({
   background: var(--seg-track-bg);
   border: 1px solid var(--seg-track-border);
   border-radius: var(--radius-md);
+  flex-shrink: 0;
 }
 
 .view-tab {
@@ -1770,6 +1787,7 @@ defineExpose({
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .status-filters {
@@ -1815,6 +1833,15 @@ defineExpose({
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--shadow-card);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.jobs-table-wrap :deep(.el-table) {
+  flex: 1;
+  min-height: 0;
 }
 
 .job-status-icon {

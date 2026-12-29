@@ -26,6 +26,7 @@ import (
 type ServerFileEntry struct {
 	Name       string    `json:"name"`
 	Path       string    `json:"path"`
+	RelPath    string    `json:"relPath,omitempty"`
 	Type       string    `json:"type"` // "dir" | "file" | "link"
 	Mode       string    `json:"mode"`
 	Owner      string    `json:"owner"`
@@ -44,6 +45,18 @@ type ServerFileListResult struct {
 	ParentPath string            `json:"parentPath"`
 	ShowHidden bool              `json:"showHidden"`
 	Truncated  bool              `json:"truncated"`
+	Entries    []ServerFileEntry `json:"entries"`
+}
+
+// ServerFileSearchResult 描述一次服务器文件名搜索响应
+type ServerFileSearchResult struct {
+	Path       string            `json:"path"`
+	Query      string            `json:"query"`
+	Recursive  bool              `json:"recursive"`
+	ShowHidden bool              `json:"showHidden"`
+	MaxDepth   int               `json:"maxDepth"`
+	Truncated  bool              `json:"truncated"`
+	TimedOut   bool              `json:"timedOut"`
 	Entries    []ServerFileEntry `json:"entries"`
 }
 
@@ -378,6 +391,251 @@ func entrySortRank(t string) int {
 	default:
 		return 2
 	}
+}
+
+// BuildFileSearchCommand 构造安全、带超时和深度限制的 find 文件名搜索脚本
+func BuildFileSearchCommand(cleanDir, query string, recursive, showHidden bool, maxDepth, limit int) (string, int, error) {
+	terms := SplitSearchTerms(query)
+	if len(terms) == 0 {
+		return "", 0, errors.New("搜索关键词不能为空")
+	}
+
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+
+	depth := 1
+	if recursive {
+		depth = maxDepth
+		if depth <= 0 {
+			depth = 5
+		}
+		if depth > 8 {
+			depth = 8
+		}
+		if cleanDir == "/" && depth > 3 {
+			depth = 3
+		}
+	}
+
+	var exprParts []string
+	for _, term := range terms {
+		cleanTerm := strings.TrimSpace(term)
+		if cleanTerm == "" {
+			continue
+		}
+		pat := "*" + escapeFindPattern(cleanTerm) + "*"
+		if strings.Contains(cleanTerm, "/") {
+			exprParts = append(exprParts, "-ipath "+shellQuote(pat))
+		} else {
+			exprParts = append(exprParts, "-iname "+shellQuote(pat))
+		}
+	}
+	if len(exprParts) == 0 {
+		return "", 0, errors.New("搜索关键词不能为空")
+	}
+	matchExpr := strings.Join(exprParts, " -o ")
+
+	hiddenClause := ""
+	if !showHidden {
+		hiddenClause = " ! -name '.*'"
+	}
+
+	qDir := shellQuote(cleanDir)
+	var sb strings.Builder
+	sb.WriteString("HAS_TIMEOUT=0; if command -v timeout >/dev/null 2>&1; then HAS_TIMEOUT=1; fi\n")
+	sb.WriteString(fmt.Sprintf("[ -d %s ] || { echo \"ERR:NOT_DIR\"; exit 0; }\n", qDir))
+	sb.WriteString(fmt.Sprintf("[ -r %s ] || { echo \"ERR:NOT_READABLE\"; exit 0; }\n", qDir))
+
+	prunePrefix := ""
+	if recursive && cleanDir == "/" {
+		prunePrefix = `\( -path '/proc' -o -path '/sys' -o -path '/dev' -o -path '/run' \) -prune -o `
+	}
+
+	findCore := fmt.Sprintf(
+		`find %s -mindepth 1 -maxdepth %d %s\( %s \)%s -printf "%%y|%%M|%%u:%%g|%%s|%%T@|%%l|%%p\n" 2>/dev/null`,
+		qDir, depth, prunePrefix, matchExpr, hiddenClause,
+	)
+
+	// 利用临时状态码识别 timeout 124，同时截断前 limit+1 条以检测截断态
+	sb.WriteString("if [ \"$HAS_TIMEOUT\" = \"1\" ]; then\n")
+	sb.WriteString(fmt.Sprintf("  timeout 12 sh -c %s | head -n %d\n", shellQuote(findCore), limit+1))
+	sb.WriteString("else\n")
+	sb.WriteString(fmt.Sprintf("  %s | head -n %d\n", findCore, limit+1))
+	sb.WriteString("fi\n")
+
+	return sb.String(), depth, nil
+}
+
+// SearchDirectoryFiles 在指定目录（可选递归子目录）按文件名多关键词搜索
+func (am *AttachmentManager) SearchDirectoryFiles(cfg config.ServerConfig, dirPath, query string, recursive, showHidden bool, maxDepth, limit int) (*ServerFileSearchResult, error) {
+	if strings.TrimSpace(dirPath) == "" {
+		dirPath = "/"
+	}
+	cleanDir, err := ValidateAbsoluteDirPath(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	cleanQuery := strings.TrimSpace(query)
+	if cleanQuery == "" {
+		return nil, errors.New("请输入要搜索的文件名称")
+	}
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+
+	cmd, effectiveDepth, err := BuildFileSearchCommand(cleanDir, cleanQuery, recursive, showHidden, maxDepth, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	out, err := am.pool.RunCommand(cfg, cmd, 20*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("搜索服务器文件失败: %w", err)
+	}
+	return ParseFileSearchOutput(cleanDir, cleanQuery, recursive, showHidden, effectiveDepth, out, limit)
+}
+
+func hasHiddenRelSegment(relPath string) bool {
+	if relPath == "" {
+		return false
+	}
+	for _, seg := range strings.Split(relPath, "/") {
+		if strings.HasPrefix(seg, ".") && seg != "." && seg != ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseFileSearchOutput 解析 SearchDirectoryFiles 的 find 输出
+func ParseFileSearchOutput(dirPath, query string, recursive, showHidden bool, maxDepth int, raw string, limit int) (*ServerFileSearchResult, error) {
+	cleanDir, err := ValidateAbsoluteDirPath(dirPath)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ServerFileSearchResult{
+		Path:       cleanDir,
+		Query:      strings.TrimSpace(query),
+		Recursive:  recursive,
+		ShowHidden: showHidden,
+		MaxDepth:   maxDepth,
+		Entries:    make([]ServerFileEntry, 0),
+	}
+
+	seen := make(map[string]struct{})
+	scanner := bufio.NewScanner(strings.NewReader(raw))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if line == "===SEARCH_TIMEOUT===" {
+			res.TimedOut = true
+			continue
+		}
+		if strings.HasPrefix(line, "ERR:") {
+			switch line {
+			case "ERR:NOT_DIR":
+				return nil, fmt.Errorf("目录 [%s] 不存在或不是目录", cleanDir)
+			case "ERR:NOT_READABLE":
+				return nil, fmt.Errorf("当前 SSH 用户无权限读取目录 [%s]", cleanDir)
+			default:
+				return nil, errors.New(line)
+			}
+		}
+
+		parts := strings.SplitN(line, "|", 7)
+		if len(parts) < 7 {
+			continue
+		}
+		rawType := parts[0]
+		mode := parts[1]
+		owner := parts[2]
+		sizeBytes, _ := strconv.ParseInt(strings.TrimSpace(parts[3]), 10, 64)
+		epochFloat, _ := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64)
+		linkTarget := strings.TrimSpace(parts[5])
+		fullPath := path.Clean(strings.TrimSpace(parts[6]))
+		if fullPath == "" || fullPath == "." || fullPath == cleanDir {
+			continue
+		}
+		if _, dup := seen[fullPath]; dup {
+			continue
+		}
+
+		relPath := strings.TrimPrefix(fullPath, cleanDir)
+		relPath = strings.TrimPrefix(relPath, "/")
+		if !showHidden && hasHiddenRelSegment(relPath) {
+			continue
+		}
+		seen[fullPath] = struct{}{}
+
+		entryType := "file"
+		switch rawType {
+		case "d":
+			entryType = "dir"
+			sizeBytes = 0
+		case "l":
+			entryType = "link"
+		}
+
+		name := path.Base(fullPath)
+		ext := ""
+		sizeHuman := "-"
+		if entryType == "file" {
+			ext = strings.ToLower(path.Ext(name))
+			sizeHuman = formatBytes(sizeBytes)
+		} else if entryType == "link" {
+			sizeHuman = "软链"
+		}
+
+		modTime := time.Unix(int64(epochFloat), 0)
+		_, delErr := ValidateDeletablePath(fullPath, name)
+
+		res.Entries = append(res.Entries, ServerFileEntry{
+			Name:       name,
+			Path:       fullPath,
+			RelPath:    relPath,
+			Type:       entryType,
+			Mode:       mode,
+			Owner:      owner,
+			SizeBytes:  sizeBytes,
+			SizeHuman:  sizeHuman,
+			ModTime:    modTime,
+			ModTimeStr: modTime.Format("2006-01-02 15:04:05"),
+			LinkTarget: linkTarget,
+			Ext:        ext,
+			CanDelete:  delErr == nil,
+		})
+	}
+
+	sort.Slice(res.Entries, func(i, j int) bool {
+		ri := entrySortRank(res.Entries[i].Type)
+		rj := entrySortRank(res.Entries[j].Type)
+		if ri != rj {
+			return ri < rj
+		}
+		li := strings.ToLower(res.Entries[i].RelPath)
+		lj := strings.ToLower(res.Entries[j].RelPath)
+		if li != lj {
+			return li < lj
+		}
+		return res.Entries[i].Path < res.Entries[j].Path
+	})
+
+	if limit > 0 && len(res.Entries) > limit {
+		res.Truncated = true
+		res.Entries = res.Entries[:limit]
+	}
+
+	return res, nil
 }
 
 // StreamFileDownload 流式下载或预览服务器上的任意可读普通文件

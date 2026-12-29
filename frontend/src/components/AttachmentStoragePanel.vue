@@ -196,7 +196,7 @@
       </div>
 
       <!-- 模式 1：最近新增附件（手动按需统计） -->
-      <div v-if="workMode === 'recent'" class="surface-box table-wrap">
+      <div v-if="workMode === 'recent'" class="surface-box table-wrap att-table-wrap">
         <div v-if="!overviewReport && !overviewLoading" class="manual-scan-guide">
           <div class="manual-scan-title">已关闭进入时自动全局统计</div>
           <div class="manual-scan-desc">
@@ -209,6 +209,7 @@
         <el-table
           v-else
           :data="overviewReport?.recentFiles || []"
+          height="100%"
           v-loading="overviewLoading"
           stripe
           style="width: 100%;"
@@ -311,9 +312,10 @@
           </span>
         </div>
 
-        <div class="surface-box table-wrap">
+        <div class="surface-box table-wrap att-table-wrap">
           <el-table
             :data="browseResult?.items || []"
+            height="100%"
             v-loading="browseLoading"
             stripe
             style="width: 100%;"
@@ -1154,12 +1156,43 @@ defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
 </script>
 
 <style scoped>
+.panel-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .attachment-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.browse-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.att-table-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.att-table-wrap :deep(.el-table) {
+  flex: 1;
+  min-height: 0;
 }
 
 .view-controls {
@@ -1207,8 +1240,11 @@ defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
 .dir-cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 14px;
-  margin-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+  max-height: 158px;
+  overflow-y: auto;
 }
 
 .dir-stat-card {
@@ -1337,7 +1373,8 @@ defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .segmented-control {
@@ -1398,8 +1435,9 @@ defineExpose({ refresh: fetchBrowse, refreshStats: fetchOverview })
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  padding: 8px 12px;
-  margin-bottom: 10px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  flex-shrink: 0;
 }
 
 .crumb-btn {

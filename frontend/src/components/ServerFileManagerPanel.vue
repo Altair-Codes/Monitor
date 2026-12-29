@@ -1,207 +1,260 @@
 <template>
-  <section class="panel-section">
-    <div class="panel-header file-panel-header">
-      <div>
-        <h1 class="panel-title">服务器文件管理</h1>
-        <p class="panel-subtitle">
-          直接读取服务器任意目录，支持多目录工作区记忆、上传下载、批量打包、重命名、权限分配与安全删除
-        </p>
-      </div>
-      <div class="view-controls">
-        <DownloadDirControl />
-        <el-button size="small" type="primary" class="apple-btn primary-btn" @click="openUploadModal">
-          <AppIcon name="upload" :size="13" style="margin-right: 4px;" />
-          上传文件
-        </el-button>
-        <el-button size="small" class="apple-btn" @click="openMkdirModal">
-          + 新建文件夹
-        </el-button>
-        <el-button size="small" class="apple-btn" :loading="loading" @click="fetchDir">
-          刷新
-        </el-button>
-      </div>
-    </div>
-
-    <!-- 多目录工作区标签页（带目录记忆） -->
-    <div class="workspace-tabs-bar" role="tablist" aria-label="多目录工作区">
-      <div class="workspace-tabs-scroll">
-        <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          type="button"
-          class="ws-tab"
-          :class="{ active: tab.id === activeTabId }"
-          :title="settingsStore.maskPath(tab.path)"
-          @click="switchWorkspaceTab(tab.id)"
-          @auxclick.middle="tabs.length > 1 && closeWorkspaceTab(tab.id)"
-        >
-          <AppIcon name="folder" :size="13" class="ws-tab-icon" />
-          <span class="ws-tab-label">{{ formatTabTitle(tab.path) }}</span>
-          <span
-            v-if="tabs.length > 1"
-            class="ws-tab-close"
-            title="关闭此目录页签"
-            @click.stop="closeWorkspaceTab(tab.id)"
-          >
-            ×
-          </span>
-        </button>
-      </div>
-      <button
-        type="button"
-        class="ws-tab-add"
-        :disabled="tabs.length >= 10"
-        title="新开一个独立的目录浏览标签页（最多 10 个）"
-        @click="addWorkspaceTab(currentPath)"
-      >
-        + 新开目录
-      </button>
-    </div>
-
-    <!-- 快捷目录书签栏 -->
-    <div class="bookmark-bar">
-      <span class="bookmark-label">快捷目录</span>
-      <button
-        v-for="bm in quickBookmarks"
-        :key="bm.path"
-        type="button"
-        class="bookmark-chip"
-        :class="{ active: currentPath === bm.path }"
-        @click="navigateTo(bm.path)"
-      >
-        <AppIcon name="folder" :size="12" />
-        <span>{{ bm.label }}</span>
-        <span class="bm-path mono-val">{{ settingsStore.maskPath(bm.path) }}</span>
-      </button>
-    </div>
-
-    <!-- 路径导航与过滤工具栏 -->
-    <div class="path-toolbar">
-      <el-button
-        size="small"
-        class="apple-btn"
-        :disabled="currentPath === '/'"
-        title="返回上一级目录"
-        @click="goParent"
-      >
-        ↑ 上一级
-      </el-button>
-
-      <div class="path-jump-box">
-        <el-input
-          v-model="pathInput"
-          size="small"
-          placeholder="输入服务器绝对路径，按回车直达，例如 /data/app 或 /var/log"
-          @keyup.enter="jumpToInputPath"
-        >
-          <template #prepend>路径</template>
-          <template #append>
-            <el-button @click="jumpToInputPath">前往</el-button>
-          </template>
-        </el-input>
-      </div>
-
-      <div class="filter-search-box">
-        <SearchHistoryInput
-          v-model="filterQuery"
-          history-key="server_files"
-          placeholder="过滤当前目录文件，多个用「、」分隔..."
-        />
-      </div>
-
-      <label class="hidden-toggle">
-        <el-switch v-model="showHidden" size="small" @change="handleShowHiddenChange" />
-        <span>显示隐藏文件</span>
-      </label>
-    </div>
-
-    <!-- 面包屑导航 -->
-    <div class="breadcrumb-bar">
-      <button type="button" class="crumb-btn" :class="{ current: currentPath === '/' }" @click="navigateTo('/')">
-        /
-      </button>
-      <template v-for="(seg, idx) in pathSegments" :key="idx">
-        <span class="crumb-sep">/</span>
-        <button
-          type="button"
-          class="crumb-btn"
-          :class="{ current: idx === pathSegments.length - 1 }"
-          @click="navigateTo('/' + pathSegments.slice(0, idx + 1).join('/'))"
-        >
-          {{ settingsStore.hideSensitive && idx >= 1 ? '•••' : seg }}
-        </button>
-      </template>
-      <div class="breadcrumb-meta">
-        <span v-if="activeHighlightedEntry" class="located-file-pill">
-          <AppIcon name="crosshair" :size="12" />
-          <span class="located-label">已定位</span>
-          <span class="mono-val located-file-name" :title="activeHighlightedEntry.name">{{ activeHighlightedEntry.name }}</span>
-          <button type="button" class="located-clear-btn" title="取消定位高亮" @click="clearHighlight">×</button>
-        </span>
-        <span class="entry-count tabular-nums">
-          共 {{ filteredEntries.length }} 项{{ result?.truncated ? '（已截断前 500 项）' : '' }}
-        </span>
-      </div>
-    </div>
-
-    <!-- 多选批量操作条 -->
-    <transition name="batch-bar-fade">
-      <div v-if="selectedEntries.length > 0" class="batch-action-bar">
-        <div class="batch-info tabular-nums">
-          <span class="batch-dot"></span>
-          <span>已勾选 <strong>{{ selectedEntries.length }}</strong> 个文件 / 目录</span>
+  <section class="panel-section file-panel-section">
+    <div class="file-frozen-head">
+      <div class="panel-header file-panel-header">
+        <div>
+          <h1 class="panel-title">服务器文件管理</h1>
+          <p class="panel-subtitle">
+            直接读取服务器任意目录，支持多目录工作区记忆、表头文件名与子目录搜索、上传下载、批量打包、重命名与权限分配
+          </p>
         </div>
-        <div class="batch-actions">
-          <el-button
-            size="small"
-            type="primary"
-            class="apple-btn primary-btn"
-            :loading="batchDownloading"
-            :disabled="batchDeleting"
-            @click="handleBatchDownload"
-          >
-            <AppIcon name="download" :size="13" style="margin-right: 4px;" />
-            {{ batchDownloadLabel }}
+        <div class="view-controls">
+          <DownloadDirControl />
+          <el-button size="small" type="primary" class="apple-btn primary-btn" @click="openUploadModal">
+            <AppIcon name="upload" :size="13" style="margin-right: 4px;" />
+            上传文件
           </el-button>
-          <el-tooltip :content="batchDeleteTooltip" placement="top">
-            <span>
-              <el-button
-                size="small"
-                type="danger"
-                plain
-                class="apple-btn"
-                :loading="batchDeleting"
-                :disabled="batchDownloading || deletableSelectedEntries.length === 0"
-                @click="triggerBatchDoubleConfirmDelete"
-              >
-                <AppIcon name="trash" :size="13" style="margin-right: 4px;" />
-                {{ batchDeleteLabel }}
-              </el-button>
+          <el-button size="small" class="apple-btn" @click="openMkdirModal">
+            + 新建文件夹
+          </el-button>
+          <el-button size="small" class="apple-btn" :loading="loading || searching" @click="handleRefreshAction">
+            刷新
+          </el-button>
+        </div>
+      </div>
+
+      <!-- 多目录工作区标签页（带目录记忆） -->
+      <div class="workspace-tabs-bar" role="tablist" aria-label="多目录工作区">
+        <div class="workspace-tabs-scroll">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            type="button"
+            class="ws-tab"
+            :class="{ active: tab.id === activeTabId }"
+            :title="settingsStore.maskPath(tab.path)"
+            @click="switchWorkspaceTab(tab.id)"
+            @auxclick.middle="tabs.length > 1 && closeWorkspaceTab(tab.id)"
+          >
+            <AppIcon name="folder" :size="13" class="ws-tab-icon" />
+            <span class="ws-tab-label">{{ formatTabTitle(tab.path) }}</span>
+            <span
+              v-if="tabs.length > 1"
+              class="ws-tab-close"
+              title="关闭此目录页签"
+              @click.stop="closeWorkspaceTab(tab.id)"
+            >
+              ×
             </span>
-          </el-tooltip>
-          <el-button size="small" class="apple-btn" :disabled="batchDownloading || batchDeleting" @click="clearSelection">
-            取消选择
-          </el-button>
+          </button>
+        </div>
+        <button
+          type="button"
+          class="ws-tab-add"
+          :disabled="tabs.length >= 10"
+          title="新开一个独立的目录浏览标签页（最多 10 个）"
+          @click="addWorkspaceTab(currentPath)"
+        >
+          + 新开目录
+        </button>
+      </div>
+
+      <!-- 快捷目录书签栏（单行紧凑可横向滑动，确保底部文件区有充足展示高度） -->
+      <div class="bookmark-bar">
+        <span class="bookmark-label">快捷目录</span>
+        <div class="bookmark-scroll">
+          <button
+            v-for="bm in quickBookmarks"
+            :key="bm.path"
+            type="button"
+            class="bookmark-chip"
+            :class="{ active: currentPath === bm.path }"
+            @click="navigateTo(bm.path)"
+          >
+            <AppIcon name="folder" :size="12" />
+            <span>{{ bm.label }}</span>
+            <span class="bm-path mono-val">{{ settingsStore.maskPath(bm.path) }}</span>
+          </button>
         </div>
       </div>
-    </transition>
 
-    <!-- 目录内容表格 -->
-    <div class="surface-box table-wrap">
+      <!-- 路径导航工具栏 -->
+      <div class="path-toolbar">
+        <el-button
+          size="small"
+          class="apple-btn"
+          :disabled="currentPath === '/'"
+          title="返回上一级目录"
+          @click="goParent"
+        >
+          ↑ 上一级
+        </el-button>
+
+        <div class="path-jump-box">
+          <el-input
+            v-model="pathInput"
+            size="small"
+            placeholder="输入服务器绝对路径，按回车直达，例如 /data/app 或 /var/log"
+            @keyup.enter="jumpToInputPath"
+          >
+            <template #prepend>路径</template>
+            <template #append>
+              <el-button @click="jumpToInputPath">前往</el-button>
+            </template>
+          </el-input>
+        </div>
+
+        <label class="hidden-toggle">
+          <el-switch v-model="showHidden" size="small" @change="handleShowHiddenChange" />
+          <span>显示隐藏文件</span>
+        </label>
+      </div>
+
+      <!-- 面包屑导航 -->
+      <div class="breadcrumb-bar">
+        <button type="button" class="crumb-btn" :class="{ current: currentPath === '/' }" @click="navigateTo('/')">
+          /
+        </button>
+        <template v-for="(seg, idx) in pathSegments" :key="idx">
+          <span class="crumb-sep">/</span>
+          <button
+            type="button"
+            class="crumb-btn"
+            :class="{ current: idx === pathSegments.length - 1 }"
+            @click="navigateTo('/' + pathSegments.slice(0, idx + 1).join('/'))"
+          >
+            {{ settingsStore.hideSensitive && idx >= 1 ? '•••' : seg }}
+          </button>
+        </template>
+        <div class="breadcrumb-meta">
+          <span v-if="remoteSearchResult" class="remote-search-pill">
+            <AppIcon name="search" :size="11" />
+            <span>
+              {{ remoteSearchResult.recursive ? `含子目录搜索 (深${remoteSearchResult.maxDepth}层)` : '服务端全目录搜索' }}：
+              <strong>{{ remoteSearchResult.query }}</strong>
+              <template v-if="remoteSearchResult.truncated"> · 仅展示前 {{ remoteSearchResult.entries.length }} 项</template>
+            </span>
+            <button type="button" class="located-clear-btn" title="退出搜索返回当前目录" @click="clearFileSearch">×</button>
+          </span>
+          <span v-if="activeHighlightedEntry" class="located-file-pill">
+            <AppIcon name="crosshair" :size="12" />
+            <span class="located-label">已定位</span>
+            <span class="mono-val located-file-name" :title="activeHighlightedEntry.name">{{ activeHighlightedEntry.name }}</span>
+            <button type="button" class="located-clear-btn" title="取消定位高亮" @click="clearHighlight">×</button>
+          </span>
+          <span class="entry-count tabular-nums">
+            共 {{ displayEntries.length }} 项{{ !remoteSearchResult && result?.truncated ? '（当前视图仅加载前 500 项，回车可服务端全量搜索）' : '' }}
+          </span>
+        </div>
+      </div>
+
+      <!-- 多选批量操作条 -->
+      <transition name="batch-bar-fade">
+        <div v-if="selectedEntries.length > 0" class="batch-action-bar">
+          <div class="batch-info tabular-nums">
+            <span class="batch-dot"></span>
+            <span>已勾选 <strong>{{ selectedEntries.length }}</strong> 个文件 / 目录</span>
+            <span v-if="hasCrossDirSelection" class="batch-cross-hint">（跨子目录选中项请先定位至目录或逐项操作）</span>
+          </div>
+          <div class="batch-actions">
+            <el-button
+              size="small"
+              type="primary"
+              class="apple-btn primary-btn"
+              :loading="batchDownloading"
+              :disabled="batchDeleting || hasCrossDirSelection"
+              @click="handleBatchDownload"
+            >
+              <AppIcon name="download" :size="13" style="margin-right: 4px;" />
+              {{ batchDownloadLabel }}
+            </el-button>
+            <el-tooltip :content="batchDeleteTooltip" placement="top">
+              <span>
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  class="apple-btn"
+                  :loading="batchDeleting"
+                  :disabled="batchDownloading || hasCrossDirSelection || deletableSelectedEntries.length === 0"
+                  @click="triggerBatchDoubleConfirmDelete"
+                >
+                  <AppIcon name="trash" :size="13" style="margin-right: 4px;" />
+                  {{ batchDeleteLabel }}
+                </el-button>
+              </span>
+            </el-tooltip>
+            <el-button size="small" class="apple-btn" :disabled="batchDownloading || batchDeleting" @click="clearSelection">
+              取消选择
+            </el-button>
+          </div>
+        </div>
+      </transition>
+    </div>
+
+    <!-- 目录内容表格（表头永久冻结，仅文件列表独立滚动） -->
+    <div class="surface-box table-wrap file-table-container">
       <el-table
         ref="tableRef"
-        :data="filteredEntries"
+        :data="displayEntries"
         row-key="path"
+        height="100%"
         :row-class-name="getEntryRowClass"
-        v-loading="loading"
+        v-loading="loading || searching"
         stripe
         style="width: 100%;"
-        empty-text="该目录为空或无匹配的文件/文件夹"
+        :empty-text="remoteSearchResult ? '服务端未搜索到匹配的文件或文件夹' : '该目录为空或无匹配的文件/文件夹'"
         @selection-change="handleSelectionChange"
       >
         <el-table-column type="selection" width="44" />
 
-        <el-table-column prop="name" label="名称" min-width="230" show-overflow-tooltip>
+        <el-table-column prop="name" min-width="360" show-overflow-tooltip>
+          <template #header>
+            <div class="name-col-header" @click.stop>
+              <button
+                type="button"
+                class="col-sort-btn"
+                :class="{ active: sortField === 'name' }"
+                title="按文件名称排序"
+                @click="toggleSort('name')"
+              >
+                <span>文件名</span>
+                <span class="sort-indicator">{{ getSortIndicator('name') }}</span>
+              </button>
+
+              <div class="header-search-inline">
+                <div class="header-search-input-wrap">
+                  <SearchHistoryInput
+                    v-model="filterQuery"
+                    history-key="server_files"
+                    placeholder="搜索文件名（实时过滤，回车搜服务端）..."
+                    @search="triggerServerFileSearch"
+                    @select="handleSearchHistorySelect"
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="header-scope-btn"
+                  :class="{ active: recursiveSearch }"
+                  :title="recursiveSearch ? '已开启：按回车或点击搜索将递归查找子目录（最多 5 层）' : '点击开启递归搜索当前目录下的子目录'"
+                  @click="toggleRecursiveSearch"
+                >
+                  含子目录
+                </button>
+                <button
+                  type="button"
+                  class="header-search-exec-btn"
+                  :disabled="searching || !filterQuery.trim()"
+                  title="在服务器执行全量文件名搜索（可突破 500 项限制与搜子目录）"
+                  @click="triggerServerFileSearch()"
+                >
+                  <AppIcon name="search" :size="12" />
+                  <span>{{ searching ? '搜中' : '搜服务端' }}</span>
+                </button>
+              </div>
+            </div>
+          </template>
+
           <template #default="{ row }">
             <div class="file-name-cell">
               <AppIcon
@@ -213,11 +266,20 @@
               <span
                 class="mono-val file-title-text"
                 :class="{ clickable: row.type === 'dir' || isPreviewable(row) }"
-                :title="row.type === 'dir' ? '点击进入目录，Ctrl/Cmd+点击在新标签页打开' : row.name"
+                :title="row.type === 'dir' ? '点击进入目录，Ctrl/Cmd+点击在新标签页打开' : row.path"
                 @click="handleRowPrimaryClick(row, $event)"
               >
                 {{ row.name }}
               </span>
+              <button
+                v-if="remoteSearchResult && getEntryRelDir(row)"
+                type="button"
+                class="rel-dir-chip mono-val"
+                :title="`位于 ${settingsStore.maskPath(getEntryParentDir(row))}，点击进入并高亮定位`"
+                @click.stop="locateSearchEntry(row)"
+              >
+                {{ settingsStore.maskPath(getEntryRelDir(row)) }}
+              </button>
               <span v-if="isHighlightedRow(row)" class="target-file-badge">
                 <AppIcon name="crosshair" :size="11" />
                 <span>目标文件</span>
@@ -229,13 +291,37 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="sizeHuman" label="大小" width="114">
+        <el-table-column prop="sizeHuman" width="118">
+          <template #header>
+            <button
+              type="button"
+              class="col-sort-btn"
+              :class="{ active: sortField === 'size' }"
+              title="按文件大小排序"
+              @click="toggleSort('size')"
+            >
+              <span>大小</span>
+              <span class="sort-indicator">{{ getSortIndicator('size') }}</span>
+            </button>
+          </template>
           <template #default="{ row }">
             <span class="tabular-nums metric-nowrap">{{ row.type === 'dir' ? '目录' : row.sizeHuman }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column prop="mode" label="权限 / 属主" width="180" show-overflow-tooltip>
+        <el-table-column prop="mode" width="180" show-overflow-tooltip>
+          <template #header>
+            <button
+              type="button"
+              class="col-sort-btn"
+              :class="{ active: sortField === 'mode' }"
+              title="按权限 / 属主排序"
+              @click="toggleSort('mode')"
+            >
+              <span>权限 / 属主</span>
+              <span class="sort-indicator">{{ getSortIndicator('mode') }}</span>
+            </button>
+          </template>
           <template #default="{ row }">
             <button
               type="button"
@@ -249,7 +335,19 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="modTimeStr" label="修改时间" width="176">
+        <el-table-column prop="modTimeStr" width="176">
+          <template #header>
+            <button
+              type="button"
+              class="col-sort-btn"
+              :class="{ active: sortField === 'modTime' }"
+              title="按修改时间排序"
+              @click="toggleSort('modTime')"
+            >
+              <span>修改时间</span>
+              <span class="sort-indicator">{{ getSortIndicator('modTime') }}</span>
+            </button>
+          </template>
           <template #default="{ row }">
             <span class="tabular-nums metric-nowrap time-metric">{{ row.modTimeStr }}</span>
           </template>
@@ -294,6 +392,9 @@
                 </el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item v-if="remoteSearchResult" command="locate_dir">
+                      进入所在目录并定位
+                    </el-dropdown-item>
                     <el-dropdown-item v-if="row.type === 'dir'" command="open_tab">
                       在新标签页打开
                     </el-dropdown-item>
@@ -602,7 +703,9 @@ import {
   AttachmentPath,
   ServerFileEntry,
   ServerFileListResult,
+  ServerFileSearchResult,
   listServerFiles,
+  searchServerFiles,
   fetchServerFileBlob,
   createServerDir,
   renameServerPath,
@@ -611,14 +714,22 @@ import {
   batchDeleteServerPaths
 } from '../api'
 
+type FileSortField = 'name' | 'size' | 'modTime' | 'mode'
+type FileSortOrder = 'asc' | 'desc'
+
 interface FileWorkspaceTab {
   id: string
   path: string
   pathInput: string
   showHidden: boolean
   filterQuery: string
+  recursiveSearch: boolean
+  sortField: FileSortField
+  sortOrder: FileSortOrder
   highlightPath?: string
   result: ServerFileListResult | null
+  searchResult: ServerFileSearchResult | null
+  searching: boolean
   loading: boolean
 }
 
@@ -637,7 +748,12 @@ const makeTab = (path = '/', showHidden = false, id?: string): FileWorkspaceTab 
   pathInput: path,
   showHidden,
   filterQuery: '',
+  recursiveSearch: false,
+  sortField: 'name',
+  sortOrder: 'asc',
   result: null,
+  searchResult: null,
+  searching: false,
   loading: false
 })
 
@@ -670,15 +786,48 @@ const filterQuery = computed({
   get: () => activeTab.value.filterQuery,
   set: (v: string) => {
     activeTab.value.filterQuery = v
+    if (!v.trim() && activeTab.value.searchResult) {
+      activeTab.value.searchResult = null
+    }
   }
 })
+const recursiveSearch = computed({
+  get: () => activeTab.value.recursiveSearch,
+  set: (v: boolean) => {
+    activeTab.value.recursiveSearch = v
+  }
+})
+const sortField = computed(() => activeTab.value.sortField)
+const sortOrder = computed(() => activeTab.value.sortOrder)
 const loading = computed(() => activeTab.value.loading)
+const searching = computed(() => activeTab.value.searching)
 const result = computed(() => activeTab.value.result)
+const remoteSearchResult = computed(() => activeTab.value.searchResult)
 
 const tableRef = ref<any>(null)
 const selectedEntries = ref<ServerFileEntry[]>([])
 const downloadingPath = ref('')
 const batchDownloading = ref(false)
+
+const getEntryParentDir = (entry: ServerFileEntry): string => {
+  const clean = (entry.path || '').replace(/\/+$/, '')
+  const idx = clean.lastIndexOf('/')
+  if (idx <= 0) return '/'
+  return clean.slice(0, idx)
+}
+
+const getEntryRelDir = (entry: ServerFileEntry): string => {
+  const rel = (entry.relPath || '').trim()
+  if (!rel || !rel.includes('/')) return ''
+  const idx = rel.lastIndexOf('/')
+  return idx > 0 ? rel.slice(0, idx) : ''
+}
+
+const hasCrossDirSelection = computed(() => {
+  if (!remoteSearchResult.value || selectedEntries.value.length === 0) return false
+  const base = currentPath.value === '/' ? '/' : currentPath.value.replace(/\/+$/, '')
+  return selectedEntries.value.some(entry => getEntryParentDir(entry) !== base)
+})
 
 const isSinglePlainFileSelected = computed(
   () => selectedEntries.value.length === 1 && selectedEntries.value[0].type === 'file'
@@ -849,11 +998,133 @@ const pathSegments = computed(() => {
 })
 
 const filteredEntries = computed(() => {
+  if (remoteSearchResult.value) {
+    const entries = remoteSearchResult.value.entries || []
+    const terms = parseSearchTerms(filterQuery.value)
+    if (terms.length === 0) return entries
+    return entries.filter(e => matchesAnyTerm([e.name, e.relPath || '', e.owner, e.linkTarget], terms))
+  }
   const entries = result.value?.entries || []
   const terms = parseSearchTerms(filterQuery.value)
   if (terms.length === 0) return entries
   return entries.filter(e => matchesAnyTerm([e.name, e.owner, e.linkTarget], terms))
 })
+
+const entryTypeRank = (t: string) => (t === 'dir' ? 0 : t === 'link' ? 1 : 2)
+
+const displayEntries = computed(() => {
+  const list = [...filteredEntries.value]
+  const field = sortField.value
+  const dir = sortOrder.value === 'asc' ? 1 : -1
+
+  list.sort((a, b) => {
+    const ra = entryTypeRank(a.type)
+    const rb = entryTypeRank(b.type)
+    if (ra !== rb) return ra - rb
+
+    let cmp = 0
+    if (field === 'size') {
+      cmp = (a.sizeBytes || 0) - (b.sizeBytes || 0)
+    } else if (field === 'modTime') {
+      cmp = (a.modTimeStr || '').localeCompare(b.modTimeStr || '')
+    } else if (field === 'mode') {
+      cmp = `${a.mode} ${a.owner}`.localeCompare(`${b.mode} ${b.owner}`)
+    } else {
+      cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    }
+    if (cmp !== 0) return cmp * dir
+    return a.path.localeCompare(b.path)
+  })
+  return list
+})
+
+const toggleSort = (field: FileSortField) => {
+  if (activeTab.value.sortField === field) {
+    activeTab.value.sortOrder = activeTab.value.sortOrder === 'asc' ? 'desc' : 'asc'
+  } else {
+    activeTab.value.sortField = field
+    activeTab.value.sortOrder = field === 'modTime' || field === 'size' ? 'desc' : 'asc'
+  }
+}
+
+const getSortIndicator = (field: FileSortField) => {
+  if (sortField.value !== field) return '↕'
+  return sortOrder.value === 'asc' ? '↑' : '↓'
+}
+
+const triggerServerFileSearch = async (overrideQuery?: string) => {
+  if (!props.serverId) return
+  const tab = activeTab.value
+  const q = (typeof overrideQuery === 'string' ? overrideQuery : tab.filterQuery).trim()
+  if (!q) {
+    tab.searchResult = null
+    return
+  }
+  tab.searching = true
+  clearSelection()
+  try {
+    const res: any = await searchServerFiles(props.serverId, {
+      path: tab.path,
+      query: q,
+      recursive: tab.recursiveSearch,
+      showHidden: tab.showHidden,
+      maxDepth: 5,
+      limit: 300
+    })
+    tab.searchResult = res.data || null
+    if (tab.searchResult && tab.searchResult.entries.length === 0) {
+      ElMessage.info(
+        tab.recursiveSearch
+          ? `在 ${tab.path} 及其子目录中未搜到匹配「${q}」的文件`
+          : `当前目录中未搜到匹配「${q}」的文件，可尝试开启「含子目录」重新搜索`
+      )
+    }
+  } catch (err: any) {
+    ElMessage.error(`搜索服务器文件失败: ${err.message}`)
+  } finally {
+    tab.searching = false
+  }
+}
+
+const handleSearchHistorySelect = (val: string) => {
+  filterQuery.value = val
+  if (remoteSearchResult.value || recursiveSearch.value) {
+    triggerServerFileSearch(val)
+  }
+}
+
+const toggleRecursiveSearch = () => {
+  recursiveSearch.value = !recursiveSearch.value
+  if (filterQuery.value.trim()) {
+    triggerServerFileSearch()
+  }
+}
+
+const clearFileSearch = () => {
+  activeTab.value.filterQuery = ''
+  activeTab.value.searchResult = null
+  clearSelection()
+}
+
+const locateSearchEntry = async (row: ServerFileEntry) => {
+  const parentDir = getEntryParentDir(row)
+  activeTab.value.searchResult = null
+  activeTab.value.filterQuery = ''
+  activeTab.value.path = parentDir
+  activeTab.value.pathInput = parentDir
+  activeTab.value.highlightPath = row.path
+  clearSelection()
+  saveWorkspacesToStorage()
+  await fetchDirForTab(activeTab.value)
+}
+
+const handleRefreshAction = async () => {
+  if (remoteSearchResult.value && filterQuery.value.trim()) {
+    await triggerServerFileSearch()
+  } else {
+    await fetchDir()
+  }
+}
 
 const isPreviewable = (item: ServerFileEntry) => {
   if (item.type !== 'file') return false
@@ -872,7 +1143,7 @@ const handleSelectionChange = (rows: ServerFileEntry[]) => {
 const activeHighlightedEntry = computed<ServerFileEntry | null>(() => {
   const hp = activeTab.value.highlightPath
   if (!hp) return null
-  return filteredEntries.value.find(e => e.path === hp) || null
+  return displayEntries.value.find(e => e.path === hp) || null
 })
 
 const isHighlightedRow = (row: ServerFileEntry) => {
@@ -1002,6 +1273,7 @@ const navigateTo = (target: string) => {
   activeTab.value.path = normalized
   activeTab.value.pathInput = normalized
   activeTab.value.filterQuery = ''
+  activeTab.value.searchResult = null
   activeTab.value.highlightPath = undefined
   saveWorkspacesToStorage()
   fetchDir()
@@ -1009,7 +1281,11 @@ const navigateTo = (target: string) => {
 
 const handleShowHiddenChange = () => {
   saveWorkspacesToStorage()
-  fetchDir()
+  if (remoteSearchResult.value && filterQuery.value.trim()) {
+    triggerServerFileSearch()
+  } else {
+    fetchDir()
+  }
 }
 
 const goParent = () => {
@@ -1421,6 +1697,9 @@ const executeChmod = async () => {
 // 更多操作下拉命令分发
 const handleRowMoreCommand = (cmd: string, row: ServerFileEntry) => {
   switch (cmd) {
+    case 'locate_dir':
+      locateSearchEntry(row)
+      break
     case 'open_tab':
       addWorkspaceTab(row.path)
       break
@@ -1586,6 +1865,7 @@ const openDirectory = async (targetPath: string, highlightFilePath?: string) => 
   if (existing) {
     existing.highlightPath = normalizedHighlight
     existing.filterQuery = ''
+    existing.searchResult = null
     activeTabId.value = existing.id
     clearSelection()
     saveWorkspacesToStorage()
@@ -1599,6 +1879,7 @@ const openDirectory = async (targetPath: string, highlightFilePath?: string) => 
   activeTab.value.path = normalized
   activeTab.value.pathInput = normalized
   activeTab.value.filterQuery = ''
+  activeTab.value.searchResult = null
   activeTab.value.highlightPath = normalizedHighlight
   saveWorkspacesToStorage()
   await fetchDir()
@@ -1614,12 +1895,28 @@ defineExpose({ refresh: fetchDir, openDirectory })
   box-sizing: border-box;
 }
 
+.file-panel-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.file-frozen-head {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .file-panel-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
 .file-panel-header > div:first-child {
@@ -1631,6 +1928,163 @@ defineExpose({ refresh: fetchDir, openDirectory })
   width: 100%;
   max-width: 100%;
   overflow-x: auto;
+}
+
+.file-table-container {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 6px 10px;
+}
+
+.file-table-container :deep(.el-table) {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 表头内联排序与文件名搜索（冻结在顶部） */
+.name-col-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.col-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.col-sort-btn:hover {
+  color: var(--ink-primary);
+  background: var(--bg-subtle);
+}
+
+.col-sort-btn.active {
+  color: var(--accent-primary);
+}
+
+.sort-indicator {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.col-sort-btn.active .sort-indicator {
+  opacity: 1;
+}
+
+.header-search-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 210px;
+  max-width: 470px;
+  font-weight: 400;
+}
+
+.header-search-input-wrap {
+  flex: 1;
+  min-width: 150px;
+}
+
+.header-search-input-wrap :deep(.el-input__wrapper) {
+  height: 26px;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.header-scope-btn,
+.header-search-exec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.header-scope-btn:hover,
+.header-search-exec-btn:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.header-scope-btn.active {
+  background: var(--accent-primary-soft, rgba(0, 113, 227, 0.12));
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.header-search-exec-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.remote-search-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary-soft, rgba(0, 113, 227, 0.1));
+  border: 1px solid var(--accent-primary);
+  color: var(--accent-primary);
+  font-size: 11.5px;
+}
+
+.rel-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.rel-dir-chip:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.batch-cross-hint {
+  font-size: 11.5px;
+  color: var(--status-warn);
 }
 
 .view-controls {
@@ -1739,28 +2193,45 @@ defineExpose({ refresh: fetchDir, openDirectory })
 .bookmark-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  margin-bottom: 10px;
+  gap: 8px;
+  margin-bottom: 8px;
+  min-width: 0;
 }
 
 .bookmark-label {
   font-size: 12px;
   color: var(--ink-muted);
   font-weight: 500;
+  flex-shrink: 0;
+}
+
+.bookmark-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bookmark-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .bookmark-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  padding: 3px 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
   color: var(--ink-secondary);
   font-size: 12px;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
   transition: all 0.14s ease;
 }
 
@@ -1786,18 +2257,12 @@ defineExpose({ refresh: fetchDir, openDirectory })
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .path-jump-box {
-  flex: 1 1 260px;
-  min-width: 200px;
-}
-
-.filter-search-box {
-  flex: 0 1 260px;
-  min-width: 180px;
-  max-width: 320px;
+  flex: 1 1 320px;
+  min-width: 240px;
 }
 
 .hidden-toggle {
@@ -1807,6 +2272,7 @@ defineExpose({ refresh: fetchDir, openDirectory })
   font-size: 12px;
   color: var(--ink-secondary);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .breadcrumb-bar {
@@ -1817,8 +2283,8 @@ defineExpose({ refresh: fetchDir, openDirectory })
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  padding: 6px 12px;
-  margin-bottom: 10px;
+  padding: 5px 12px;
+  margin-bottom: 8px;
 }
 
 .breadcrumb-meta {

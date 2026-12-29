@@ -50,7 +50,8 @@ const settingsStore = useSettingsStore()
 
 <style scoped>
 .jenkins-shell {
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
@@ -117,6 +118,10 @@ const settingsStore = useSettingsStore()
 
 .jenkins-content {
   flex: 1;
-  padding: 20px 24px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 16px 24px;
 }
 </style>

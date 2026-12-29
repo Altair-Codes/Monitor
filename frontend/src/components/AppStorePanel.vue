@@ -93,8 +93,9 @@
       </button>
     </div>
 
-    <!-- 应用卡片网格 -->
-    <div class="app-grid" v-loading="loading">
+    <!-- 应用卡片网格（独立滚动区，顶部搜索与分类筛选条冻结） -->
+    <div class="app-grid-scroll" v-loading="loading">
+      <div v-if="filteredCatalog.length > 0" class="app-grid">
       <article
         v-for="app in filteredCatalog"
         :key="app.id"
@@ -185,10 +186,11 @@
           </el-button>
         </div>
       </article>
-    </div>
+      </div>
 
-    <div v-if="filteredCatalog.length === 0 && !loading" class="empty-box">
-      <el-empty description="没有找到匹配的应用模板" />
+      <div v-if="filteredCatalog.length === 0 && !loading" class="empty-box">
+        <el-empty description="没有找到匹配的应用模板" />
+      </div>
     </div>
 
     <!-- 强制 3 步双重确认安装向导弹窗 -->
@@ -1008,7 +1010,11 @@ defineExpose({
 .appstore-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .store-header {
@@ -1017,6 +1023,7 @@ defineExpose({
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .panel-title {
@@ -1041,6 +1048,7 @@ defineExpose({
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
+  flex-shrink: 0;
 }
 
 .docker-env-banner {
@@ -1054,6 +1062,7 @@ defineExpose({
   border: 1px solid var(--border-hairline);
   background: var(--bg-subtle);
   font-size: 12.5px;
+  flex-shrink: 0;
 }
 
 .docker-env-banner.ready {
@@ -1158,6 +1167,7 @@ defineExpose({
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
   font-size: 12px;
+  flex-shrink: 0;
 }
 
 .tasks-strip-label {
@@ -1194,6 +1204,15 @@ defineExpose({
 .tp-state {
   font-size: 10.5px;
   color: var(--ink-muted);
+}
+
+.app-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  padding-bottom: 12px;
 }
 
 .app-grid {

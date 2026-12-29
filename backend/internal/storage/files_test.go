@@ -356,3 +356,66 @@ func TestConvertTarGzStreamToZip(t *testing.T) {
 		t.Fatalf("expected exactly 4 entries, got %d: %+v", len(found), found)
 	}
 }
+
+func TestBuildFileSearchCommandAndParseOutput(t *testing.T) {
+	// 1. 根目录递归搜索必须自动收敛深度并排除虚拟文件系统
+	cmdRoot, depthRoot, err := BuildFileSearchCommand("/", "ureport、*.sql", true, false, 8, 200)
+	if err != nil {
+		t.Fatalf("BuildFileSearchCommand failed: %v", err)
+	}
+	if depthRoot != 3 {
+		t.Fatalf("expected root recursive depth capped to 3, got %d", depthRoot)
+	}
+	if !strings.Contains(cmdRoot, "-path '/proc'") || !strings.Contains(cmdRoot, "-prune") {
+		t.Fatalf("expected virtual fs prune in root search command: %s", cmdRoot)
+	}
+	if !strings.Contains(cmdRoot, `\*\.sql`) && !strings.Contains(cmdRoot, `\*.sql`) {
+		t.Fatalf("expected escaped wildcard in search command: %s", cmdRoot)
+	}
+
+	// 2. 当前目录非递归搜索 depth=1
+	_, depthFlat, err := BuildFileSearchCommand("/data/ureport/report_files", "finance", false, true, 5, 300)
+	if err != nil {
+		t.Fatalf("flat search failed: %v", err)
+	}
+	if depthFlat != 1 {
+		t.Fatalf("expected non-recursive depth 1, got %d", depthFlat)
+	}
+
+	// 3. 解析搜索输出：含相对路径、隐藏目录子项过滤、截断标记
+	raw := strings.Join([]string{
+		"f|-rw-r--r--|root:root|3870|1697766098|/data/ureport/report_files/1111.ureport.xml", // 缺少 link 列，忽略
+		"f|-rw-r--r--|root:root|3870|1697766098||/data/ureport/report_files/1111.ureport.xml",
+		"f|-rw-r--r--|root:root|1540|1697766098||/data/ureport/report_files/sub/report_rent.sql",
+		"f|-rw-r--r--|root:root|900|1697766098||/data/ureport/report_files/.hidden/secret.sql",
+		"d|drwxr-xr-x|root:root|4096|1697766098||/data/ureport/report_files/sub_report",
+	}, "\n")
+
+	res, err := ParseFileSearchOutput("/data/ureport/report_files", "report", true, false, 5, raw, 2)
+	if err != nil {
+		t.Fatalf("ParseFileSearchOutput failed: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("expected truncated=true when 3 valid entries > limit 2")
+	}
+	if len(res.Entries) != 2 {
+		t.Fatalf("expected 2 entries after limit, got %d: %+v", len(res.Entries), res.Entries)
+	}
+	// 目录排前，隐藏子目录 .hidden 已被过滤
+	if res.Entries[0].Type != "dir" || res.Entries[0].RelPath != "sub_report" {
+		t.Fatalf("unexpected first entry: %+v", res.Entries[0])
+	}
+	if res.Entries[1].RelPath != "1111.ureport.xml" {
+		t.Fatalf("unexpected second entry: %+v", res.Entries[1])
+	}
+
+	// 4. 在隐藏目录自身（例如 /root/.jenkins）搜索时，不应误过滤该目录下的正常文件
+	rawHiddenRoot := "f|-rw-r--r--|root:root|1200|1697766098||/root/.jenkins/config.xml\n"
+	resHiddenRoot, err := ParseFileSearchOutput("/root/.jenkins", "config", true, false, 5, rawHiddenRoot, 50)
+	if err != nil {
+		t.Fatalf("ParseFileSearchOutput in hidden root failed: %v", err)
+	}
+	if len(resHiddenRoot.Entries) != 1 || resHiddenRoot.Entries[0].RelPath != "config.xml" {
+		t.Fatalf("expected config.xml preserved under hidden base dir, got %+v", resHiddenRoot.Entries)
+	}
+}

@@ -1837,6 +1837,27 @@ func SetupRouter(app *ServerApp) *gin.Engine {
 				c.JSON(http.StatusOK, gin.H{"data": res})
 			})
 
+			filesGroup.GET("/search", func(c *gin.Context) {
+				cfg, err := app.resolveServer(c, c.Param("id"))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				dirPath := c.DefaultQuery("path", "/")
+				query := strings.TrimSpace(c.Query("query"))
+				recursive := c.Query("recursive") == "1" || c.Query("recursive") == "true"
+				showHidden := c.Query("showHidden") == "1" || c.Query("showHidden") == "true"
+				maxDepth, _ := strconv.Atoi(c.DefaultQuery("maxDepth", "5"))
+				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "300"))
+
+				res, err := app.Storage.SearchDirectoryFiles(cfg, dirPath, query, recursive, showHidden, maxDepth, limit)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"data": res})
+			})
+
 			filesGroup.GET("/download", func(c *gin.Context) {
 				cfg, err := app.resolveServer(c, c.Param("id"))
 				if err != nil {

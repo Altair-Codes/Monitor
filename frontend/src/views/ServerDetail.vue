@@ -286,16 +286,18 @@
             </div>
           </div>
 
-          <div v-if="metricsLoading && !metrics" class="surface-box">
-            <el-skeleton :rows="6" animated />
-          </div>
-          <div v-else-if="metrics">
-            <MetricCard :metrics="metrics" />
-          </div>
-          <div v-else class="empty-panel-box">
-            <el-empty description="暂无法获取该服务器系统指标，请检查网络或 SSH 连通性">
-              <el-button type="primary" size="small" @click="fetchMetrics">重试采集</el-button>
-            </el-empty>
+          <div class="panel-scroll-body">
+            <div v-if="metricsLoading && !metrics" class="surface-box">
+              <el-skeleton :rows="6" animated />
+            </div>
+            <div v-else-if="metrics">
+              <MetricCard :metrics="metrics" />
+            </div>
+            <div v-else class="empty-panel-box">
+              <el-empty description="暂无法获取该服务器系统指标，请检查网络或 SSH 连通性">
+                <el-button type="primary" size="small" @click="fetchMetrics">重试采集</el-button>
+              </el-empty>
+            </div>
           </div>
         </section>
 
@@ -324,7 +326,7 @@
             </div>
           </div>
 
-          <div v-else>
+          <div v-else class="panel-flex-body">
             <div class="action-bar">
               <div class="filter-chips">
                 <button
@@ -445,7 +447,8 @@
             </div>
 
             <!-- 矩阵视图 -->
-            <div v-else-if="containerViewMode === 'matrix'" class="container-grid">
+            <div v-else-if="containerViewMode === 'matrix'" class="panel-scroll-body">
+              <div class="container-grid">
               <article
                 v-for="c in filteredContainers"
                 :key="c.id"
@@ -590,13 +593,15 @@
                   </el-button>
                 </div>
               </article>
+              </div>
             </div>
 
             <!-- 表格视图 -->
-            <div v-else class="surface-box table-wrap">
+            <div v-else class="surface-box table-wrap panel-table-wrap">
               <el-table
                 ref="containerTableRef"
                 :data="filteredContainers"
+                height="100%"
                 style="width: 100%;"
                 stripe
                 row-key="id"
@@ -765,9 +770,10 @@
             </div>
           </div>
 
-          <div class="surface-box table-wrap">
+          <div class="surface-box table-wrap panel-table-wrap">
             <el-table
               :data="filteredImages"
+              height="100%"
               v-loading="imagesLoading"
               style="width: 100%;"
               stripe
@@ -986,7 +992,8 @@
               <el-empty description="未检测到由 Docker Compose 编排管理的容器项目" />
             </div>
 
-            <div v-else class="compose-stack-list">
+            <div v-else class="panel-scroll-body">
+              <div class="compose-stack-list">
               <article v-for="stack in filteredComposeStacks" :key="stack.project" class="compose-card">
                 <div class="compose-card-header">
                   <div class="compose-title-group min-w-0-safe">
@@ -1070,6 +1077,7 @@
                   </el-table-column>
                 </el-table>
               </article>
+              </div>
             </div>
           </template>
         </section>
@@ -1135,8 +1143,8 @@
               </div>
             </div>
 
-            <div class="surface-box table-wrap">
-              <el-table :data="filteredVolumes" v-loading="volumesLoading" stripe style="width: 100%;">
+            <div class="surface-box table-wrap panel-table-wrap">
+              <el-table :data="filteredVolumes" height="100%" v-loading="volumesLoading" stripe style="width: 100%;">
                 <el-table-column prop="name" label="数据卷名称" min-width="220" show-overflow-tooltip>
                   <template #default="{ row }">
                     <span class="mono-val" style="font-weight: 600;">{{ row.name }}</span>
@@ -1218,8 +1226,8 @@
               </div>
             </div>
 
-            <div class="surface-box table-wrap">
-              <el-table :data="filteredNetworks" v-loading="networksLoading" stripe style="width: 100%;">
+            <div class="surface-box table-wrap panel-table-wrap">
+              <el-table :data="filteredNetworks" height="100%" v-loading="networksLoading" stripe style="width: 100%;">
                 <el-table-column prop="name" label="网络名称" min-width="190" show-overflow-tooltip>
                   <template #default="{ row }">
                     <div class="tag-cell-box">
@@ -1357,7 +1365,8 @@
             <el-empty description="当前服务器暂未扫描到知名数据库或常用中间件服务（如 MySQL, Redis, PGSQL, MQ, ES 等）" />
           </div>
 
-          <div v-else class="mw-radar-grid" v-loading="middlewaresLoading">
+          <div v-else class="panel-scroll-body" v-loading="middlewaresLoading">
+            <div class="mw-radar-grid">
             <article v-for="mw in filteredMiddlewares" :key="mw.id" class="mw-card">
               <div class="mw-card-header">
                 <div class="mw-title-row">
@@ -1477,6 +1486,7 @@
                 </el-button>
               </div>
             </article>
+            </div>
           </div>
         </section>
 
@@ -1533,8 +1543,8 @@
             </div>
           </div>
 
-          <div class="surface-box table-wrap">
-            <el-table :data="backupReport?.files || []" v-loading="backupsLoading" style="width: 100%;" stripe>
+          <div class="surface-box table-wrap panel-table-wrap">
+            <el-table :data="backupReport?.files || []" height="100%" v-loading="backupsLoading" style="width: 100%;" stripe>
               <el-table-column prop="name" label="备份文件名" min-width="220" show-overflow-tooltip>
                 <template #default="{ row }">
                   <span class="mono-val" style="font-weight: 600;">{{ row.name }}</span>
@@ -1647,13 +1657,6 @@
           />
         </section>
       </main>
-
-      <OverlayScrollbar
-        v-if="activeTab !== 'terminal'"
-        :target="workspaceMainRef"
-        :use-window="false"
-        :top-offset="56"
-      />
 
       <transition name="backtop-fade">
         <button
@@ -1990,7 +1993,6 @@ import UpdateModal from '../components/UpdateModal.vue'
 import SearchHistoryInput from '../components/SearchHistoryInput.vue'
 import ThemeModeSwitch from '../components/ThemeModeSwitch.vue'
 import DesktopWindowControls from '../components/DesktopWindowControls.vue'
-import OverlayScrollbar from '../components/OverlayScrollbar.vue'
 import AttachmentStoragePanel from '../components/AttachmentStoragePanel.vue'
 import ServerFileManagerPanel from '../components/ServerFileManagerPanel.vue'
 import ServerPortsPanel from '../components/ServerPortsPanel.vue'
@@ -2063,15 +2065,28 @@ const formatCountdown = (seconds: number): string => {
 }
 const workspaceMainRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
+let activeScrollContainer: HTMLElement | null = null
 const hasTransferDock = computed(() => Boolean(transferState.supported && transferState.tasks.length > 0))
 
+const handleWorkspaceScrollCapture = (event: Event) => {
+  const target = event.target as HTMLElement | null
+  if (!target || target === document.body || target === document.documentElement) return
+  if (typeof target.scrollTop !== 'number') return
+  activeScrollContainer = target
+  showBackToTop.value = target.scrollTop > 220
+}
+
 const updateBackToTopState = () => {
+  const activeTop = activeScrollContainer?.scrollTop || 0
   const containerTop = workspaceMainRef.value?.scrollTop || 0
   const docTop = window.scrollY || document.documentElement.scrollTop || 0
-  showBackToTop.value = Math.max(containerTop, docTop) > 220
+  showBackToTop.value = Math.max(activeTop, containerTop, docTop) > 220
 }
 
 const scrollWorkspaceToTop = () => {
+  if (activeScrollContainer && activeScrollContainer.scrollTop > 0) {
+    activeScrollContainer.scrollTo({ top: 0, behavior: 'smooth' })
+  }
   if (workspaceMainRef.value && workspaceMainRef.value.scrollTop > 0) {
     workspaceMainRef.value.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -2102,6 +2117,8 @@ watch(
       terminalTabActivated.value = true
     }
     nextTick(() => {
+      activeScrollContainer = null
+      showBackToTop.value = false
       updateBackToTopState()
       if (tab === 'terminal') {
         sshTerminalRef.value?.fit?.()
@@ -3619,6 +3636,7 @@ watch(activeTab, (tab) => {
 
 onMounted(async () => {
   window.addEventListener('scroll', updateBackToTopState, { passive: true })
+  workspaceMainRef.value?.addEventListener('scroll', handleWorkspaceScrollCapture, { capture: true, passive: true })
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleDetailVisibilityChange)
   }
@@ -3641,6 +3659,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   isUnmounted = true
   window.removeEventListener('scroll', updateBackToTopState)
+  workspaceMainRef.value?.removeEventListener('scroll', handleWorkspaceScrollCapture, true)
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', handleDetailVisibilityChange)
   }
@@ -4025,9 +4044,10 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding: 20px 24px 80px;
-  overflow-y: auto;
-  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 24px 16px;
+  overflow: hidden;
 }
 
 .workspace-main.is-terminal-mode {
@@ -4098,13 +4118,37 @@ onBeforeUnmount(() => {
   width: 100%;
   max-width: none;
   margin: 0;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-flex-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  padding-bottom: 12px;
 }
 
 .panel-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .panel-title {
@@ -4132,6 +4176,19 @@ onBeforeUnmount(() => {
   padding: 8px 12px;
 }
 
+.panel-table-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-table-wrap :deep(.el-table) {
+  flex: 1;
+  min-height: 0;
+}
+
 .empty-panel-box {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
@@ -4151,7 +4208,8 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   padding: 10px 14px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .filter-chips {
@@ -4729,8 +4787,9 @@ onBeforeUnmount(() => {
 .backup-overview-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 14px;
-  margin-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .backup-stat-card {
@@ -4953,7 +5012,8 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(0, 113, 227, 0.22);
   border-radius: var(--radius-md);
   padding: 8px 14px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .batch-left,

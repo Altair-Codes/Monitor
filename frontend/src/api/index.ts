@@ -994,6 +994,7 @@ export const fetchAttachmentBlob = async (
 export interface ServerFileEntry {
   name: string
   path: string
+  relPath?: string
   type: 'dir' | 'file' | 'link'
   mode: string
   owner: string
@@ -1014,6 +1015,17 @@ export interface ServerFileListResult {
   entries: ServerFileEntry[]
 }
 
+export interface ServerFileSearchResult {
+  path: string
+  query: string
+  recursive: boolean
+  showHidden: boolean
+  maxDepth: number
+  truncated: boolean
+  timedOut?: boolean
+  entries: ServerFileEntry[]
+}
+
 export const listServerFiles = (
   id: string,
   params: { path?: string; showHidden?: boolean; limit?: number }
@@ -1024,6 +1036,29 @@ export const listServerFiles = (
       showHidden: params.showHidden ? '1' : '0',
       limit: params.limit || 500
     }
+  })
+
+export const searchServerFiles = (
+  id: string,
+  params: {
+    path?: string
+    query: string
+    recursive?: boolean
+    showHidden?: boolean
+    maxDepth?: number
+    limit?: number
+  }
+) =>
+  apiClient.get(`/api/servers/${id}/files/search`, {
+    params: {
+      path: params.path || '/',
+      query: params.query,
+      recursive: params.recursive ? '1' : '0',
+      showHidden: params.showHidden ? '1' : '0',
+      maxDepth: params.maxDepth || 5,
+      limit: params.limit || 300
+    },
+    timeout: 25000
   })
 
 export const fetchServerFileBlob = async (
