@@ -1,5 +1,17 @@
 # Multi-Server Monitor 更新日志
 
+## v2.2.7 (2026-12-30)
+
+**修复 Windows 终端无法粘贴内容问题，新增跨平台终端复制粘贴与右键菜单及全新图文 README**
+
+### 问题修复
+- **彻底修复 Windows 端 Web SSH 终端与容器终端 (`docker exec`) 无法粘贴内容问题**：统一通过 `xterm.js` 自定义按键处理器放行 Windows/Linux 下 `Ctrl + V` 原生粘贴事件（避免被当作控制字符 `^V` 吞掉），同时支持 `Ctrl + Shift + V` 与 `Shift + Insert` 粘贴、有选区时 `Ctrl + C` 自动复制（无选区仍正常发送 `^C` 中断）以及 `Ctrl + Shift + C` / `Ctrl + Insert` 复制选区。
+- **Windows 原生桌面壳新增 Win32 剪贴板读写桥接**：在 `desktop/windows` 中接入 `OpenClipboard` / `GetClipboardData(CF_UNICODETEXT)` / `SetClipboardData` 原生接口，规避 WebView2 下非 HTTPS 场景 `navigator.clipboard.readText()` 权限受限，实现零权限弹窗可靠读写剪贴板。（注：仅热更新前端即可立刻恢复 Windows `Ctrl + V` 粘贴；升级新版 `Monitor-Setup-windows-amd64.exe` 或绿色包后可同步启用 Win32 原生剪贴板兜底。）
+
+### 体验增强与文档
+- **终端工具栏与自定义右键菜单**：Web SSH 终端与容器交互终端工具栏新增「粘贴」快捷按钮，并接管终端区域右键菜单（支持「复制选区」「粘贴」「全选缓冲区」「清屏」），操作后自动恢复终端光标焦点。
+- **全面重构 README 产品文档与界面画廊**：补充 10 张全脱敏高清界面展示图（覆盖大盘、40 套主题画廊、系统监控、Docker 容器与镜像回滚、端口防火墙、文件管理、22 款应用商店、Jenkins 构建中心与双栏 Web SSH 终端），并完整梳理产品能力、Mermaid 系统架构图、前后端与双端原生技术栈及安全加密方案。
+
 ## v2.2.6 (2026-12-29)
 
 **升级服务器文件管理表头内联文件名与子目录搜索，并全面统一各功能模块「冻结头部、仅内容区滚动」体验**

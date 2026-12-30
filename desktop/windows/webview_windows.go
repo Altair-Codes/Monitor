@@ -191,7 +191,9 @@ const windowsDesktopInitScriptTemplate = `
     minimizeWindow: function() { return invokeNative('minimizeWindow', {}); },
     toggleMaximize: function() { return invokeNative('toggleMaximize', {}); },
     closeWindow: function() { return invokeNative('closeWindow', {}); },
-    getWindowState: function() { return invokeNative('getWindowState', {}); }
+    getWindowState: function() { return invokeNative('getWindowState', {}); },
+    readClipboardText: function() { return invokeNative('readClipboardText', {}); },
+    writeClipboardText: function(text) { return invokeNative('writeClipboardText', { text: String(text || '') }); }
   };
 })();
 if (document.documentElement) {
@@ -272,6 +274,7 @@ type winNativeInvokePayload struct {
 	Mode          string `json:"mode"`
 	Resolved      string `json:"resolved"`
 	HitTest       int    `json:"hitTest"`
+	Text          string `json:"text"`
 }
 
 func bindWindowsNativeBridge(w webview2.WebView, dataDir string) {
@@ -344,6 +347,41 @@ func bindWindowsNativeBridge(w webview2.WebView, dataDir string) {
 				dataBytes, _ := json.Marshal(map[string]any{"maximized": maxNow, "shellVersion": strings.TrimPrefix(strings.TrimSpace(shellVersion), "v")})
 				payloadArg, _ := json.Marshal(string(dataBytes))
 				script := fmt.Sprintf("window.__monitorSetWindowMaximized && window.__monitorSetWindowMaximized(%t); window.__monitorResolveNative && window.__monitorResolveNative(%s, true, %s);", maxNow, string(reqArg), string(payloadArg))
+				w.Eval(script)
+			})
+			return
+		case "readClipboardText":
+			reqArg, _ := json.Marshal(reqID)
+			w.Dispatch(func() {
+				text, clipErr := readWindowsClipboardText(hwnd)
+				okLiteral := "true"
+				var dataBytes []byte
+				if clipErr != nil {
+					okLiteral = "false"
+					dataBytes, _ = json.Marshal(map[string]string{"error": clipErr.Error()})
+				} else {
+					dataBytes, _ = json.Marshal(map[string]string{"text": text})
+				}
+				payloadArg, _ := json.Marshal(string(dataBytes))
+				script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, %s, %s);", string(reqArg), okLiteral, string(payloadArg))
+				w.Eval(script)
+			})
+			return
+		case "writeClipboardText":
+			textVal := payload.Text
+			reqArg, _ := json.Marshal(reqID)
+			w.Dispatch(func() {
+				clipErr := writeWindowsClipboardText(hwnd, textVal)
+				okLiteral := "true"
+				var dataBytes []byte
+				if clipErr != nil {
+					okLiteral = "false"
+					dataBytes, _ = json.Marshal(map[string]string{"error": clipErr.Error()})
+				} else {
+					dataBytes, _ = json.Marshal(map[string]bool{"ok": true})
+				}
+				payloadArg, _ := json.Marshal(string(dataBytes))
+				script := fmt.Sprintf("window.__monitorResolveNative && window.__monitorResolveNative(%s, %s, %s);", string(reqArg), okLiteral, string(payloadArg))
 				w.Eval(script)
 			})
 			return

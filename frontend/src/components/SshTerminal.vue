@@ -98,6 +98,14 @@
           {{ sidebarOpen ? '隐藏目录栏' : '目录与上传' }}
         </el-button>
 
+        <el-button
+          size="small"
+          :disabled="!connected"
+          title="将剪贴板文本粘贴到终端光标处（Windows 亦支持 Ctrl+V / Ctrl+Shift+V / Shift+Insert / 右键粘贴）"
+          @click="handlePasteFromClipboard"
+        >
+          粘贴
+        </el-button>
         <el-button size="small" @click="handleClear">清屏</el-button>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '还原' : '全屏' }}</el-button>
         <el-button size="small" type="primary" :disabled="connected" :loading="connecting" @click="initTerminal">重新连接</el-button>
@@ -121,11 +129,53 @@
     </div>
 
     <div class="terminal-split-body" :class="{ 'is-resizing': isResizingSidebar }">
-      <div ref="terminalPaneEl" class="terminal-main-pane">
+      <div
+        ref="terminalPaneEl"
+        class="terminal-main-pane"
+        @contextmenu.prevent="handleTerminalContextMenu"
+      >
         <div ref="xtermScrollEl" class="xterm-scroll-shell" :class="{ 'is-nowrap': !autoWrapEnabled }">
           <div ref="terminalEl" class="xterm-wrapper" :class="{ 'is-nowrap': !autoWrapEnabled }"></div>
         </div>
       </div>
+
+      <teleport to="body">
+        <div
+          v-if="contextMenu.visible"
+          class="terminal-context-menu"
+          :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+          @mousedown.stop
+          @contextmenu.prevent
+        >
+          <button
+            type="button"
+            class="ctx-item"
+            :disabled="!contextMenu.hasSelection"
+            @click="handleContextCopy"
+          >
+            <span>复制选区</span>
+            <span class="ctx-shortcut">{{ shortcutCopyLabel }}</span>
+          </button>
+          <button
+            type="button"
+            class="ctx-item"
+            :disabled="!connected"
+            @click="handleContextPaste"
+          >
+            <span>粘贴</span>
+            <span class="ctx-shortcut">{{ shortcutPasteLabel }}</span>
+          </button>
+          <div class="ctx-sep" />
+          <button type="button" class="ctx-item" @click="handleContextSelectAll">
+            <span>全选缓冲区</span>
+            <span class="ctx-shortcut"></span>
+          </button>
+          <button type="button" class="ctx-item" @click="handleContextClear">
+            <span>清屏</span>
+            <span class="ctx-shortcut"></span>
+          </button>
+        </div>
+      </teleport>
 
       <div
         v-if="sidebarOpen"
@@ -164,6 +214,12 @@ import AppIcon from './AppIcon.vue'
 import TerminalDirSidebar from './TerminalDirSidebar.vue'
 import { getTerminalWsUrl } from '../api'
 import { useSettingsStore } from '../store/settings'
+import {
+  attachTerminalClipboard,
+  isMacPlatform,
+  pasteClipboardIntoTerminal,
+  writeTerminalClipboardText
+} from '../utils/terminalClipboard'
 import {
   DEFAULT_TERMINAL_BG_KEEP_MINUTES,
   DEFAULT_TERMINAL_SIDEBAR_WIDTH,
@@ -272,6 +328,73 @@ let refocusTimer: number | null = null
 let lastPaneWidth = 0
 let promptTailBuffer = ''
 let stopSidebarResizeListeners: (() => void) | null = null
+let disposeClipboardHandlers: (() => void) | null = null
+
+const shortcutCopyLabel = isMacPlatform() ? '⌘C' : 'Ctrl+C'
+const shortcutPasteLabel = isMacPlatform() ? '⌘V' : 'Ctrl+V'
+
+const contextMenu = ref({
+  visible: false,
+  x: 0,
+  y: 0,
+  hasSelection: false
+})
+
+const closeContextMenu = () => {
+  if (contextMenu.value.visible) {
+    contextMenu.value.visible = false
+  }
+}
+
+const handleTerminalContextMenu = (ev: MouseEvent) => {
+  const menuW = 168
+  const menuH = 148
+  const maxX = Math.max(8, window.innerWidth - menuW - 8)
+  const maxY = Math.max(8, window.innerHeight - menuH - 8)
+  contextMenu.value = {
+    visible: true,
+    x: Math.min(ev.clientX, maxX),
+    y: Math.min(ev.clientY, maxY),
+    hasSelection: Boolean(term?.hasSelection())
+  }
+}
+
+const handlePasteFromClipboard = async () => {
+  await pasteClipboardIntoTerminal(term, {
+    isConnected: () => connected.value,
+    onError: (msg) => ElMessage.warning(msg)
+  })
+}
+
+const handleContextCopy = async () => {
+  const text = term?.getSelection() || ''
+  closeContextMenu()
+  if (text) {
+    const ok = await writeTerminalClipboardText(text)
+    if (ok) {
+      ElMessage.success({ message: '已复制选中文本', duration: 1400 })
+    }
+    term?.clearSelection()
+  }
+  term?.focus()
+}
+
+const handleContextPaste = async () => {
+  closeContextMenu()
+  await handlePasteFromClipboard()
+}
+
+const handleContextSelectAll = () => {
+  closeContextMenu()
+  term?.selectAll()
+  term?.focus()
+}
+
+const handleContextClear = () => {
+  closeContextMenu()
+  term?.clear()
+  term?.focus()
+}
 
 const emitSessionState = () => {
   emit('session-state-change', {
@@ -494,6 +617,13 @@ const initTerminal = () => {
     term.loadAddon(fitAddon)
     term.open(terminalEl.value)
     handleResize()
+
+    disposeClipboardHandlers?.()
+    disposeClipboardHandlers = attachTerminalClipboard(term, terminalEl.value, {
+      isConnected: () => connected.value,
+      onCopied: () => ElMessage.success({ message: '已复制选中文本', duration: 1200 }),
+      onPasteError: (msg) => ElMessage.warning(msg)
+    })
 
     term.onData((data) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -803,11 +933,15 @@ onMounted(() => {
   nextTick(() => {
     initTerminal()
     window.addEventListener('resize', scheduleFit)
+    window.addEventListener('mousedown', closeContextMenu)
+    window.addEventListener('blur', closeContextMenu)
   })
 })
 
 onBeforeUnmount(() => {
   stopSidebarResizeListeners?.()
+  disposeClipboardHandlers?.()
+  disposeClipboardHandlers = null
   stopBgKeepTimer()
   clearAutoColorTimer()
   if (refocusTimer !== null) {
@@ -815,6 +949,8 @@ onBeforeUnmount(() => {
     refocusTimer = null
   }
   window.removeEventListener('resize', scheduleFit)
+  window.removeEventListener('mousedown', closeContextMenu)
+  window.removeEventListener('blur', closeContextMenu)
   if (fitRafId !== null) {
     cancelAnimationFrame(fitRafId)
     fitRafId = null
@@ -1075,5 +1211,60 @@ onBeforeUnmount(() => {
 .terminal-split-body.is-resizing .split-resizer {
   opacity: 1;
   background-color: #3b82f6 !important;
+}
+</style>
+
+<style>
+.terminal-context-menu {
+  position: fixed;
+  z-index: 3200;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--bg-surface, #1f232b);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.terminal-context-menu .ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-primary, #f2f4f8);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.terminal-context-menu .ctx-item:hover:not(:disabled) {
+  background: var(--accent-primary-soft, rgba(59, 130, 246, 0.16));
+  color: var(--accent-primary, #60a5fa);
+}
+
+.terminal-context-menu .ctx-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.terminal-context-menu .ctx-shortcut {
+  font-size: 11px;
+  color: var(--ink-muted, #94a3b8);
+  font-family: var(--font-mono);
+}
+
+.terminal-context-menu .ctx-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border-hairline, rgba(255, 255, 255, 0.1));
 }
 </style>

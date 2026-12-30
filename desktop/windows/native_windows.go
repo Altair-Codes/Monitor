@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -27,6 +30,10 @@ var (
 	procRtlGetNtVersionNumbers        = ntdllDLL.NewProc("RtlGetNtVersionNumbers")
 	procCreateMutexW                  = kernel32DLL.NewProc("CreateMutexW")
 	procCloseHandle                   = kernel32DLL.NewProc("CloseHandle")
+	procGlobalAlloc                   = kernel32DLL.NewProc("GlobalAlloc")
+	procGlobalFree                    = kernel32DLL.NewProc("GlobalFree")
+	procGlobalLock                    = kernel32DLL.NewProc("GlobalLock")
+	procGlobalUnlock                  = kernel32DLL.NewProc("GlobalUnlock")
 	procLoadLibraryW                  = kernel32DLL.NewProc("LoadLibraryW")
 	procGetProcAddress                = kernel32DLL.NewProc("GetProcAddress")
 	procGetCurrentProcess             = kernel32DLL.NewProc("GetCurrentProcess")
@@ -51,6 +58,12 @@ var (
 	procLoadImageW                    = user32DLL.NewProc("LoadImageW")
 	procSendMessageW                  = user32DLL.NewProc("SendMessageW")
 	procPostMessageW                  = user32DLL.NewProc("PostMessageW")
+	procOpenClipboard                 = user32DLL.NewProc("OpenClipboard")
+	procCloseClipboard                = user32DLL.NewProc("CloseClipboard")
+	procEmptyClipboard                = user32DLL.NewProc("EmptyClipboard")
+	procGetClipboardData              = user32DLL.NewProc("GetClipboardData")
+	procSetClipboardData              = user32DLL.NewProc("SetClipboardData")
+	procIsClipboardFormatAvailable    = user32DLL.NewProc("IsClipboardFormatAvailable")
 	procMessageBoxW                   = user32DLL.NewProc("MessageBoxW")
 	procSetWindowPos                  = user32DLL.NewProc("SetWindowPos")
 	procRedrawWindow                  = user32DLL.NewProc("RedrawWindow")
@@ -1127,4 +1140,91 @@ func trimWindowsMemory() map[string]any {
 		}
 	}
 	return getWindowsMemoryStats()
+}
+
+const (
+	cfUnicodeText = 13
+	gmemMoveable  = 0x0002
+)
+
+func openWindowsClipboard(hwnd uintptr) bool {
+	if procOpenClipboard.Find() != nil {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		r1, _, _ := procOpenClipboard.Call(hwnd)
+		if r1 != 0 {
+			return true
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	return false
+}
+
+// readWindowsClipboardText 通过 Win32 API 直接读取系统 Unicode 剪贴板，避免 WebView2 下 navigator.clipboard.readText 权限受限
+func readWindowsClipboardText(hwnd uintptr) (string, error) {
+	if procIsClipboardFormatAvailable.Find() == nil {
+		avail, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText)
+		if avail == 0 {
+			return "", nil
+		}
+	}
+	if !openWindowsClipboard(hwnd) {
+		return "", fmt.Errorf("无法打开 Windows 剪贴板")
+	}
+	defer procCloseClipboard.Call()
+
+	hData, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if hData == 0 {
+		return "", nil
+	}
+	ptr, _, _ := procGlobalLock.Call(hData)
+	if ptr == 0 {
+		return "", fmt.Errorf("锁定剪贴板内存失败")
+	}
+	defer procGlobalUnlock.Call(hData)
+
+	const maxUTF16Units = 4 * 1024 * 1024
+	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxUTF16Units)
+	n := 0
+	for n < maxUTF16Units && u16[n] != 0 {
+		n++
+	}
+	if n == 0 {
+		return "", nil
+	}
+	return string(utf16.Decode(u16[:n])), nil
+}
+
+// writeWindowsClipboardText 通过 Win32 API 写入系统 Unicode 剪贴板
+func writeWindowsClipboardText(hwnd uintptr, text string) error {
+	if !openWindowsClipboard(hwnd) {
+		return fmt.Errorf("无法打开 Windows 剪贴板")
+	}
+	defer procCloseClipboard.Call()
+
+	_, _, _ = procEmptyClipboard.Call()
+	encoded := utf16.Encode([]rune(text))
+	encoded = append(encoded, 0)
+	byteLen := uintptr(len(encoded) * 2)
+
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return fmt.Errorf("分配剪贴板内存失败")
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("锁定剪贴板写入内存失败")
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(encoded))
+	copy(dst, encoded)
+	_, _, _ = procGlobalUnlock.Call(hMem)
+
+	r1, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem)
+	if r1 == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("写入 Windows 剪贴板失败")
+	}
+	return nil
 }

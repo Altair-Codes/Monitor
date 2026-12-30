@@ -26,23 +26,60 @@
             <el-option label="bash" value="bash" />
             <el-option label="sh" value="sh" />
           </el-select>
+          <el-button
+            size="small"
+            :disabled="!connected"
+            title="将剪贴板内容粘贴到容器终端（支持 Ctrl+V / Ctrl+Shift+V / Shift+Insert / 右键粘贴）"
+            @click="handlePaste"
+          >
+            粘贴
+          </el-button>
           <el-button size="small" @click="handleClear">清屏</el-button>
           <el-button size="small" type="primary" :disabled="connected" @click="reconnectTerminal">重新连接</el-button>
         </div>
       </div>
 
-      <div ref="terminalEl" class="xterm-box"></div>
+      <div ref="terminalEl" class="xterm-box" @contextmenu.prevent="handleContextMenu"></div>
     </div>
+
+    <teleport to="body">
+      <div
+        v-if="contextMenu.visible"
+        class="exec-context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        @mousedown.stop
+        @contextmenu.prevent
+      >
+        <button type="button" class="ctx-item" :disabled="!contextMenu.hasSelection" @click="handleContextCopy">
+          <span>复制选区</span>
+          <span class="ctx-shortcut">Ctrl+C</span>
+        </button>
+        <button type="button" class="ctx-item" :disabled="!connected" @click="handleContextPaste">
+          <span>粘贴</span>
+          <span class="ctx-shortcut">Ctrl+V</span>
+        </button>
+        <div class="ctx-sep" />
+        <button type="button" class="ctx-item" @click="handleContextClear">
+          <span>清屏</span>
+        </button>
+      </div>
+    </teleport>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
 import { getContainerExecWsUrl } from '../api'
 import { loadSavedTerminalTheme, TERMINAL_THEMES } from '../utils/terminalTheme'
+import {
+  attachTerminalClipboard,
+  pasteClipboardIntoTerminal,
+  writeTerminalClipboardText
+} from '../utils/terminalClipboard'
 
 const props = defineProps<{
   modelValue: boolean
@@ -68,6 +105,60 @@ let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let ws: WebSocket | null = null
 let resizeObserver: ResizeObserver | null = null
+let disposeClipboardHandlers: (() => void) | null = null
+
+const contextMenu = ref({
+  visible: false,
+  x: 0,
+  y: 0,
+  hasSelection: false
+})
+
+const closeContextMenu = () => {
+  if (contextMenu.value.visible) {
+    contextMenu.value.visible = false
+  }
+}
+
+const handleContextMenu = (ev: MouseEvent) => {
+  const maxX = Math.max(8, window.innerWidth - 176)
+  const maxY = Math.max(8, window.innerHeight - 130)
+  contextMenu.value = {
+    visible: true,
+    x: Math.min(ev.clientX, maxX),
+    y: Math.min(ev.clientY, maxY),
+    hasSelection: Boolean(term?.hasSelection())
+  }
+}
+
+const handlePaste = async () => {
+  await pasteClipboardIntoTerminal(term, {
+    isConnected: () => connected.value,
+    onError: (msg) => ElMessage.warning(msg)
+  })
+}
+
+const handleContextCopy = async () => {
+  const text = term?.getSelection() || ''
+  closeContextMenu()
+  if (text) {
+    const ok = await writeTerminalClipboardText(text)
+    if (ok) ElMessage.success({ message: '已复制选中文本', duration: 1400 })
+    term?.clearSelection()
+  }
+  term?.focus()
+}
+
+const handleContextPaste = async () => {
+  closeContextMenu()
+  await handlePaste()
+}
+
+const handleContextClear = () => {
+  closeContextMenu()
+  term?.clear()
+  term?.focus()
+}
 
 const sendResize = (cols: number, rows: number) => {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -105,6 +196,13 @@ const initTerminal = () => {
     term.open(terminalEl.value)
     fitAddon.fit()
 
+    disposeClipboardHandlers?.()
+    disposeClipboardHandlers = attachTerminalClipboard(term, terminalEl.value, {
+      isConnected: () => connected.value,
+      onCopied: () => ElMessage.success({ message: '已复制选中文本', duration: 1200 }),
+      onPasteError: (msg) => ElMessage.warning(msg)
+    })
+
     term.onData((data) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(data)
@@ -118,6 +216,8 @@ const initTerminal = () => {
       resizeObserver.observe(terminalEl.value)
     }
     window.addEventListener('resize', fitAndSend)
+    window.addEventListener('mousedown', closeContextMenu)
+    window.addEventListener('blur', closeContextMenu)
   }
 
   const wsUrl = getContainerExecWsUrl(props.serverId, props.containerId, selectedShell.value)
@@ -167,7 +267,12 @@ const handleClear = () => {
 
 const cleanupTerminal = () => {
   connected.value = false
+  closeContextMenu()
+  disposeClipboardHandlers?.()
+  disposeClipboardHandlers = null
   window.removeEventListener('resize', fitAndSend)
+  window.removeEventListener('mousedown', closeContextMenu)
+  window.removeEventListener('blur', closeContextMenu)
   if (resizeObserver) {
     resizeObserver.disconnect()
     resizeObserver = null
@@ -270,5 +375,59 @@ onBeforeUnmount(() => {
 
 .mono-val {
   font-family: var(--font-mono);
+}
+</style>
+
+<style>
+.exec-context-menu {
+  position: fixed;
+  z-index: 3200;
+  min-width: 162px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--bg-surface, #1f232b);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.exec-context-menu .ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-primary, #f2f4f8);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.exec-context-menu .ctx-item:hover:not(:disabled) {
+  background: var(--accent-primary-soft, rgba(59, 130, 246, 0.16));
+  color: var(--accent-primary, #60a5fa);
+}
+
+.exec-context-menu .ctx-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.exec-context-menu .ctx-shortcut {
+  font-size: 11px;
+  color: var(--ink-muted, #94a3b8);
+  font-family: var(--font-mono);
+}
+
+.exec-context-menu .ctx-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border-hairline, rgba(255, 255, 255, 0.1));
 }
 </style>
