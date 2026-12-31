@@ -256,6 +256,7 @@ export interface DockerStorageSummary {
   buildCacheReclaimableBytes?: number
   buildCacheReclaimable?: string
   hasSystemDf?: boolean
+  systemDfTimedOut?: boolean
 }
 
 export interface SmartPruneImageItem {

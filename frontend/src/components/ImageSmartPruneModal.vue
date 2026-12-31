@@ -70,25 +70,35 @@
               <span class="storage-val">{{ plan.dockerStorage.imagesSize || '0 B' }}</span>
               <span class="meta-label">（可回收上限 {{ plan.dockerStorage.imagesReclaimable || '0 B' }}）</span>
             </div>
+            <div v-else-if="plan.dockerStorage.systemDfTimedOut" class="storage-item">
+              <span class="meta-label">容器较多，空间统计已自动跳过（不影响清理）</span>
+            </div>
           </div>
 
           <div
-            v-if="hasBuildCache"
+            v-if="hasBuildCache || plan.dockerStorage.systemDfTimedOut"
             class="build-cache-row"
             :class="{ 'build-cache-warn': (plan.dockerStorage.buildCacheReclaimableBytes || 0) >= 1_000_000_000 }"
           >
             <div class="build-cache-info">
-              <span class="bc-title">
-                Docker 构建缓存（Build Cache）：{{ plan.dockerStorage.buildCacheCount || 0 }} 项，
-                总占 <strong>{{ plan.dockerStorage.buildCacheSize || '0 B' }}</strong>
-                （可回收 <strong>{{ plan.dockerStorage.buildCacheReclaimable || '0 B' }}</strong>）
-              </span>
-              <span
-                v-if="(plan.dockerStorage.buildCacheReclaimableBytes || 0) >= 1_000_000_000"
-                class="bc-tip"
-              >
-                构建缓存也会占用并锁定共享底层，建议勾选清理 7 天前未使用的缓存（保留近 7 天热缓存）
-              </span>
+              <template v-if="hasBuildCache">
+                <span class="bc-title">
+                  Docker 构建缓存（Build Cache）：{{ plan.dockerStorage.buildCacheCount || 0 }} 项，
+                  总占 <strong>{{ plan.dockerStorage.buildCacheSize || '0 B' }}</strong>
+                  （可回收 <strong>{{ plan.dockerStorage.buildCacheReclaimable || '0 B' }}</strong>）
+                </span>
+                <span
+                  v-if="(plan.dockerStorage.buildCacheReclaimableBytes || 0) >= 1_000_000_000"
+                  class="bc-tip"
+                >
+                  构建缓存也会占用并锁定共享底层，建议勾选清理 7 天前未使用的缓存（保留近 7 天热缓存）
+                </span>
+              </template>
+              <template v-else>
+                <span class="bc-title">
+                  Docker 构建缓存（Build Cache）：实时统计已跳过，仍可按需安全清理 7 天前未使用的历史缓存
+                </span>
+              </template>
             </div>
             <el-switch
               v-model="pruneBuildCache"
@@ -323,7 +333,9 @@ const hasBuildCache = computed(() => {
 
 const hasReclaimableBuildCache = computed(() => {
   const s = plan.value?.dockerStorage
-  return !!(s && s.hasSystemDf && ((s.buildCacheReclaimableBytes || 0) > 0 || (s.buildCacheCount || 0) > 0))
+  if (!s) return false
+  if (s.systemDfTimedOut) return true
+  return !!(s.hasSystemDf && ((s.buildCacheReclaimableBytes || 0) > 0 || (s.buildCacheCount || 0) > 0))
 })
 
 const canExecute = computed(() => {

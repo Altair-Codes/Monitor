@@ -408,3 +408,56 @@ Total:  357.8GB`
 		t.Fatalf("expected 12500000000, got %d", got)
 	}
 }
+
+func TestSmartPrune_DockerSystemDFTimeoutGracefulDegrade(t *testing.T) {
+	script := buildBoundedDockerDFScript(6)
+	if !strings.Contains(script, "timeout 6 docker system df") || !strings.Contains(script, "===DOCKER_DF_TIMEOUT===") {
+		t.Fatalf("expected bounded timeout wrapper in script: %s", script)
+	}
+	if strings.Contains(script, "docker system df -v") {
+		t.Fatalf("script must not run slow docker system df -v: %s", script)
+	}
+
+	// 模拟 60+ 容器生产机 docker system df 超时熔断，但 IMAGES / CONTAINERS / DOCKER_ROOT 完整返回
+	sample := `===IMAGES===
+{"ID":"sha256:111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Repository":"app/ui","Tag":"v1","CreatedSince":"3 weeks ago","CreatedAt":"2026-11-20 10:00:00 +0800 CST","Size":"6GB"}
+{"ID":"sha256:222222222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Repository":"app/ui","Tag":"v2","CreatedSince":"2 weeks ago","CreatedAt":"2026-12-01 10:00:00 +0800 CST","Size":"6GB"}
+{"ID":"sha256:333333333333cccccccccccccccccccccccccccccccccccccccccccccccccccc","Repository":"app/ui","Tag":"v3","CreatedSince":"1 day ago","CreatedAt":"2026-12-30 10:00:00 +0800 CST","Size":"6GB"}
+===CONTAINERS===
+/ui-prod|sha256:333333333333cccccccccccccccccccccccccccccccccccccccccccccccccccc|running
+===DOCKER_ROOT===
+ROOT=/var/lib/docker
+/dev/vda2 10485760 5242880 5242880 50% /
+===DOCKER_DF===
+===DOCKER_DF_TIMEOUT===
+`
+	images, used, extra := parseSmartPruneSnapshotFull(sample)
+	if len(images) != 3 {
+		t.Fatalf("expected 3 images, got %d", len(images))
+	}
+	if extra.Storage == nil || !extra.Storage.SystemDFTimedOut || extra.Storage.HasSystemDF {
+		t.Fatalf("expected SystemDFTimedOut=true and HasSystemDF=false, got %+v", extra.Storage)
+	}
+	if extra.Storage.RootDir != "/var/lib/docker" || extra.Storage.MountPoint != "/" {
+		t.Fatalf("expected root & mount preserved on timeout, got %+v", extra.Storage)
+	}
+
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, loc)
+	plan, err := buildSmartPrunePlan(images, used, now, SmartPruneOptions{
+		RetentionDays:   7,
+		TZOffsetMinutes: intPtr(480),
+	})
+	if err != nil {
+		t.Fatalf("buildSmartPrunePlan failed: %v", err)
+	}
+	applyDockerStorageToSmartPrunePlan(plan, extra)
+
+	// v3 运行中，v2 作为上一版本受保护，仅 v1(6GB) 待清理；分区已用仅 5GiB (5368709120B)，应被封顶不超磁盘已用
+	if plan.DeleteCount != 1 {
+		t.Fatalf("expected 1 delete item, got %d", plan.DeleteCount)
+	}
+	if !plan.EstimatedReclaimableCapped || plan.EstimatedReclaimableBytes != 5242880*1024 {
+		t.Fatalf("expected estimate capped by mount used bytes, got capped=%v bytes=%d label=%q", plan.EstimatedReclaimableCapped, plan.EstimatedReclaimableBytes, plan.EstimatedReclaimable)
+	}
+}

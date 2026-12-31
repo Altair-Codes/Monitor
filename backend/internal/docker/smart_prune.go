@@ -57,6 +57,7 @@ type DockerStorageSummary struct {
 	BuildCacheReclaimableBytes int64   `json:"buildCacheReclaimableBytes,omitempty"`
 	BuildCacheReclaimable      string  `json:"buildCacheReclaimable,omitempty"`
 	HasSystemDF                bool    `json:"hasSystemDf,omitempty"`
+	SystemDFTimedOut           bool    `json:"systemDfTimedOut,omitempty"`
 }
 
 // SmartPruneImageItem 镜像清理/保留明细项
@@ -332,10 +333,15 @@ func parseDockerStorageSections(dfLines, dfVLines, rootLines []string) smartPrun
 	summary := &DockerStorageSummary{}
 	hasAny := false
 
-	// 1. 解析 docker system df（兼容 JSON 行与纯文本表格）
+	// 1. 解析 docker system df（兼容 JSON 行、纯文本表格及超时降级标记）
 	for _, rawLine := range dfLines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
+			continue
+		}
+		if line == "===DOCKER_DF_TIMEOUT===" {
+			summary.SystemDFTimedOut = true
+			hasAny = true
 			continue
 		}
 		if strings.HasPrefix(line, "{") {
@@ -569,29 +575,57 @@ func parseSmartPruneSnapshot(out string) ([]ImageInfo, map[string][]string) {
 	return images, usedByFullID
 }
 
-func (dm *DockerManager) fetchSmartPruneSnapshot(cfg config.ServerConfig) ([]ImageInfo, map[string][]string, smartPruneSnapshotExtra, error) {
-	cmd := `command -v docker >/dev/null 2>&1 || exit 127
-echo "===IMAGES==="
-docker images --no-trunc --format '{{json .}}' 2>/dev/null || docker images --no-trunc --format '{"ID":"{{.ID}}","Repository":"{{.Repository}}","Tag":"{{.Tag}}","CreatedSince":"{{.CreatedSince}}","CreatedAt":"{{.CreatedAt}}","Size":"{{.Size}}"}'
-echo "===CONTAINERS==="
-CIDS=$(docker ps -aq --no-trunc 2>/dev/null)
-if [ -n "$CIDS" ]; then
-  docker inspect --format '{{.Name}}|{{.Image}}|{{.State.Status}}' $CIDS 2>/dev/null || true
-fi
-echo "===DOCKER_DF==="
-docker system df --format '{{json .}}' 2>/dev/null || docker system df 2>/dev/null || true
-echo "===DOCKER_DF_V==="
-docker system df -v 2>/dev/null | awk '
-  /^Images space usage:/ { in_img=1; next }
-  in_img && /^(Containers|Local Volumes|Build Cache) space usage:/ { exit }
-  in_img { print }
-' || true
-echo "===DOCKER_ROOT==="
+func buildDockerRootScript() string {
+	return `echo "===DOCKER_ROOT==="
 DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
 echo "ROOT=$DOCKER_ROOT"
 if [ -n "$DOCKER_ROOT" ]; then
   df -kP "$DOCKER_ROOT" 2>/dev/null | tail -n 1 || true
 fi`
+}
+
+func buildBoundedDockerDFScript(timeoutSec int) string {
+	if timeoutSec <= 0 {
+		timeoutSec = 6
+	}
+	return fmt.Sprintf(`echo "===DOCKER_DF==="
+if command -v timeout >/dev/null 2>&1; then
+  DF_OUT=$(timeout %d docker system df --format '{{json .}}' 2>/dev/null)
+  DF_RC=$?
+  if [ "$DF_RC" -eq 124 ] || [ "$DF_RC" -eq 137 ]; then
+    echo "===DOCKER_DF_TIMEOUT==="
+  elif [ "$DF_RC" -eq 0 ] && [ -n "$DF_OUT" ]; then
+    printf '%%s\n' "$DF_OUT"
+  else
+    DF_OUT2=$(timeout %d docker system df 2>/dev/null)
+    DF_RC2=$?
+    if [ "$DF_RC2" -eq 124 ] || [ "$DF_RC2" -eq 137 ]; then
+      echo "===DOCKER_DF_TIMEOUT==="
+    elif [ -n "$DF_OUT2" ]; then
+      printf '%%s\n' "$DF_OUT2"
+    fi
+  fi
+else
+  docker system df --format '{{json .}}' 2>/dev/null || docker system df 2>/dev/null || true
+fi`, timeoutSec, timeoutSec)
+}
+
+func (dm *DockerManager) fetchSmartPruneSnapshot(cfg config.ServerConfig) ([]ImageInfo, map[string][]string, smartPruneSnapshotExtra, error) {
+	// 核心优化：
+	// 1. 先采集极快的 IMAGES / CONTAINERS / DOCKER_ROOT（通常 < 1s）；
+	// 2. 移除极其耗时的重复 `docker system df -v`，仅执行单次 `docker system df` 并加 6s 独立 timeout 隔离；
+	// 3. 大容器量生产机若 `docker system df` 超过 6s 自动熔断跳过，绝不阻塞旧镜像安全扫描。
+	cmd := "command -v docker >/dev/null 2>&1 || exit 127\n" +
+		"echo \"===IMAGES===\"\n" +
+		"docker images --no-trunc --format '{{json .}}' 2>/dev/null || docker images --no-trunc --format '{\"ID\":\"{{.ID}}\",\"Repository\":\"{{.Repository}}\",\"Tag\":\"{{.Tag}}\",\"CreatedSince\":\"{{.CreatedSince}}\",\"CreatedAt\":\"{{.CreatedAt}}\",\"Size\":\"{{.Size}}\"}'\n" +
+		"echo \"===CONTAINERS===\"\n" +
+		"CIDS=$(docker ps -aq --no-trunc 2>/dev/null)\n" +
+		"if [ -n \"$CIDS\" ]; then\n" +
+		"  printf '%s\\n' \"$CIDS\" | xargs docker inspect --format '{{.Name}}|{{.Image}}|{{.State.Status}}' 2>/dev/null || true\n" +
+		"fi\n" +
+		buildDockerRootScript() + "\n" +
+		buildBoundedDockerDFScript(6)
+
 	out, err := dm.pool.RunCommand(cfg, cmd, 45*time.Second)
 	if err != nil {
 		if isDockerNotInstalledError(err) {
@@ -603,16 +637,12 @@ fi`
 	return images, usedByFullID, extra, nil
 }
 
-func (dm *DockerManager) fetchDockerStorageSummary(cfg config.ServerConfig) *DockerStorageSummary {
-	cmd := `echo "===DOCKER_DF==="
-docker system df --format '{{json .}}' 2>/dev/null || docker system df 2>/dev/null || true
-echo "===DOCKER_ROOT==="
-DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
-echo "ROOT=$DOCKER_ROOT"
-if [ -n "$DOCKER_ROOT" ]; then
-  df -kP "$DOCKER_ROOT" 2>/dev/null | tail -n 1 || true
-fi`
-	out, err := dm.pool.RunCommand(cfg, cmd, 25*time.Second)
+func (dm *DockerManager) fetchDockerStorageSummary(cfg config.ServerConfig, includeSystemDF bool) *DockerStorageSummary {
+	cmd := buildDockerRootScript()
+	if includeSystemDF {
+		cmd += "\n" + buildBoundedDockerDFScript(6)
+	}
+	out, err := dm.pool.RunCommand(cfg, cmd, 20*time.Second)
 	if err != nil {
 		return nil
 	}
@@ -1022,6 +1052,7 @@ func applyDockerStorageToSmartPrunePlan(plan *SmartPrunePlan, extra smartPruneSn
 
 	upper := virtualSum
 	capped := false
+	cappedByMount := false
 	if extra.Storage != nil && extra.Storage.HasSystemDF {
 		if extra.Storage.ImagesReclaimableBytes >= 0 && upper > extra.Storage.ImagesReclaimableBytes {
 			upper = extra.Storage.ImagesReclaimableBytes
@@ -1031,6 +1062,10 @@ func applyDockerStorageToSmartPrunePlan(plan *SmartPrunePlan, extra smartPruneSn
 			upper = extra.Storage.ImagesSizeBytes
 			capped = true
 		}
+	} else if extra.Storage != nil && extra.Storage.MountUsedBytes > 0 && upper > extra.Storage.MountUsedBytes {
+		upper = extra.Storage.MountUsedBytes
+		capped = true
+		cappedByMount = true
 	}
 	if hasUniqueInfo && uniqueSum > upper {
 		uniqueSum = upper
@@ -1047,12 +1082,17 @@ func applyDockerStorageToSmartPrunePlan(plan *SmartPrunePlan, extra smartPruneSn
 		} else {
 			plan.EstimatedReclaimable = fmt.Sprintf("≤ %s", formatBytesHuman(upper))
 		}
-		note := fmt.Sprintf("待清理镜像虚拟大小累计 %s，但多个版本共享底层只读层；宿主机镜像真实总占 %s（可回收上限 %s）",
-			formatBytesHuman(virtualSum), extra.Storage.ImagesSize, extra.Storage.ImagesReclaimable)
-		if hasUniqueInfo {
-			note += fmt.Sprintf("，独享层保底可释 %s", formatBytesHuman(uniqueSum))
+		if cappedByMount {
+			plan.EstimatedReclaimableNote = fmt.Sprintf("待清理镜像虚拟合计 %s（含大量共享底层），已按 Docker 所在分区已用空间 %s 封顶；实际释放量以清理后磁盘变化为准",
+				formatBytesHuman(virtualSum), formatBytesHuman(extra.Storage.MountUsedBytes))
+		} else {
+			note := fmt.Sprintf("待清理镜像虚拟大小累计 %s，但多个版本共享底层只读层；宿主机镜像真实总占 %s（可回收上限 %s）",
+				formatBytesHuman(virtualSum), extra.Storage.ImagesSize, extra.Storage.ImagesReclaimable)
+			if hasUniqueInfo {
+				note += fmt.Sprintf("，独享层保底可释 %s", formatBytesHuman(uniqueSum))
+			}
+			plan.EstimatedReclaimableNote = note
 		}
-		plan.EstimatedReclaimableNote = note
 	} else if hasUniqueInfo && uniqueSum < upper {
 		if uniqueSum > 0 {
 			plan.EstimatedReclaimable = fmt.Sprintf("%s ~ %s", formatBytesHuman(uniqueSum), formatBytesHuman(upper))
@@ -1060,6 +1100,9 @@ func applyDockerStorageToSmartPrunePlan(plan *SmartPrunePlan, extra smartPruneSn
 			plan.EstimatedReclaimable = fmt.Sprintf("≤ %s", formatBytesHuman(upper))
 		}
 		plan.EstimatedReclaimableNote = fmt.Sprintf("独享层保底可释 %s，其余共享底层仅在无保留镜像及构建缓存引用时一并释放", formatBytesHuman(uniqueSum))
+	} else if extra.Storage != nil && extra.Storage.SystemDFTimedOut {
+		plan.EstimatedReclaimable = fmt.Sprintf("≤ %s", formatBytesHuman(upper))
+		plan.EstimatedReclaimableNote = "宿主机容器或数据卷较多，docker system df 统计已自动跳过；由于多版本镜像共享底层只读层，实际释放空间通常低于虚拟合计"
 	}
 }
 
@@ -1322,8 +1365,9 @@ func (dm *DockerManager) ExecuteSmartPruneImages(cfg config.ServerConfig, opts S
 
 	dm.pool.InvalidatePrefix(sshpool.ServerCachePrefix(cfg))
 
-	// 清理后实测 Docker 占用变化，反馈真实释放空间而非虚高虚拟大小累加
-	afterStorage := dm.fetchDockerStorageSummary(cfg)
+	// 清理后实测 Docker 占用变化：仅在预览阶段 system df 未超时时再采样 system df，避免大容器主机重复阻塞
+	shouldMeasureDF := plan.DockerStorage != nil && plan.DockerStorage.HasSystemDF && !plan.DockerStorage.SystemDFTimedOut
+	afterStorage := dm.fetchDockerStorageSummary(cfg, shouldMeasureDF)
 	var (
 		actualReclaimedBytes int64
 		hasActualReclaimed   bool
